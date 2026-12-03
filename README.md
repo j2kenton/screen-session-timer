@@ -18,7 +18,7 @@ The executable is `bin\Screen Session Timer.exe`. Open it and set a parent PIN o
 2. Open `chrome://extensions` in a regular Chrome profile, turn on **Developer mode**, and select **Load unpacked**. Select the printed `chrome` folder.
 3. Exit the previous timer from the tray and open the new executable. Reload any YouTube, YouTube Kids, or Netflix tab that was already open.
 
-Only advancing video on YouTube, YouTube Kids, or Netflix watch pages counts. Playback keeps counting in a background tab, an unfocused Chrome window, or picture-in-picture. Pause or close the video to stop counting it. Video calls and browse-page previews are outside the counting rule, and a supported video playing alongside a call keeps counting. The extension sends a playback heartbeat with the service name through Chrome’s native messaging API. Chrome playback has no loading grace. It shares the countdown with Roblox, so simultaneous playback and gameplay count once.
+The extension counts advancing video on YouTube, including the inline player on Home, feeds, and search pages. Muting a playing video keeps it eligible. YouTube Kids and Netflix use their watch pages. Playback keeps counting in a background tab, an unfocused Chrome window, or picture-in-picture. Pause or close the video to stop counting it. Video calls and static thumbnails leave the timer idle unless a supported video is also playing. The extension sends a playback heartbeat with the service name through Chrome’s native messaging API. Chrome playback has no loading grace. It shares the countdown with Roblox, so simultaneous playback and gameplay count once.
 
 ## Timer behavior
 

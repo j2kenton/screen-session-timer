@@ -4,10 +4,8 @@ function watchSite(address) {
   if (url.protocol !== "https:") return "";
   const host = url.hostname;
   const path = url.pathname;
-  if (host === "youtube.com" || host.endsWith(".youtube.com")) {
-    if (path === "/watch" && url.searchParams.has("v")) return "youtube";
-    if (path.startsWith("/shorts/") || path.startsWith("/live/")) return "youtube";
-  }
+  // YouTube's inline player can play a video while the top-level URL stays on a feed or search page.
+  if (host === "youtube.com" || host === "www.youtube.com" || host === "m.youtube.com") return "youtube";
   if (host === "youtubekids.com" || host.endsWith(".youtubekids.com")) {
     if (path === "/watch" || path.startsWith("/watch/")) return "youtube-kids";
   }
