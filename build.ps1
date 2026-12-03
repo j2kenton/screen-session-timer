@@ -1,0 +1,47 @@
+[CmdletBinding()]
+param([switch]$Test)
+
+$ErrorActionPreference = 'Stop'
+$compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+if (-not (Test-Path -LiteralPath $compiler)) {
+    throw 'The 64-bit .NET Framework C# compiler is required. Build on 64-bit Windows.'
+}
+
+$output = Join-Path $PSScriptRoot 'bin'
+New-Item -ItemType Directory -Path $output -Force | Out-Null
+$application = Join-Path $output 'Roblox Session Timer.exe'
+$iconTool = Join-Path $output 'make-tray-icon.exe'
+$icon = Join-Path $output 'RobloxTimer.ico'
+$timerSource = Join-Path $PSScriptRoot 'src\RobloxTimer.cs'
+$overlaySource = Join-Path $PSScriptRoot 'src\OverlayControls.cs'
+$iconSource = Join-Path $PSScriptRoot 'tools\TrayIconBuilder.cs'
+$testSource = Join-Path $PSScriptRoot 'tests\OverlayUiTest.cs'
+
+function Invoke-Compiler([string[]]$CompilerArguments) {
+    & $compiler /nologo /platform:x64 /codepage:65001 @CompilerArguments
+    if ($LASTEXITCODE -ne 0) { throw "C# compilation failed with exit code $LASTEXITCODE." }
+}
+
+Invoke-Compiler @('/target:exe', '/r:System.Drawing.dll', "/out:$iconTool", $iconSource)
+& $iconTool $icon
+if ($LASTEXITCODE -ne 0) { throw 'Tray icon generation failed.' }
+
+Invoke-Compiler @(
+    '/target:winexe', '/optimize+', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll',
+    "/win32icon:$icon", "/resource:$icon,RobloxTimer.Tray.ico", "/out:$application", $timerSource, $overlaySource
+)
+
+if ($Test) {
+    $checks = Join-Path $output 'self-test.log'
+    if (Test-Path -LiteralPath $checks) { Clear-Content -LiteralPath $checks }
+    $process = Start-Process -FilePath $application -ArgumentList @('--self-test', '--log', ('"' + $checks + '"')) -WindowStyle Hidden -Wait -PassThru
+    Get-Content -LiteralPath $checks
+    if ($process.ExitCode -ne 0) { throw 'The application self-test failed.' }
+
+    $uiTest = Join-Path $output 'overlay-ui-test.exe'
+    Invoke-Compiler @('/target:exe', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', "/out:$uiTest", $overlaySource, $testSource)
+    & $uiTest (Join-Path $output 'overlay.png') (Join-Path $output 'overlay-warning.png')
+    if ($LASTEXITCODE -ne 0) { throw 'The overlay UI test failed.' }
+}
+
+Write-Output $application

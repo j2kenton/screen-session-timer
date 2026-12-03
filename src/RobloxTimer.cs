@@ -1,0 +1,818 @@
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+internal enum PlayerState { Closed, Home, Playing, Unknown }
+
+internal sealed class NextTurn
+{
+    private bool needsHome;
+    public bool Waiting { get; private set; }
+
+    public void End(PlayerState state)
+    {
+        Waiting = true;
+        needsHome = state != PlayerState.Home && state != PlayerState.Closed;
+    }
+
+    public void StartNow() { Waiting = false; }
+
+    public bool CanTrack(PlayerState state)
+    {
+        if (!Waiting) return true;
+        if (state == PlayerState.Home || state == PlayerState.Closed) needsHome = false;
+        if (needsHome || state != PlayerState.Playing) return false;
+        Waiting = false;
+        return true;
+    }
+}
+
+internal sealed class SessionTimer
+{
+    private readonly double grace, breakLength, stopAt, limit;
+    private readonly double[] warningTimes;
+    private static readonly KeyValuePair<Reminder, string>[] Warnings = {
+        new KeyValuePair<Reminder, string>(Reminder.TenMinutesLeft, "10 minutes until it’s time to stop"),
+        new KeyValuePair<Reminder, string>(Reminder.FiveMinutesLeft, "5 minutes until it’s time to stop"),
+        new KeyValuePair<Reminder, string>(Reminder.TimeUp, "Time to stop"),
+        new KeyValuePair<Reminder, string>(Reminder.FiveMinutesOver, "The computer will sleep in 5 minutes"),
+        new KeyValuePair<Reminder, string>(Reminder.OneMinuteLeft, "The computer will sleep in 1 minute")
+    };
+    private double previous, graceEnd, messageEnd;
+    private double? breakStart;
+    private PlayerState lastState;
+    private bool inExperience, countdownAnnounced;
+    private int nextWarning;
+
+    public double Elapsed { get; private set; }
+    public bool TimeUp { get { return Elapsed >= stopAt; } }
+    public int SecondsRemaining { get { return (int)Math.Ceiling(Math.Max(0, stopAt - Elapsed)); } }
+    public bool Finished { get; private set; }
+    public bool SleepRequested { get; private set; }
+    public int Countdown { get; private set; }
+    public bool Loading { get; private set; }
+    public string Message { get; private set; }
+    public string Event { get; private set; }
+    public Reminder Alert { get; private set; }
+
+    public SessionTimer(double grace, double breakLength, double stopAt, double limit, params double[] warningTimes)
+    {
+        this.grace = grace;
+        this.breakLength = breakLength;
+        this.stopAt = stopAt;
+        this.limit = limit;
+        this.warningTimes = warningTimes;
+        Message = "";
+    }
+
+    public void Reset(double now, bool alreadyPlaying)
+    {
+        Elapsed = 0;
+        Finished = false;
+        SleepRequested = false;
+        Countdown = 0;
+        Loading = false;
+        Message = "";
+        Event = "Timer reset";
+        Alert = Reminder.None;
+        nextWarning = 0;
+        countdownAnnounced = false;
+        breakStart = null;
+        inExperience = alreadyPlaying;
+        graceEnd = now;
+        previous = now;
+        lastState = alreadyPlaying ? PlayerState.Playing : PlayerState.Closed;
+    }
+
+    public void Update(PlayerState state, double now)
+    {
+        Event = "";
+        Alert = Reminder.None;
+        SleepRequested = false;
+        Countdown = 0;
+        Loading = false;
+        if (breakStart.HasValue && now - breakStart.Value >= breakLength)
+        {
+            Reset(now, false);
+        }
+
+        if (state == PlayerState.Home || state == PlayerState.Closed)
+        {
+            if (inExperience || lastState == PlayerState.Playing)
+            {
+                breakStart = now;
+                Event = "Paused after leaving the experience";
+            }
+            inExperience = false;
+            Message = "";
+        }
+        else if (state == PlayerState.Playing)
+        {
+            if (!inExperience)
+            {
+                inExperience = true;
+                graceEnd = now + grace;
+                Event = "Loading grace started";
+            }
+
+            breakStart = null;
+            Loading = !Finished && now < graceEnd;
+            if (!Finished && lastState == PlayerState.Playing)
+            {
+                // A sleeping PC or a stalled UI cannot add a large block of play time.
+                double counted = now - Math.Max(previous, graceEnd);
+                Elapsed = Math.Min(limit, Elapsed + Math.Max(0, Math.Min(2, counted)));
+            }
+
+            if (!Finished && Elapsed >= limit)
+            {
+                Finished = true;
+                SleepRequested = true;
+                Message = "Time is up";
+                Event = "Sleep cutoff reached";
+            }
+            else if (!Finished && !Loading && limit - Elapsed <= 10)
+            {
+                Countdown = (int)Math.Ceiling(limit - Elapsed);
+                if (!countdownAnnounced)
+                {
+                    Event = "Final 10-second countdown";
+                    Alert = Reminder.FinalCountdown;
+                    countdownAnnounced = true;
+                }
+                Message = "Computer will sleep in " + Countdown + "s";
+            }
+            else if (!Finished && !Loading && nextWarning < warningTimes.Length && Elapsed >= warningTimes[nextWarning])
+            {
+                var warning = Warnings[nextWarning++];
+                Alert = warning.Key;
+                Message = warning.Value;
+                Event = "Warning: " + Message;
+                messageEnd = now + 10;
+            }
+            else if (!Finished && now >= messageEnd)
+            {
+                Message = "";
+            }
+        }
+        else
+        {
+            Message = "";
+        }
+
+        previous = now;
+        lastState = state;
+    }
+}
+
+internal static class RobloxPlayer
+{
+    [DllImport("iphlpapi.dll")]
+    private static extern uint GetExtendedUdpTable(IntPtr table, ref int size, bool order, int family, int tableClass, int reserved);
+
+    public static PlayerState Observe(out IntPtr window)
+    {
+        window = IntPtr.Zero;
+        foreach (var process in Process.GetProcessesByName("RobloxPlayerBeta"))
+        {
+            using (process)
+            {
+                try
+                {
+                    string path = process.MainModule.FileName;
+                    if (path.IndexOf(@"\WindowsApps\ROBLOXCorporation.RobloxGDK_", StringComparison.OrdinalIgnoreCase) < 0)
+                        continue;
+                    window = process.MainWindowHandle;
+                    var ports = new HashSet<int>();
+                    if (!ReadPorts(ports, process.Id, 2, 4) || !ReadPorts(ports, process.Id, 23, 20))
+                        return PlayerState.Unknown;
+                    return ports.Count >= 5 ? PlayerState.Playing : PlayerState.Home;
+                }
+                catch (InvalidOperationException) { }
+                catch (Win32Exception) { return PlayerState.Unknown; }
+            }
+        }
+        return PlayerState.Closed;
+    }
+
+    private static bool ReadPorts(HashSet<int> ports, int processId, int family, int portOffset)
+    {
+        const int ownerPidTable = 1;
+        const int insufficientBuffer = 122;
+        int size = 0;
+        if (GetExtendedUdpTable(IntPtr.Zero, ref size, false, family, ownerPidTable, 0) != insufficientBuffer)
+            return false;
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            IntPtr table = Marshal.AllocHGlobal(size);
+            try
+            {
+                uint result = GetExtendedUdpTable(table, ref size, false, family, ownerPidTable, 0);
+                if (result == insufficientBuffer) continue;
+                if (result != 0) return false;
+                int rowSize = portOffset + 8;
+                int rows = Marshal.ReadInt32(table);
+                for (int row = 0; row < rows; row++)
+                {
+                    int offset = 4 + row * rowSize + portOffset;
+                    if (Marshal.ReadInt32(table, offset + 4) == processId)
+                        ports.Add((Marshal.ReadByte(table, offset) << 8) + Marshal.ReadByte(table, offset + 1));
+                }
+                return true;
+            }
+            finally { Marshal.FreeHGlobal(table); }
+        }
+        return false;
+    }
+}
+
+internal static class WindowsSleep
+{
+    // TOKEN_PRIVILEGES aligns the LUID to four bytes, including on 64-bit Windows.
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    private struct TokenPrivilege { public int Count; public long Luid; public int Attributes; }
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool LookupPrivilegeValue(string system, string name, out long luid);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool AdjustTokenPrivileges(IntPtr token, bool disableAll, ref TokenPrivilege state, int length, IntPtr previous, IntPtr returned);
+
+    [DllImport("kernel32.dll")]
+    private static extern bool CloseHandle(IntPtr handle);
+
+    [DllImport("powrprof.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    private static extern bool SetSuspendState([MarshalAs(UnmanagedType.U1)] bool hibernate,
+        [MarshalAs(UnmanagedType.U1)] bool force, [MarshalAs(UnmanagedType.U1)] bool disableWakeEvents);
+
+    public static void EnablePrivilege()
+    {
+        using (var process = Process.GetCurrentProcess())
+        {
+            IntPtr token;
+            if (!OpenProcessToken(process.Handle, 0x28, out token))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            try
+            {
+                var state = new TokenPrivilege { Count = 1, Attributes = 2 };
+                if (!LookupPrivilegeValue(null, "SeShutdownPrivilege", out state.Luid))
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+                bool ok = AdjustTokenPrivileges(token, false, ref state, 0, IntPtr.Zero, IntPtr.Zero);
+                int error = Marshal.GetLastWin32Error();
+                if (!ok || error != 0) throw new Win32Exception(error);
+            }
+            finally { CloseHandle(token); }
+        }
+    }
+
+    public static void Suspend()
+    {
+        EnablePrivilege();
+        if (!SetSuspendState(false, false, false))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+    }
+}
+
+internal sealed class ParentPin
+{
+    private readonly string file;
+
+    public ParentPin(string file) { this.file = file; }
+    public bool Exists { get { return File.Exists(file); } }
+
+    public void Save(string pin)
+    {
+        byte[] salt = new byte[16];
+        using (var random = RandomNumberGenerator.Create()) random.GetBytes(salt);
+        string data = Convert.ToBase64String(salt) + ":" + Convert.ToBase64String(Hash(pin, salt));
+        string pending = file + ".tmp";
+        File.WriteAllText(pending, data);
+        if (File.Exists(file)) File.Replace(pending, file, null);
+        else File.Move(pending, file);
+    }
+
+    public bool Matches(string pin)
+    {
+        var fields = File.ReadAllText(file).Split(':');
+        if (fields.Length != 2) return false;
+        byte[] expected = Convert.FromBase64String(fields[1]);
+        byte[] supplied = Hash(pin, Convert.FromBase64String(fields[0]));
+        if (expected.Length != supplied.Length) return false;
+        int difference = 0;
+        for (int index = 0; index < expected.Length; index++) difference |= expected[index] ^ supplied[index];
+        return difference == 0;
+    }
+
+    private static byte[] Hash(string pin, byte[] salt)
+    {
+        using (var derive = new Rfc2898DeriveBytes(pin, salt, 120000)) return derive.GetBytes(32);
+    }
+
+    public static string Prompt(string title, string instruction, bool confirm)
+    {
+        using (var form = new Form())
+        {
+            form.Text = title;
+            form.ClientSize = new Size(350, confirm ? 165 : 126);
+            form.FormBorderStyle = FormBorderStyle.FixedDialog;
+            form.StartPosition = FormStartPosition.CenterScreen;
+            form.MinimizeBox = false;
+            form.MaximizeBox = false;
+            form.TopMost = true;
+            form.Font = new Font("Segoe UI", 10);
+            form.Controls.Add(new Label { Text = instruction, Left = 16, Top = 14, Width = 318, Height = 24 });
+            var first = new TextBox { Left = 16, Top = 44, Width = 318, MaxLength = 12, UseSystemPasswordChar = true };
+            var second = new TextBox {
+                Left = 16, Top = 81, Width = 318, MaxLength = 12, UseSystemPasswordChar = true,
+                Visible = confirm, AccessibleName = "Confirm parent PIN"
+            };
+            first.AccessibleName = "Parent PIN";
+            var cancel = new Button { Text = "Cancel", Left = 244, Top = confirm ? 121 : 82, Width = 90, DialogResult = DialogResult.Cancel };
+            var submit = new Button { Text = confirm ? "Set PIN" : "Continue", Left = 146, Top = cancel.Top, Width = 90 };
+            submit.Click += delegate {
+                if (!System.Text.RegularExpressions.Regex.IsMatch(first.Text, @"^[0-9]{4,12}$"))
+                    MessageBox.Show(form, "Enter a PIN with 4 to 12 digits.");
+                else if (confirm && first.Text != second.Text)
+                    MessageBox.Show(form, "Enter the same PIN in both fields.");
+                else
+                    form.DialogResult = DialogResult.OK;
+            };
+            form.Controls.AddRange(new Control[] { first, second, submit, cancel });
+            form.AcceptButton = submit;
+            form.CancelButton = cancel;
+            return form.ShowDialog() == DialogResult.OK ? first.Text : null;
+        }
+    }
+}
+
+internal sealed class TimerApp : ApplicationContext
+{
+    private readonly Stopwatch clock = Stopwatch.StartNew();
+    private readonly Timer polling = new Timer { Interval = 400 };
+    private readonly TimerOverlay overlay;
+    private readonly OverlayPreferences preferences;
+    private readonly OverlayVisibility visibility = new OverlayVisibility();
+    private readonly NextTurn nextTurn = new NextTurn();
+    private readonly TimerSounds sounds = new TimerSounds();
+    private readonly NotifyIcon tray = new NotifyIcon();
+    private readonly Icon trayIcon = LoadTrayIcon();
+    private readonly ContextMenuStrip menu = new ContextMenuStrip();
+    private readonly SessionTimer session;
+    private readonly ParentPin pin;
+    private readonly string logPath;
+    private readonly bool preview, replay, realSleepTest;
+    private PlayerState state, candidate;
+    private string sleepStatus;
+    private double sleepAt = -1;
+
+    public TimerApp(ParentPin pin, string logPath, string preferencesPath, bool preview, bool replay, bool realSleepTest)
+    {
+        this.pin = pin;
+        this.logPath = logPath;
+        this.preview = preview;
+        this.replay = replay;
+        this.realSleepTest = realSleepTest;
+        preferences = new OverlayPreferences(preferencesPath);
+        overlay = new TimerOverlay(preferences.Corner);
+        overlay.HideRequested += delegate {
+            if (session.Countdown > 0 || session.Finished) return;
+            visibility.HideUntilWarning();
+            overlay.Hide();
+            if (preferences.Sounds != AlertSounds.Off) sounds.Click();
+            if (preview) Log("Overlay hidden until the next warning");
+        };
+        overlay.EndTurnRequested += EndTurn;
+        overlay.Moved += delegate(OverlayCorner corner) {
+            preferences.Corner = corner;
+            preferences.Save();
+            if (preferences.Sounds != AlertSounds.Off && preferences.MoveSound) sounds.Click();
+            if (preview) Log("Overlay moved to " + corner);
+        };
+        session = replay ? new SessionTimer(3, 5, 12, 36, 4, 8, 12, 17, 24)
+                         : new SessionTimer(30, 300, 3600, 4200, 3000, 3300, 3600, 3900, 4140);
+        tray.Icon = trayIcon;
+        tray.Text = preview ? "Roblox Timer · test" : "Roblox Timer";
+        tray.ContextMenuStrip = menu;
+        var hideOverlay = new ToolStripMenuItem("Hide overlay for 5 minutes", null, delegate {
+            visibility.HideForFiveMinutes(clock.Elapsed.TotalSeconds);
+            if (String.IsNullOrEmpty(session.Message) && sleepStatus == null) overlay.Hide();
+            if (preferences.Sounds != AlertSounds.Off) sounds.Click();
+            if (preview) Log("Overlay hidden for 5 minutes");
+        });
+        var showOverlay = new ToolStripMenuItem("Show overlay now", null, delegate {
+            visibility.ShowNow();
+            if (preview) Log("Overlay shown early");
+        });
+        var endTurn = new ToolStripMenuItem("End turn…", null, delegate { EndTurn(); });
+        menu.Opening += delegate {
+            bool active = !nextTurn.Waiting;
+            hideOverlay.Enabled = active;
+            showOverlay.Enabled = active && visibility.Hidden(clock.Elapsed.TotalSeconds);
+            endTurn.Enabled = active;
+        };
+        menu.Items.Add(hideOverlay);
+        menu.Items.Add(showOverlay);
+        menu.Items.Add(CreateSoundsMenu());
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("Start new turn…", null, delegate {
+            if (!Authorize()) return;
+            nextTurn.StartNow();
+            ResetTurn(state == PlayerState.Playing);
+            Log("Parent started a new turn");
+        });
+        menu.Items.Add(endTurn);
+        if (!preview)
+        {
+            menu.Items.Add("Change parent PIN…", null, delegate {
+                if (!Authorize()) return;
+                string replacement = ParentPin.Prompt("Change parent PIN", "Enter and confirm a PIN with 4 to 12 digits.", true);
+                if (replacement != null) pin.Save(replacement);
+            });
+            var startup = new ToolStripMenuItem("Start with Windows");
+            startup.Checked = StartsWithWindows();
+            startup.Click += delegate {
+                if (!Authorize()) return;
+                using (var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
+                {
+                    if (startup.Checked) key.DeleteValue("RobloxTimerMvp", false);
+                    else key.SetValue("RobloxTimerMvp", StartupCommand());
+                }
+                startup.Checked = StartsWithWindows();
+            };
+            menu.Items.Add(startup);
+        }
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("Exit", null, delegate { if (Authorize()) ExitThread(); });
+        tray.Visible = true;
+        polling.Tick += delegate { Tick(); };
+        polling.Start();
+        Log("Timer started" + (preview ? " in preview mode" : ""));
+    }
+
+    internal static Icon LoadTrayIcon()
+    {
+        using (var stream = typeof(TimerApp).Assembly.GetManifestResourceStream("RobloxTimer.Tray.ico"))
+        using (var icon = new Icon(stream, SystemInformation.SmallIconSize))
+            return (Icon)icon.Clone();
+    }
+
+    private void EndTurn()
+    {
+        if (nextTurn.Waiting || !Authorize("Enter the parent PIN to end this turn.")) return;
+        nextTurn.End(state);
+        ResetTurn(false);
+        overlay.Hide();
+        Log("Parent ended the turn. Waiting for the next Roblox experience.");
+    }
+
+    private void ResetTurn(bool alreadyPlaying)
+    {
+        session.Reset(clock.Elapsed.TotalSeconds, alreadyPlaying);
+        visibility.ShowNow();
+        sleepStatus = null;
+        sleepAt = -1;
+    }
+
+    private ToolStripMenuItem CreateSoundsMenu()
+    {
+        var options = new ToolStripMenuItem("Sounds");
+        var choices = new Dictionary<AlertSounds, ToolStripMenuItem>();
+        choices.Add(AlertSounds.Off, new ToolStripMenuItem("Off"));
+        choices.Add(AlertSounds.KeyMoments, new ToolStripMenuItem("Key moments"));
+        choices.Add(AlertSounds.AllReminders, new ToolStripMenuItem("All reminders"));
+        var moveSound = new ToolStripMenuItem("Play a click on move");
+        Action refresh = delegate {
+            foreach (var choice in choices) choice.Value.Checked = choice.Key == preferences.Sounds;
+            moveSound.Checked = preferences.MoveSound;
+            moveSound.Enabled = preferences.Sounds != AlertSounds.Off;
+        };
+        foreach (var choice in choices)
+        {
+            AlertSounds mode = choice.Key;
+            choice.Value.Click += delegate {
+                preferences.Sounds = mode;
+                preferences.Save();
+                refresh();
+            };
+            options.DropDownItems.Add(choice.Value);
+        }
+        options.DropDownItems.Add(new ToolStripSeparator());
+        moveSound.Click += delegate {
+            preferences.MoveSound = !preferences.MoveSound;
+            preferences.Save();
+            refresh();
+        };
+        options.DropDownItems.Add(moveSound);
+        refresh();
+        return options;
+    }
+
+    private static bool StartsWithWindows()
+    {
+        using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
+            return key != null && String.Equals(key.GetValue("RobloxTimerMvp") as string,
+                StartupCommand(), StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string StartupCommand() { return "\"" + Application.ExecutablePath + "\""; }
+
+    private bool Authorize(string instruction = "Enter the parent PIN.")
+    {
+        if (preview) return true;
+        string value = ParentPin.Prompt("Roblox Timer", instruction, false);
+        if (value == null) return false;
+        if (pin.Matches(value)) return true;
+        MessageBox.Show("Incorrect parent PIN.", "Roblox Timer");
+        return false;
+    }
+
+    private void Tick()
+    {
+        double now = clock.Elapsed.TotalSeconds;
+        if ((replay && now > 45) || (preview && !replay && now > 180)) { ExitThread(); return; }
+
+        IntPtr window = IntPtr.Zero;
+        PlayerState observed = replay ? (now < 1 ? PlayerState.Home : PlayerState.Playing) : RobloxPlayer.Observe(out window);
+        if (observed != state && observed == candidate)
+        {
+            state = observed;
+            Log("Roblox state: " + state);
+        }
+        candidate = observed;
+        if (!nextTurn.CanTrack(state)) return;
+        session.Update(state, now);
+
+        string elapsed = FormatClock((int)session.Elapsed);
+        if (!String.IsNullOrEmpty(session.Event)) Log(session.Event + " at " + elapsed);
+        if (!session.Finished) sleepStatus = null;
+
+        if (session.SleepRequested)
+        {
+            sleepAt = now + 0.25;
+            sleepStatus = preview && !realSleepTest ? "Test complete · Sleep simulated" : "Computer is going to sleep";
+        }
+
+        string warning = sleepStatus ?? session.Message;
+        bool alert = !String.IsNullOrEmpty(warning);
+        bool critical = session.Countdown > 0 || session.Finished;
+        if ((state == PlayerState.Closed && !session.Finished) || !visibility.Show(now, alert, critical || session.Alert != Reminder.None))
+            overlay.Hide();
+        else
+        {
+            string message = warning;
+            if (!alert)
+                message = session.Finished ? "Time is up"
+                    : state == PlayerState.Home ? "Paused on Home"
+                    : state == PlayerState.Unknown ? "Checking Roblox"
+                    : session.Loading ? "Loading"
+                    : session.TimeUp ? "Time to stop" : "In experience";
+            string heading = realSleepTest ? "Sleep test"
+                : session.TimeUp && (state == PlayerState.Playing || session.Finished) ? "Time’s up"
+                : "Roblox  " + FormatClock(session.SecondsRemaining);
+            overlay.Display(window, heading, message, alert, !critical);
+            if (session.Alert != Reminder.None) overlay.Pulse();
+        }
+
+        if (session.Alert != Reminder.None)
+        {
+            sounds.Alert(preferences.Sounds, session.Alert);
+            if (preview) Log("Visual alert: " + session.Alert + (TimerSounds.ShouldPlay(preferences.Sounds, session.Alert) ? " with sound" : ""));
+        }
+
+        if (sleepAt >= 0 && now >= sleepAt)
+        {
+            sleepAt = -1;
+            if (preview && !realSleepTest) Log("Sleep simulated");
+            else
+            {
+                try
+                {
+                    Log("Calling Windows sleep");
+                    WindowsSleep.Suspend();
+                    Log("Windows accepted the sleep request");
+                    sleepStatus = "Time is up";
+                }
+                catch (Win32Exception error) { sleepStatus = "Sleep failed. Check Windows power settings."; Log("Sleep failed: " + error.Message); }
+            }
+        }
+    }
+
+    private static string FormatClock(int seconds)
+    {
+        return String.Format("{0:00}:{1:00}", seconds / 60, seconds % 60);
+    }
+
+    private void Log(string message) { Program.Log(logPath, message); }
+
+    protected override void ExitThreadCore()
+    {
+        polling.Stop();
+        polling.Dispose();
+        tray.Visible = false;
+        tray.Dispose();
+        trayIcon.Dispose();
+        menu.Dispose();
+        overlay.Dispose();
+        sounds.Dispose();
+        Log("Timer stopped");
+        base.ExitThreadCore();
+    }
+}
+
+internal static class Program
+{
+    [STAThread]
+    private static int Main(string[] args)
+    {
+        bool realSleepTest = Array.IndexOf(args, "--real-sleep-test") >= 0;
+        bool replay = realSleepTest || Array.IndexOf(args, "--replay") >= 0;
+        bool preview = replay || Array.IndexOf(args, "--preview") >= 0;
+        bool selfTest = Array.IndexOf(args, "--self-test") >= 0;
+        bool sleepCheck = Array.IndexOf(args, "--check-sleep") >= 0;
+        string directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RobloxTimerMvp");
+        int logIndex = Array.IndexOf(args, "--log");
+        string log = logIndex >= 0 && logIndex + 1 < args.Length ? args[logIndex + 1] : Path.Combine(directory, "events.log");
+        try
+        {
+            if (selfTest) { Test(log); return 0; }
+            if (sleepCheck) { WindowsSleep.EnablePrivilege(); Log(log, "Windows sleep privilege available"); return 0; }
+
+            bool owner;
+            using (var mutex = new System.Threading.Mutex(true, @"Local\RobloxTimerMvp" + (preview ? "-Preview" : ""), out owner))
+            {
+                if (!owner) return 0;
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                var pin = new ParentPin(Path.Combine(directory, "parent.pin"));
+                if (!preview && !pin.Exists)
+                {
+                    string initial = ParentPin.Prompt("Set parent PIN", "Enter and confirm a PIN with 4 to 12 digits.", true);
+                    if (initial == null) return 0;
+                    Directory.CreateDirectory(directory);
+                    pin.Save(initial);
+                }
+                string preferencesPath = preview ? null : Path.Combine(directory, "overlay.settings");
+                Application.Run(new TimerApp(pin, log, preferencesPath, preview, replay, realSleepTest));
+            }
+            return 0;
+        }
+        catch (Exception error)
+        {
+            Log(log, error.ToString());
+            if (!selfTest && !sleepCheck) MessageBox.Show(error.Message, "Roblox Timer");
+            return 1;
+        }
+    }
+
+    public static void Log(string path, string message)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path)));
+            File.AppendAllText(path, DateTime.Now.ToString("HH:mm:ss") + " " + message + Environment.NewLine);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    private static void Assert(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+
+    private static void Test(string log)
+    {
+        var timer = new SessionTimer(30, 300, 3600, 4200, 3000, 3300, 3600, 3900, 4140);
+        timer.Update(PlayerState.Home, 0);
+        Assert(timer.SecondsRemaining == 3600 && !timer.TimeUp, "The countdown begins at 60:00");
+        timer.Update(PlayerState.Playing, 1);
+        for (int second = 2; second <= 30; second++) timer.Update(PlayerState.Playing, second);
+        Assert(timer.Loading && timer.Elapsed == 0 && timer.SecondsRemaining == 3600, "Loading must be free");
+        timer.Update(PlayerState.Playing, 32);
+        Assert(!timer.Loading && timer.Elapsed == 1 && timer.SecondsRemaining == 3599, "Count after loading");
+        timer.Update(PlayerState.Home, 33);
+        timer.Update(PlayerState.Playing, 36);
+        Assert(timer.Loading && timer.Elapsed == 1, "A short break gets a new grace while preserving play time");
+        timer.Update(PlayerState.Unknown, 37);
+        timer.Update(PlayerState.Playing, 66);
+        Assert(!timer.Loading, "A missed sample should not grant a new grace");
+        timer.Update(PlayerState.Home, 70);
+        timer.Update(PlayerState.Home, 370);
+        Assert(timer.Elapsed == 0, "Five minutes away resets time");
+        timer.Update(PlayerState.Playing, 371);
+        timer.Reset(372, true);
+        timer.Update(PlayerState.Playing, 373);
+        Assert(timer.Elapsed == 1, "Parent reset starts a new turn immediately inside a game");
+        var warnings = new List<double>();
+        int firstCountdown = 0;
+        int sleeps = 0;
+        bool zeroAtTarget = false;
+        var alerts = new List<Reminder>();
+        for (int second = 374; second <= 4580; second++)
+        {
+            timer.Update(PlayerState.Playing, second);
+            if (timer.Alert != Reminder.None) alerts.Add(timer.Alert);
+            if (timer.Event.StartsWith("Warning:")) warnings.Add(timer.Elapsed);
+            if (timer.Elapsed == 3600) zeroAtTarget = timer.SecondsRemaining == 0 && timer.TimeUp && timer.Message == "Time to stop";
+            if (firstCountdown == 0 && timer.Countdown > 0) firstCountdown = timer.Countdown;
+            if (timer.SleepRequested) sleeps++;
+        }
+        Assert(zeroAtTarget, "Zero and the time-to-stop message must coincide at 60 minutes");
+        Assert(String.Join(",", warnings) == "3000,3300,3600,3900,4140", "Warning thresholds must include one minute to sleep");
+        Assert(String.Join(",", alerts) == "TenMinutesLeft,FiveMinutesLeft,TimeUp,FiveMinutesOver,OneMinuteLeft,FinalCountdown",
+            "Each alert should fire once in order");
+        Assert(timer.Finished && timer.Elapsed == 4200 && firstCountdown == 10 && sleeps == 1,
+            "The 10-second countdown must end in one sleep request at 70 minutes");
+        string pinPath = log + ".test-pin";
+        try
+        {
+            var pin = new ParentPin(pinPath);
+            pin.Save("1730");
+            Assert(pin.Matches("1730") && !pin.Matches("1731"), "Parent PIN verification");
+            pin.Save("9262");
+            Assert(pin.Matches("9262") && !pin.Matches("1730"), "Parent PIN replacement");
+        }
+        finally { if (File.Exists(pinPath)) File.Delete(pinPath); }
+
+        Assert(OverlayPosition.Move(OverlayCorner.TopRight, Direction.Left) == OverlayCorner.TopLeft
+            && OverlayPosition.Move(OverlayCorner.TopRight, Direction.Down) == OverlayCorner.BottomRight
+            && OverlayPosition.Move(OverlayCorner.TopRight, Direction.Up) == OverlayCorner.TopRight
+            && OverlayPosition.Move(OverlayCorner.TopRight, Direction.Right) == OverlayCorner.TopRight,
+            "Top-right arrows must offer only left and down");
+        var area = new Rectangle(-1920, 0, 1920, 1040);
+        var size = new Size(325, 108);
+        Point left = OverlayPosition.Anchor(OverlayCorner.TopLeft, area, size);
+        Point right = OverlayPosition.Anchor(OverlayCorner.TopRight, area, size);
+        Assert(OverlayPosition.Slide(right, left, 0) == right && OverlayPosition.Slide(right, left, 1) == left
+            && OverlayPosition.Slide(right, left, 0.5).Y == right.Y
+            && area.Contains(new Rectangle(left, size)), "Slides and anchors must work on a monitor left of the primary");
+        var visibility = new OverlayVisibility();
+        visibility.HideForFiveMinutes(10);
+        Assert(!visibility.Show(309, false, false) && visibility.Show(309, true, true)
+            && !visibility.Show(309.5, false, false) && visibility.Show(310, false, false),
+            "The five-minute hide allows warnings without restoring the regular overlay early");
+        visibility.HideForFiveMinutes(350);
+        visibility.ShowNow();
+        Assert(visibility.Show(351, false, false), "The tray can restore the overlay early");
+        visibility.HideUntilWarning();
+        Assert(!visibility.Show(360, true, false) && !visibility.Show(720, false, false)
+            && visibility.Show(721, true, true) && visibility.Show(722, false, false),
+            "Minimize waits for the next warning and then restores the regular overlay");
+
+        var next = new NextTurn();
+        next.End(PlayerState.Playing);
+        Assert(!next.CanTrack(PlayerState.Playing) && !next.CanTrack(PlayerState.Unknown)
+            && !next.CanTrack(PlayerState.Playing), "Ending a live turn must wait for the old experience to end");
+        Assert(!next.CanTrack(PlayerState.Home) && next.CanTrack(PlayerState.Playing) && !next.Waiting,
+            "The next experience can start after returning to Home");
+        next.End(PlayerState.Home);
+        Assert(!next.CanTrack(PlayerState.Home) && next.CanTrack(PlayerState.Playing),
+            "Ending on Home arms the very next experience");
+        next.End(PlayerState.Playing);
+        Assert(!next.CanTrack(PlayerState.Closed) && next.CanTrack(PlayerState.Playing),
+            "Closing Roblox also ends the old experience");
+        var newTurn = new SessionTimer(30, 300, 3600, 4200, 3000, 3300, 3600, 3900, 4140);
+        newTurn.Reset(500, false);
+        newTurn.Update(PlayerState.Playing, 920);
+        Assert(newTurn.Loading && newTurn.SecondsRemaining == 3600, "A fresh turn should begin at 60:00 with loading grace");
+
+        using (var icon = TimerApp.LoadTrayIcon())
+            Assert(icon.Width >= 16 && icon.Height >= 16, "The custom tray icon should load");
+        Assert(!TimerSounds.ShouldPlay(AlertSounds.Off, Reminder.TimeUp)
+            && !TimerSounds.ShouldPlay(AlertSounds.KeyMoments, Reminder.TenMinutesLeft)
+            && TimerSounds.ShouldPlay(AlertSounds.KeyMoments, Reminder.TimeUp)
+            && TimerSounds.ShouldPlay(AlertSounds.KeyMoments, Reminder.FinalCountdown)
+            && TimerSounds.ShouldPlay(AlertSounds.AllReminders, Reminder.FiveMinutesOver),
+            "Sound settings must select the expected chimes");
+
+        string settingsPath = log + ".test-settings";
+        try
+        {
+            new OverlayPreferences(settingsPath) {
+                Corner = OverlayCorner.BottomLeft, Sounds = AlertSounds.AllReminders, MoveSound = true
+            }.Save();
+            var settings = new OverlayPreferences(settingsPath);
+            Assert(settings.Corner == OverlayCorner.BottomLeft && settings.Sounds == AlertSounds.AllReminders
+                && settings.MoveSound, "Overlay preferences must survive a restart");
+            settings.Corner = OverlayCorner.TopRight;
+            settings.Save();
+            Assert(new OverlayPreferences(settingsPath).Corner == OverlayCorner.TopRight, "A second move must update the saved corner");
+        }
+        finally { if (File.Exists(settingsPath)) File.Delete(settingsPath); }
+        Log(log, "PASSED: countdown, grace, break, parent PIN, warnings, sleep request, corners, slide, hide and restore, next-turn gate, tray icon, sounds, and preferences.");
+    }
+}
