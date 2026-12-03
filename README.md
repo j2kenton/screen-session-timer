@@ -1,49 +1,54 @@
 # Screen Session Timer
 
-A Windows desktop timer for Roblox and video playback in Chrome. It uses the Roblox process’s local UDP socket count to estimate whether an experience is open. The detection rule was tested on one PC and can vary across Roblox builds and experiences.
+A local Windows timer that shares one countdown between Roblox and video playback in Chrome. It shows warnings as play time runs out and can put the PC to sleep at the cutoff.
 
-## Build and run
+[**Download for Windows (x64)**](https://github.com/j2kenton/screen-session-timer/releases/latest/download/Screen-Session-Timer-Windows-x64.zip)
 
-From Windows PowerShell on 64-bit Windows, run:
+![Example overlay showing 36:52 remaining in Roblox, with arrows to move it and buttons to hide it or end the turn](docs/screenshot.png)
 
-```powershell
-.\build.ps1
-```
+## Install on Windows
 
-The executable is `bin\Screen Session Timer.exe`. Open it and set a parent PIN on the first launch. The tray menu includes an optional **Start with Windows** setting. The app keeps its existing PIN, preferences, and event log under the original `%LOCALAPPDATA%\RobloxTimerMvp` directory.
+1. Download the Windows ZIP above and **extract the entire archive** to a folder you plan to keep.
+2. Open **Screen Session Timer.exe** from that folder and set a parent PIN. Look for the blue stopwatch in the Windows tray, including under the **^** overflow menu.
+3. For Roblox, use the blue **Roblox - Windows** app from the Microsoft Store. Join an experience and look for **Loading**, followed by the countdown after the 30-second grace period. [Roblox’s guide](https://en.help.roblox.com/hc/en-us/articles/40842585714196-Get-the-New-and-Improved-Roblox-App-in-the-Microsoft-Store)
 
-## Set up Chrome
+The download is an unsigned Windows build. The source build instructions are below. To launch the timer at sign-in, select **Start with Windows** in its tray menu. On a PC that already has an earlier build running, exit that build from the tray before opening the new one.
 
-1. Build the app, then run `.\install-chrome.ps1` from PowerShell. It registers the local bridge for the current Windows user and prints the extension folder.
-2. Open `chrome://extensions` in a regular Chrome profile, turn on **Developer mode**, and select **Load unpacked**. Select the printed `chrome` folder.
-3. Exit the previous timer from the tray and open the new executable. Reload any YouTube, YouTube Kids, or Netflix tab that was already open.
+### Set up Chrome playback
 
-The extension counts advancing video on YouTube, including the inline player on Home, feeds, and search pages. Muting a playing video keeps it eligible. YouTube Kids and Netflix use their watch pages. Playback keeps counting in a background tab, an unfocused Chrome window, or picture-in-picture. Pause or close the video to stop counting it. Video calls and static thumbnails leave the timer idle unless a supported video is also playing. The extension sends a playback heartbeat with the service name through Chrome’s native messaging API. Chrome playback has no loading grace. It shares the countdown with Roblox, so simultaneous playback and gameplay count once.
+1. In the extracted folder, open **Set Up Chrome.exe** and click **Register and open Chrome**.
+2. In the Chrome profile that will play videos, open `chrome://extensions`, turn on **Developer mode**, then choose **Load unpacked**. Select the **chrome** folder inside the extracted ZIP. The setup helper can copy the folder path. [Chrome’s extension setup guide](https://developer.chrome.com/docs/extensions/get-started/tutorial/hello-world#load-unpacked)
+3. Refresh any video tabs that were already open. Play a YouTube video and look for **Watching in Chrome** on the overlay.
 
-## Timer behavior
+Run setup under the Windows account that will use the timer. If you move the extracted folder, run Chrome setup again and load the extension from the new path.
 
-- Each detected entry into a Roblox experience gets a 30-second loading grace. Returning to Roblox Home pauses the timer while Chrome playback is inactive. A five-minute break resets the session.
-- **Default limits** lets a parent set Time’s up and the sleep cutoff for future turns. The starting defaults are 60 minutes and 70 minutes of counted activity. Set them equal for a strict cutoff.
-- **Set time remaining** immediately adjusts the current countdown and keeps that turn’s gap between Time’s up and sleep. Both settings are PIN protected.
-- Reminders follow the active limits. The app uses the 10- and 5-minute notices when those points are still ahead, then warns at Time’s up, 5 minutes over when applicable, and one minute before sleep. The final countdown lasts up to 10 seconds.
-- The edge arrows move the overlay to another corner. **−** hides it until the next warning. The tray also offers a five-minute hide and **Show overlay now**. The session timer keeps counting while the overlay is hidden.
-- **×** asks for the parent PIN, ends the current turn, and waits for the next experience. The tray also provides a separate parent-protected **Exit** action for quitting the app.
+## Use the timer
 
-## Verify
+| To do this | Use this control |
+| --- | --- |
+| Change the current turn | **Set time remaining** in the tray. This keeps the current gap between Time’s up and sleep. |
+| Change future turns | **Default limits** in the tray. The starting settings are **60 minutes** to Time’s up and **70 minutes** to sleep. Set them equal for a strict cutoff. |
+| Move or hide the overlay | Use an edge arrow to move it. Use **−** to hide it until the next warning, or use the tray’s five-minute hide. **Show overlay now** brings it back. The timer keeps counting while hidden. |
+| Hand off to another child | Use **×** and enter the parent PIN. The timer waits for the next activity and starts a fresh turn. **Exit** in the tray closes the program. |
+
+A five-minute break resets the session. Roblox and Chrome share the countdown, and simultaneous activity counts once. YouTube’s inline player counts when it plays an actual video. YouTube Kids and Netflix are covered on their watch pages. Playback still counts in a background tab. Pause or close the video to take a break.
+
+## Limits and privacy
+
+The cutoff requests sleep for the whole PC. The test suite simulates sleep, so verify the sleep and wake behavior on the PC where you plan to use it. Configure Windows to require sign-in after waking if you want an adult to unlock it. The parent PIN protects the timer’s own controls. [Microsoft’s wake sign-in guide](https://support.microsoft.com/en-us/windows/security/securing-your-device)
+
+Roblox detection uses the game process’s local network activity and can vary across builds and experiences. The Chrome extension reports the service name and playback state to the desktop app. The app stores its PIN hash, preferences, and activity log under `%LOCALAPPDATA%\RobloxTimerMvp` on the PC.
+
+## Build from source
+
+Run these commands in Windows PowerShell. Node.js is required for the full test suite.
 
 ```powershell
 .\build.ps1 -Test
-```
-
-The full test command also requires Node.js. It covers session timing, the sleep request, parental controls, the overlay, Chrome playback filtering, and the local bridge. The sleep test is simulated. The UI test briefly opens an overlay and saves preview images under `bin\`.
-
-## Make a portable ZIP
-
-```powershell
 .\package.ps1
 ```
 
-The ZIP in `bin\` includes the timer, Chrome bridge, extension, and a **Set Up Chrome** helper for another 64-bit Windows PC.
+The executable and portable ZIP go into `bin\`. For a source checkout, run `.\install-chrome.ps1` to register the browser bridge, then load the `chrome` folder it prints.
 
 ## License
 
