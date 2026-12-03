@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Screen Session Timer</string>
+    <string name="service_description">Uses app changes to count time in games and selected video apps. While a test is armed, it can warn you and lock the screen. Window content and screenshot access are disabled.</string>
+    <string name="preview_description">Try a one-minute timer for games, YouTube, YouTube Kids, Netflix, and Disney+. The phone locks when the test ends.</string>
+</resources>

@@ -2,6 +2,8 @@
 
 A local Windows timer that shares one countdown between Roblox and video playback in Chrome. It shows warnings as play time runs out and can put the PC to sleep at the cutoff.
 
+[Android preview and setup instructions](android/README.md)
+
 [**Download for Windows (x64)**](https://github.com/j2kenton/screen-session-timer/releases/latest/download/Screen-Session-Timer-Windows-x64.zip)
 
 The ZIP is the quickest first install. If you plan to update frequently, [clone the repository once](#build-and-update-from-a-local-clone) and run `.\update.ps1` for future updates.
