@@ -44,3 +44,7 @@ The full test command also requires Node.js. It covers session timing, the sleep
 ```
 
 The ZIP in `bin\` includes the timer, Chrome bridge, extension, and a **Set Up Chrome** helper for another 64-bit Windows PC.
+
+## License
+
+[MIT](LICENSE)

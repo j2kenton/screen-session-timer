@@ -12,6 +12,7 @@ New-Item -ItemType Directory -Path $chromeFolder,$bridgeFolder -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $output 'Screen Session Timer.exe') -Destination $portable -Force
 Copy-Item -LiteralPath (Join-Path $output 'ChromeTimerBridge.exe') -Destination $bridgeFolder -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'tools\Start here.txt') -Destination $portable -Force
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'LICENSE') -Destination $portable -Force
 foreach ($name in @('manifest.json','playback.js','content.js','worker.js')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "chrome\$name") -Destination $chromeFolder -Force
 }
@@ -25,6 +26,7 @@ if ($LASTEXITCODE -ne 0) { throw 'The portable Chrome setup failed to compile.' 
 
 $zip = Join-Path $output 'Screen Session Timer - Windows x64.zip'
 Compress-Archive -LiteralPath @(
-    (Join-Path $portable 'Screen Session Timer.exe'), $setup, (Join-Path $portable 'Start here.txt'), $chromeFolder, $bridgeFolder
+    (Join-Path $portable 'Screen Session Timer.exe'), $setup, (Join-Path $portable 'Start here.txt'),
+    (Join-Path $portable 'LICENSE'), $chromeFolder, $bridgeFolder
 ) -DestinationPath $zip -Force
 Write-Output $zip
