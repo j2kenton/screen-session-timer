@@ -16,6 +16,9 @@ $timerSource = Join-Path $PSScriptRoot 'src\RobloxTimer.cs'
 $overlaySource = Join-Path $PSScriptRoot 'src\OverlayControls.cs'
 $iconSource = Join-Path $PSScriptRoot 'tools\TrayIconBuilder.cs'
 $testSource = Join-Path $PSScriptRoot 'tests\OverlayUiTest.cs'
+$chromeSource = Join-Path $PSScriptRoot 'src\ChromePlayback.cs'
+$bridgeSource = Join-Path $PSScriptRoot 'tools\ChromeTimerBridge.cs'
+$bridge = Join-Path $output 'ChromeTimerBridge.exe'
 
 function Invoke-Compiler([string[]]$CompilerArguments) {
     & $compiler /nologo /platform:x64 /codepage:65001 @CompilerArguments
@@ -28,8 +31,9 @@ if ($LASTEXITCODE -ne 0) { throw 'Tray icon generation failed.' }
 
 Invoke-Compiler @(
     '/target:winexe', '/optimize+', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll',
-    "/win32icon:$icon", "/resource:$icon,RobloxTimer.Tray.ico", "/out:$application", $timerSource, $overlaySource
+    "/win32icon:$icon", "/resource:$icon,RobloxTimer.Tray.ico", "/out:$application", $timerSource, $overlaySource, $chromeSource
 )
+Invoke-Compiler @('/target:exe', '/optimize+', '/r:System.Web.Extensions.dll', "/out:$bridge", $bridgeSource, $chromeSource)
 
 if ($Test) {
     $checks = Join-Path $output 'self-test.log'
@@ -42,6 +46,15 @@ if ($Test) {
     Invoke-Compiler @('/target:exe', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', "/out:$uiTest", $overlaySource, $testSource)
     & $uiTest (Join-Path $output 'overlay.png') (Join-Path $output 'overlay-warning.png')
     if ($LASTEXITCODE -ne 0) { throw 'The overlay UI test failed.' }
+
+    $bridgeTest = Join-Path $output 'chrome-bridge-test.exe'
+    $bridgeTestSource = Join-Path $PSScriptRoot 'tests\ChromeBridgeTest.cs'
+    Invoke-Compiler @('/target:exe', '/main:ChromeBridgeTest', '/r:System.Web.Extensions.dll',
+        "/out:$bridgeTest", $bridgeSource, $chromeSource, $bridgeTestSource)
+    & $bridgeTest $output
+    if ($LASTEXITCODE -ne 0) { throw 'The Chrome native bridge test failed.' }
+    & node (Join-Path $PSScriptRoot 'tests\chrome-playback.test.cjs')
+    if ($LASTEXITCODE -ne 0) { throw 'The Chrome extension tests failed.' }
 }
 
 Write-Output $application

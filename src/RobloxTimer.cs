@@ -48,7 +48,7 @@ internal sealed class SessionTimer
     private double previous, graceEnd, messageEnd;
     private double? breakStart;
     private PlayerState lastState;
-    private bool inExperience, countdownAnnounced;
+    private bool inExperience, inRoblox, countdownAnnounced;
     private int nextWarning;
 
     public double Elapsed { get; private set; }
@@ -72,7 +72,7 @@ internal sealed class SessionTimer
         Message = "";
     }
 
-    public void Reset(double now, bool alreadyPlaying)
+    public void Reset(double now, bool alreadyPlaying, bool? robloxAlreadyPlaying = null)
     {
         Elapsed = 0;
         Finished = false;
@@ -86,12 +86,18 @@ internal sealed class SessionTimer
         countdownAnnounced = false;
         breakStart = null;
         inExperience = alreadyPlaying;
+        inRoblox = robloxAlreadyPlaying ?? alreadyPlaying;
         graceEnd = now;
         previous = now;
         lastState = alreadyPlaying ? PlayerState.Playing : PlayerState.Closed;
     }
 
     public void Update(PlayerState state, double now)
+    {
+        Update(state, now, state, false);
+    }
+
+    public void Update(PlayerState state, double now, PlayerState robloxState, bool chromePlaying)
     {
         Event = "";
         Alert = Reminder.None;
@@ -101,6 +107,14 @@ internal sealed class SessionTimer
         if (breakStart.HasValue && now - breakStart.Value >= breakLength)
         {
             Reset(now, false);
+        }
+
+        if (robloxState == PlayerState.Closed || robloxState == PlayerState.Home) inRoblox = false;
+        if (robloxState == PlayerState.Playing && !inRoblox)
+        {
+            inRoblox = true;
+            graceEnd = now + grace;
+            Event = "Loading grace started";
         }
 
         if (state == PlayerState.Home || state == PlayerState.Closed)
@@ -115,19 +129,13 @@ internal sealed class SessionTimer
         }
         else if (state == PlayerState.Playing)
         {
-            if (!inExperience)
-            {
-                inExperience = true;
-                graceEnd = now + grace;
-                Event = "Loading grace started";
-            }
-
+            inExperience = true;
             breakStart = null;
-            Loading = !Finished && now < graceEnd;
+            Loading = !Finished && !chromePlaying && inRoblox && now < graceEnd;
             if (!Finished && lastState == PlayerState.Playing)
             {
                 // A sleeping PC or a stalled UI cannot add a large block of play time.
-                double counted = now - Math.Max(previous, graceEnd);
+                double counted = now - Math.Max(previous, chromePlaying ? previous : graceEnd);
                 Elapsed = Math.Min(limit, Elapsed + Math.Max(0, Math.Min(2, counted)));
             }
 
@@ -374,15 +382,18 @@ internal sealed class TimerApp : ApplicationContext
     private readonly SessionTimer session;
     private readonly ParentPin pin;
     private readonly string logPath;
+    private readonly string chromeDirectory;
     private readonly bool preview, replay, realSleepTest;
-    private PlayerState state, candidate;
+    private PlayerState state, robloxState, candidate;
+    private string chromeSite = "";
     private string sleepStatus;
     private double sleepAt = -1;
 
-    public TimerApp(ParentPin pin, string logPath, string preferencesPath, bool preview, bool replay, bool realSleepTest)
+    public TimerApp(ParentPin pin, string logPath, string preferencesPath, string chromeDirectory, bool preview, bool replay, bool realSleepTest)
     {
         this.pin = pin;
         this.logPath = logPath;
+        this.chromeDirectory = chromeDirectory;
         this.preview = preview;
         this.replay = replay;
         this.realSleepTest = realSleepTest;
@@ -481,7 +492,7 @@ internal sealed class TimerApp : ApplicationContext
 
     private void ResetTurn(bool alreadyPlaying)
     {
-        session.Reset(clock.Elapsed.TotalSeconds, alreadyPlaying);
+        session.Reset(clock.Elapsed.TotalSeconds, alreadyPlaying, alreadyPlaying && robloxState == PlayerState.Playing);
         visibility.ShowNow();
         sleepStatus = null;
         sleepAt = -1;
@@ -547,14 +558,22 @@ internal sealed class TimerApp : ApplicationContext
 
         IntPtr window = IntPtr.Zero;
         PlayerState observed = replay ? (now < 1 ? PlayerState.Home : PlayerState.Playing) : RobloxPlayer.Observe(out window);
-        if (observed != state && observed == candidate)
+        if (observed != robloxState && observed == candidate)
         {
-            state = observed;
-            Log("Roblox state: " + state);
+            robloxState = observed;
+            Log("Roblox state: " + robloxState);
         }
         candidate = observed;
+        string site = replay ? "" : ChromePlayback.Read(chromeDirectory, DateTime.UtcNow);
+        if (site != chromeSite)
+        {
+            chromeSite = site;
+            Log(site == "" ? "Chrome playback stopped or moved out of view" : "Chrome playback: " + ChromePlayback.DisplayName(site));
+        }
+        bool chromePlaying = site != "";
+        state = chromePlaying ? PlayerState.Playing : robloxState;
         if (!nextTurn.CanTrack(state)) return;
-        session.Update(state, now);
+        session.Update(state, now, robloxState, chromePlaying);
 
         string elapsed = FormatClock((int)session.Elapsed);
         if (!String.IsNullOrEmpty(session.Event)) Log(session.Event + " at " + elapsed);
@@ -579,10 +598,11 @@ internal sealed class TimerApp : ApplicationContext
                     : state == PlayerState.Home ? "Paused on Home"
                     : state == PlayerState.Unknown ? "Checking Roblox"
                     : session.Loading ? "Loading"
+                    : chromePlaying ? "Watching in Chrome"
                     : session.TimeUp ? "Time to stop" : "In experience";
             string heading = realSleepTest ? "Sleep test"
                 : session.TimeUp && (state == PlayerState.Playing || session.Finished) ? "Time’s up"
-                : "Roblox  " + FormatClock(session.SecondsRemaining);
+                : (chromePlaying ? ChromePlayback.DisplayName(site) : "Roblox") + "  " + FormatClock(session.SecondsRemaining);
             overlay.Display(window, heading, message, alert, !critical);
             if (session.Alert != Reminder.None) overlay.Pulse();
         }
@@ -666,7 +686,7 @@ internal static class Program
                     pin.Save(initial);
                 }
                 string preferencesPath = preview ? null : Path.Combine(directory, "overlay.settings");
-                Application.Run(new TimerApp(pin, log, preferencesPath, preview, replay, realSleepTest));
+                Application.Run(new TimerApp(pin, log, preferencesPath, ChromePlayback.DirectoryPath(directory), preview, replay, realSleepTest));
             }
             return 0;
         }
@@ -790,6 +810,23 @@ internal static class Program
         newTurn.Update(PlayerState.Playing, 920);
         Assert(newTurn.Loading && newTurn.SecondsRemaining == 3600, "A fresh turn should begin at 60:00 with loading grace");
 
+        var shared = new SessionTimer(30, 300, 3600, 4200, 3000, 3300, 3600, 3900, 4140);
+        shared.Update(PlayerState.Playing, 1, PlayerState.Closed, true);
+        shared.Update(PlayerState.Playing, 2, PlayerState.Closed, true);
+        Assert(!shared.Loading && shared.Elapsed == 1, "Chrome playback should count immediately");
+        shared.Update(PlayerState.Playing, 3, PlayerState.Playing, true);
+        shared.Update(PlayerState.Playing, 4, PlayerState.Playing, false);
+        Assert(shared.Loading && shared.Elapsed == 2, "Roblox grace should pause the shared clock when Chrome stops");
+        for (int tick = 5; tick <= 34; tick++) shared.Update(PlayerState.Playing, tick, PlayerState.Playing, false);
+        Assert(shared.Elapsed == 3, "Roblox should resume the same shared clock after grace");
+        shared.Update(PlayerState.Closed, 35, PlayerState.Closed, false);
+        shared.Update(PlayerState.Playing, 60, PlayerState.Closed, true);
+        shared.Update(PlayerState.Playing, 61, PlayerState.Closed, true);
+        Assert(shared.Elapsed == 4 && !shared.Loading, "An unrelated foreground tab or a paused video should preserve the time");
+        shared.Update(PlayerState.Playing, 62, PlayerState.Playing, true);
+        shared.Update(PlayerState.Playing, 63, PlayerState.Playing, true);
+        Assert(shared.Elapsed == 6, "Overlapping playback and Roblox should count just once");
+
         using (var icon = TimerApp.LoadTrayIcon())
             Assert(icon.Width >= 16 && icon.Height >= 16, "The custom tray icon should load");
         Assert(!TimerSounds.ShouldPlay(AlertSounds.Off, Reminder.TimeUp)
@@ -813,6 +850,6 @@ internal static class Program
             Assert(new OverlayPreferences(settingsPath).Corner == OverlayCorner.TopRight, "A second move must update the saved corner");
         }
         finally { if (File.Exists(settingsPath)) File.Delete(settingsPath); }
-        Log(log, "PASSED: countdown, grace, break, parent PIN, warnings, sleep request, corners, slide, hide and restore, next-turn gate, tray icon, sounds, and preferences.");
+        Log(log, "PASSED: shared Chrome and Roblox time, countdown, grace, break, parent PIN, warnings, sleep request, overlay, and preferences.");
     }
 }
