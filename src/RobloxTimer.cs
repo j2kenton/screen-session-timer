@@ -570,7 +570,7 @@ internal sealed class TimerApp : ApplicationContext
         if (site != chromeSite)
         {
             chromeSite = site;
-            Log(site == "" ? "Chrome playback stopped or moved out of view" : "Chrome playback: " + ChromePlayback.DisplayName(site));
+            Log(site == "" ? "Chrome playback stopped" : "Chrome playback: " + ChromePlayback.DisplayName(site));
         }
         bool chromePlaying = site != "";
         state = chromePlaying ? PlayerState.Playing : robloxState;
@@ -826,7 +826,7 @@ internal static class Program
         shared.Update(PlayerState.Closed, 35, PlayerState.Closed, false);
         shared.Update(PlayerState.Playing, 60, PlayerState.Closed, true);
         shared.Update(PlayerState.Playing, 61, PlayerState.Closed, true);
-        Assert(shared.Elapsed == 4 && !shared.Loading, "An unrelated foreground tab or a paused video should preserve the time");
+        Assert(shared.Elapsed == 4 && !shared.Loading, "Stopping playback should preserve the elapsed time through a short break");
         shared.Update(PlayerState.Playing, 62, PlayerState.Playing, true);
         shared.Update(PlayerState.Playing, 63, PlayerState.Playing, true);
         Assert(shared.Elapsed == 6, "Overlapping playback and Roblox should count just once");

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Roblox Session Timer · Chrome",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Shares YouTube, YouTube Kids, and Netflix playback time with the Windows session timer.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAv6cvodcHurOKFGFDql7YAcn7vtQgZv/1jiWFY0m+kUmVFUgZkMADCNqs2v1mow7X77fKMrpnXLwCnhR+SKZ8XKh1nn/LzUViSEtcUWWwp4e1BrXa7UKz6NzjeTpoDVML/MD2GXVDMGLLgei6MB/1H7C6ds7YULkK3OFmqpjr4o6jztz9x9ZEqyCE5yp2a07qlaMhAHUGoF3O20B8foIjSvs1JWK6LxOPJXH/KY6R8nDKpXS/jcCxYaYiIPM3FymLJ76kR9VbnP4ijmdF4I3eVWuzlKaaSI9qc8WVNEWWjCGMqwutLW0EI2B3nIWnz0k/c+jd/1gRVQ5+rPJS8YKvWQIDAQAB",
   "permissions": ["nativeMessaging"],

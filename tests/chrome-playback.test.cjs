@@ -17,12 +17,47 @@ assert.equal(isAdvancing({ paused: false, readyState: 4, videoWidth: 720 }, { ad
 assert.equal(isAdvancing({ paused: true, readyState: 4, videoWidth: 720 }, { advancedAt: 1000 }, 1500), false);
 assert.equal(isAdvancing({ paused: false, readyState: 4, videoWidth: 720 }, { advancedAt: 1000 }, 3000), false);
 
+function hiddenContentTest() {
+  const listeners = {};
+  const sent = [];
+  const video = { paused: false, readyState: 4, videoWidth: 720, currentTime: 0 };
+  let now = 1000;
+  const context = vm.createContext({
+    document: {
+      hidden: true,
+      querySelectorAll: () => [video],
+      addEventListener: (name, callback) => { listeners[name] = callback; }
+    },
+    window: { addEventListener() {} },
+    chrome: { runtime: { sendMessage: async message => sent.push(message.playing) } },
+    performance: { now: () => now },
+    setInterval: callback => { listeners.tick = callback; },
+    isAdvancing
+  });
+  vm.runInContext(fs.readFileSync(path.join(root, "content.js"), "utf8"), context);
+  listeners.tick();
+  now += 250;
+  video.currentTime = 0.25;
+  listeners.timeupdate({ type: "timeupdate" });
+  assert.deepEqual(sent, [true], "Playing a hidden video must still report playback");
+  now += 750;
+  video.currentTime = 1;
+  listeners.timeupdate({ type: "timeupdate" });
+  assert.deepEqual(sent, [true, true], "Media events should sustain hidden playback without timer ticks");
+  video.paused = true;
+  listeners.pause({ type: "pause" });
+  assert.deepEqual(sent, [true, true, false], "Pausing should send an immediate stop");
+}
+
 async function workerTest() {
   const listeners = {};
   const event = label => ({ addListener(callback) { listeners[label] = callback; } });
   const sent = [];
-  let focused = true;
-  let tab = { id: 7, url: "https://www.youtube.com/watch?v=abc" };
+  const youtube = { id: 7, url: "https://www.youtube.com/watch?v=abc", active: false };
+  const meet = { id: 8, url: "https://meet.google.com/abc", active: true };
+  const kids = { id: 9, url: "https://www.youtubekids.com/watch?v=abc", active: false };
+  const netflix = { id: 10, url: "https://www.netflix.com/watch/123", active: false };
+  const tabs = new Map([youtube, meet, kids, netflix].map(tab => [tab.id, tab]));
   let now = 1000;
   const context = vm.createContext({
     URL,
@@ -32,13 +67,9 @@ async function workerTest() {
         onMessage: event("message"),
         connectNative: () => ({ onDisconnect: event("disconnect"), postMessage: message => sent.push(message.site) })
       },
-      windows: {
-        getLastFocused: async () => ({ id: 1, focused }),
-        onFocusChanged: event("focus")
-      },
       tabs: {
-        query: async () => [tab],
-        onActivated: event("activated"), onUpdated: event("updated"), onRemoved: event("removed")
+        get: async id => tabs.get(id),
+        onUpdated: event("updated"), onRemoved: event("removed")
       }
     },
     importScripts: () => vm.runInContext(fs.readFileSync(path.join(root, "playback.js"), "utf8"), context),
@@ -48,33 +79,25 @@ async function workerTest() {
   const settled = () => new Promise(resolve => setImmediate(resolve));
   const update = async (label, ...args) => { listeners[label](...args); await settled(); };
   const playing = { type: "playback", playing: true };
-  await update("message", playing, { tab, frameId: 0 });
-  assert.equal(sent.at(-1), "youtube");
-  tab = { id: 8, url: "https://meet.google.com/abc" };
-  await update("activated");
-  assert.equal(sent.at(-1), "");
-  await update("message", playing, { tab, frameId: 3 });
+  await update("message", playing, { tab: youtube, frameId: 0 });
+  assert.equal(sent.at(-1), "youtube", "A background YouTube tab should count");
+  await update("message", playing, { tab: meet, frameId: 3 });
+  assert.equal(sent.at(-1), "youtube", "A foreground call does not hide a separate playing video");
+  await update("message", { type: "playback", playing: false }, { tab: youtube, frameId: 0 });
   assert.equal(sent.at(-1), "", "A YouTube frame in a video call must not count");
-  tab = { id: 9, url: "https://www.youtubekids.com/watch?v=abc" };
-  await update("message", playing, { tab, frameId: 4 });
+  await update("message", playing, { tab: kids, frameId: 4 });
   assert.equal(sent.at(-1), "youtube-kids");
-  focused = false;
-  await update("focus");
+  await update("removed", kids.id);
   assert.equal(sent.at(-1), "");
-  focused = true;
-  await update("focus");
-  assert.equal(sent.at(-1), "youtube-kids");
-  await update("message", { type: "playback", playing: false }, { tab, frameId: 4 });
-  assert.equal(sent.at(-1), "");
-  tab = { id: 10, url: "https://www.netflix.com/watch/123" };
-  await update("message", playing, { tab, frameId: 0 });
+  await update("message", playing, { tab: netflix, frameId: 0 });
   assert.equal(sent.at(-1), "netflix");
   now += 3000;
   await update("tick");
   assert.equal(sent.at(-1), "");
 }
 
-workerTest().then(() => console.log("PASSED: Chrome playback, focus, pause, video-call exclusion, and expiry."), error => {
+hiddenContentTest();
+workerTest().then(() => console.log("PASSED: foreground and background playback, pause, tab close, video-call exclusion, and expiry."), error => {
   console.error(error);
   process.exitCode = 1;
 });

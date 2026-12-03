@@ -27,21 +27,17 @@ function send(site) {
 async function update() {
   const current = ++generation;
   const cutoff = Date.now() - 2500;
-  let site = "";
+  const activeTabs = new Set();
   for (const [id, entry] of frames) {
     if (entry.seen < cutoff) frames.delete(id);
+    else activeTabs.add(entry.tab);
   }
-  try {
-    if (frames.size) {
-      const window = await chrome.windows.getLastFocused();
-      if (window.focused) {
-        const [tab] = await chrome.tabs.query({ active: true, windowId: window.id });
-        const allowed = tab && watchSite(tab.url);
-        if (allowed && Array.from(frames.values()).some(entry => entry.tab === tab.id)) site = allowed;
-      }
-    }
-  } catch { /* Chrome can close a tab or window during the query. */ }
-  if (generation === current) send(site);
+  const sites = await Promise.all(Array.from(activeTabs, async id => {
+    try { return watchSite((await chrome.tabs.get(id)).url); }
+    catch { return ""; }
+  }));
+  // Keep the existing label when several eligible videos are playing.
+  if (generation === current) send(previousSite && sites.includes(previousSite) ? previousSite : sites.find(Boolean) || "");
 }
 
 chrome.runtime.onMessage.addListener((message, sender) => {
@@ -51,8 +47,6 @@ chrome.runtime.onMessage.addListener((message, sender) => {
   else frames.delete(key);
   void update();
 });
-chrome.windows.onFocusChanged.addListener(() => { void update(); });
-chrome.tabs.onActivated.addListener(() => { void update(); });
 chrome.tabs.onUpdated.addListener((tab, change) => {
   if (change.url || change.status === "loading") {
     for (const [id, entry] of frames) if (entry.tab === tab) frames.delete(id);

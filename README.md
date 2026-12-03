@@ -18,7 +18,7 @@ The executable is `bin\Roblox Session Timer.exe`. Open it and set a parent PIN o
 2. Open `chrome://extensions` in a regular Chrome profile, turn on **Developer mode**, and select **Load unpacked**. Select the printed `chrome` folder.
 3. Exit the previous timer from the tray and open the new executable. Reload any YouTube, YouTube Kids, or Netflix tab that was already open.
 
-Only advancing video on a supported watch page in Chrome’s currently focused window counts. The extension sends a playback heartbeat with the service name through Chrome’s native messaging API. The countdown is shared with Roblox, and simultaneous playback and gameplay count once. Chrome playback has no loading grace. The extension targets YouTube, YouTube Kids, and Netflix on normal tabs. Browser video calls, previews on browse pages, and background tabs are outside its counting rule.
+Only advancing video on YouTube, YouTube Kids, or Netflix watch pages counts. Playback keeps counting in a background tab, an unfocused Chrome window, or picture-in-picture. Pause or close the video to stop counting it. Video calls and browse-page previews are outside the counting rule, and a supported video playing alongside a call keeps counting. The extension sends a playback heartbeat with the service name through Chrome’s native messaging API. Chrome playback has no loading grace. It shares the countdown with Roblox, so simultaneous playback and gameplay count once.
 
 ## Timer behavior
 
