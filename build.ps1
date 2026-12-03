@@ -20,6 +20,26 @@ $testSource = Join-Path $PSScriptRoot 'tests\OverlayUiTest.cs'
 $chromeSource = Join-Path $PSScriptRoot 'src\ChromePlayback.cs'
 $bridgeSource = Join-Path $PSScriptRoot 'tools\ChromeTimerBridge.cs'
 $bridge = Join-Path $output 'ChromeTimerBridge.exe'
+$bridgeStamp = Join-Path $output 'chrome-bridge-build.txt'
+$bridgeFlags = @('/target:exe', '/optimize+', '/r:System.Web.Extensions.dll')
+$bridgeFingerprint = ($bridgeFlags + @(Get-FileHash -LiteralPath $bridgeSource,$chromeSource | Select-Object -ExpandProperty Hash)) -join ' '
+$rebuildBridge = -not (Test-Path -LiteralPath $bridge) -or
+    -not (Test-Path -LiteralPath $bridgeStamp) -or
+    [IO.File]::ReadAllText($bridgeStamp) -cne $bridgeFingerprint
+
+function Assert-BuildTargetAvailable([string]$Path, [string]$Advice) {
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    try {
+        $file = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+        $file.Dispose()
+    }
+    catch [IO.IOException] { throw $Advice }
+}
+
+Assert-BuildTargetAvailable $application 'Exit Screen Session Timer from the tray and run the command again.'
+if ($rebuildBridge) {
+    Assert-BuildTargetAvailable $bridge 'The Chrome bridge needs an update. Exit Chrome, then run the command again.'
+}
 
 function Invoke-Compiler([string[]]$CompilerArguments) {
     & $compiler /nologo /platform:x64 /codepage:65001 @CompilerArguments
@@ -34,7 +54,17 @@ Invoke-Compiler @(
     '/target:winexe', '/optimize+', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll',
     "/win32icon:$icon", "/resource:$icon,ScreenSessionTimer.Tray.ico", "/out:$application", $timerSource, $settingsSource, $overlaySource, $chromeSource
 )
-Invoke-Compiler @('/target:exe', '/optimize+', '/r:System.Web.Extensions.dll', "/out:$bridge", $bridgeSource, $chromeSource)
+if ($rebuildBridge) {
+    Invoke-Compiler ($bridgeFlags + @("/out:$bridge", $bridgeSource, $chromeSource))
+    [IO.File]::WriteAllText($bridgeStamp, $bridgeFingerprint)
+}
+
+$chrome = Join-Path $PSScriptRoot 'chrome'
+$extensionFiles = Get-ChildItem -LiteralPath $chrome -Recurse -File | Sort-Object FullName
+$extensionFingerprint = ($extensionFiles | ForEach-Object {
+    $_.FullName.Substring($chrome.Length + 1) + ' ' + (Get-FileHash -LiteralPath $_.FullName).Hash
+}) -join [Environment]::NewLine
+[IO.File]::WriteAllText((Join-Path $output 'chrome-extension-build.txt'), $extensionFingerprint)
 
 if ($Test) {
     $checks = Join-Path $output 'self-test.log'

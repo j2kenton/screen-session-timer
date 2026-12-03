@@ -4,6 +4,8 @@ A local Windows timer that shares one countdown between Roblox and video playbac
 
 [**Download for Windows (x64)**](https://github.com/j2kenton/screen-session-timer/releases/latest/download/Screen-Session-Timer-Windows-x64.zip)
 
+The ZIP is the quickest first install. If you plan to update frequently, [clone the repository once](#build-and-update-from-a-local-clone) and run `.\update.ps1` for future updates.
+
 ![Example overlay showing 36:52 remaining in Roblox, with arrows to move it and buttons to hide it or end the turn](docs/screenshot.png)
 
 ## Install on Windows
@@ -22,6 +24,12 @@ The download is an unsigned Windows build. The source build instructions are bel
 
 Run setup under the Windows account that will use the timer. If you move the extracted folder, run Chrome setup again and load the extension from the new path.
 
+### Update a ZIP install
+
+Exit Screen Session Timer from the tray. Download a newer ZIP and extract it into the **same folder**, replacing the app files. If Windows says the Chrome bridge is in use, exit Chrome and try extracting again. Reopen the timer. If the release includes Chrome extension changes, reload **Screen Session Timer** at `chrome://extensions` and refresh open video tabs.
+
+Your PIN, default limits, overlay position, and sound preferences are saved under `%LOCALAPPDATA%\RobloxTimerMvp`, separate from the app files. They carry over when you reopen the timer under the same Windows account. Restarting the app starts a fresh countdown, so update between turns.
+
 ## Use the timer
 
 | To do this | Use this control |
@@ -39,16 +47,32 @@ The cutoff requests sleep for the whole PC. The test suite simulates sleep, so v
 
 Roblox detection uses the game process’s local network activity and can vary across builds and experiences. The Chrome extension reports the service name and playback state to the desktop app. The app stores its PIN hash, preferences, and activity log under `%LOCALAPPDATA%\RobloxTimerMvp` on the PC.
 
-## Build from source
+## Build and update from a local clone
 
-Run these commands in Windows PowerShell. Node.js is required for the full test suite.
+In Windows PowerShell with Git installed, clone the repo to a folder you plan to keep and build it once.
 
 ```powershell
-.\build.ps1 -Test
-.\package.ps1
+git clone https://github.com/j2kenton/screen-session-timer.git
+cd screen-session-timer
+.\build.ps1
+& '.\bin\Screen Session Timer.exe'
 ```
 
-The executable and portable ZIP go into `bin\`. For a source checkout, run `.\install-chrome.ps1` to register the browser bridge, then load the `chrome` folder it prints.
+For Chrome playback, run `.\install-chrome.ps1` to register the bridge and print the extension folder path. In `chrome://extensions`, enable **Developer mode** and **Load unpacked** from that path, then refresh any open video tabs. If Chrome previously loaded the extension from a ZIP folder, remove that copy before loading the one from the clone. If you used **Start with Windows** before, select it again in the cloned build’s tray menu so Windows launches that copy at sign-in.
+
+For future updates, exit the timer from the tray and run this in the **same clone**:
+
+```powershell
+.\update.ps1
+```
+
+The script fast-forwards your Git branch, rebuilds in the same `bin` folder, and starts the timer. It stops if Git reports local edits. If it asks you to exit Chrome to update the bridge, close Chrome and run the script again. If it asks you to reload the Chrome extension, use **Reload** on its existing card at `chrome://extensions` and refresh any open video tabs. [Chrome’s extension reload guide](https://developer.chrome.com/docs/extensions/get-started/tutorial/hello-world#reload-the-extension)
+
+If your clone predates `update.ps1`, run `git pull --ff-only` once to get it. The ZIP and the clone both keep your settings under the same Windows account.
+
+### Run tests or make a ZIP
+
+Use `.\build.ps1 -Test` for the full test suite, which requires Node.js. Use `.\package.ps1` to create a portable ZIP in `bin\`.
 
 ## License
 
