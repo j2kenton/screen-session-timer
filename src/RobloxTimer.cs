@@ -122,7 +122,7 @@ internal sealed class SessionTimer
             if (inExperience || lastState == PlayerState.Playing)
             {
                 breakStart = now;
-                Event = "Paused after leaving the experience";
+                Event = "Session paused";
             }
             inExperience = false;
             Message = "";
@@ -386,6 +386,7 @@ internal sealed class TimerApp : ApplicationContext
     private readonly bool preview, replay, realSleepTest;
     private PlayerState state, robloxState, candidate;
     private string chromeSite = "";
+    private bool lastActivityWasChrome;
     private string sleepStatus;
     private double sleepAt = -1;
 
@@ -493,6 +494,7 @@ internal sealed class TimerApp : ApplicationContext
     private void ResetTurn(bool alreadyPlaying)
     {
         session.Reset(clock.Elapsed.TotalSeconds, alreadyPlaying, alreadyPlaying && robloxState == PlayerState.Playing);
+        lastActivityWasChrome = alreadyPlaying && chromeSite != "";
         visibility.ShowNow();
         sleepStatus = null;
         sleepAt = -1;
@@ -573,6 +575,7 @@ internal sealed class TimerApp : ApplicationContext
         bool chromePlaying = site != "";
         state = chromePlaying ? PlayerState.Playing : robloxState;
         if (!nextTurn.CanTrack(state)) return;
+        if (state == PlayerState.Playing) lastActivityWasChrome = chromePlaying;
         session.Update(state, now, robloxState, chromePlaying);
 
         string elapsed = FormatClock((int)session.Elapsed);
@@ -595,14 +598,15 @@ internal sealed class TimerApp : ApplicationContext
             string message = warning;
             if (!alert)
                 message = session.Finished ? "Time is up"
-                    : state == PlayerState.Home ? "Paused on Home"
+                    : state == PlayerState.Home ? (lastActivityWasChrome ? "Paused" : "Paused on Home")
                     : state == PlayerState.Unknown ? "Checking Roblox"
                     : session.Loading ? "Loading"
                     : chromePlaying ? "Watching in Chrome"
                     : session.TimeUp ? "Time to stop" : "In experience";
             string heading = realSleepTest ? "Sleep test"
                 : session.TimeUp && (state == PlayerState.Playing || session.Finished) ? "Time’s up"
-                : (chromePlaying ? ChromePlayback.DisplayName(site) : "Roblox") + "  " + FormatClock(session.SecondsRemaining);
+                : (chromePlaying ? ChromePlayback.DisplayName(site)
+                    : state != PlayerState.Playing && lastActivityWasChrome ? "Session" : "Roblox") + "  " + FormatClock(session.SecondsRemaining);
             overlay.Display(window, heading, message, alert, !critical);
             if (session.Alert != Reminder.None) overlay.Pulse();
         }
