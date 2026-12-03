@@ -19,6 +19,7 @@ internal sealed class OverlayPreferences
     public OverlayCorner Corner = OverlayCorner.TopRight;
     public AlertSounds Sounds = AlertSounds.KeyMoments;
     public bool MoveSound;
+    public bool SpeakReminders;
 
     public OverlayPreferences(string path)
     {
@@ -35,6 +36,7 @@ internal sealed class OverlayPreferences
             if (values.Length > 1 && Enum.TryParse(values[1], out sounds) && Enum.IsDefined(typeof(AlertSounds), sounds))
                 Sounds = sounds;
             if (values.Length > 2 && Boolean.TryParse(values[2], out move)) MoveSound = move;
+            if (values.Length > 3) Boolean.TryParse(values[3], out SpeakReminders);
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
@@ -46,7 +48,7 @@ internal sealed class OverlayPreferences
         try
         {
             string pending = path + ".tmp";
-            File.WriteAllLines(pending, new[] { Corner.ToString(), Sounds.ToString(), MoveSound.ToString() });
+            File.WriteAllLines(pending, new[] { Corner.ToString(), Sounds.ToString(), MoveSound.ToString(), SpeakReminders.ToString() });
             if (File.Exists(path)) File.Replace(pending, path, null);
             else File.Move(pending, path);
         }

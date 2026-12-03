@@ -6,6 +6,8 @@ $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path -LiteralPath $compiler)) {
     throw 'The 64-bit .NET Framework C# compiler is required. Build on 64-bit Windows.'
 }
+$speech = Resolve-Path (Join-Path $env:WINDIR 'Microsoft.NET\assembly\GAC_MSIL\System.Speech\*\System.Speech.dll') |
+    Select-Object -First 1 -ExpandProperty Path
 
 $output = Join-Path $PSScriptRoot 'bin'
 New-Item -ItemType Directory -Path $output -Force | Out-Null
@@ -51,7 +53,7 @@ Invoke-Compiler @('/target:exe', '/r:System.Drawing.dll', "/out:$iconTool", $ico
 if ($LASTEXITCODE -ne 0) { throw 'Tray icon generation failed.' }
 
 Invoke-Compiler @(
-    '/target:winexe', '/optimize+', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll',
+    '/target:winexe', '/optimize+', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', "/r:$speech",
     "/win32icon:$icon", "/resource:$icon,ScreenSessionTimer.Tray.ico", "/out:$application", $timerSource, $settingsSource, $overlaySource, $chromeSource
 )
 if ($rebuildBridge) {

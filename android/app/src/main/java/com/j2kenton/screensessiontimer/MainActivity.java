@@ -2,6 +2,7 @@ package com.j2kenton.screensessiontimer;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.KeyguardManager;
 import android.app.NotificationManager;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
@@ -13,10 +14,14 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.text.InputType;
 import android.view.View;
 import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
 
 import java.util.HashSet;
@@ -27,6 +32,7 @@ public final class MainActivity extends Activity {
     private static final int INK = Color.rgb(24, 48, 47);
     private static final int MUTED = Color.rgb(65, 90, 87);
     private static final int TEAL = Color.rgb(23, 88, 85);
+    private static final int CONFIRM_PARENT = 1;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable updateScreen = new Runnable() {
         @Override public void run() {
@@ -41,10 +47,12 @@ public final class MainActivity extends Activity {
     private Button setup;
     private Button restrictedSettings;
     private Button notifications;
-    private Button test;
+    private Button start;
+    private TimerPreferences preferences;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        preferences = new TimerPreferences(this);
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setOnApplyWindowInsetsListener((view, insets) -> {
@@ -70,7 +78,7 @@ public final class MainActivity extends Activity {
         background.setCornerRadius(dp(16));
         card.setBackground(background);
         add(page, card, 24);
-        countdown = addText(card, TimerSession.format(TimerSession.LIMIT_MS), 54, TEAL, true);
+        countdown = addText(card, TimerSession.format(preferences.soft() * TimerSession.MINUTE_MS), 54, TEAL, true);
         status = addText(card, "", 16, INK, false);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
 
@@ -83,14 +91,18 @@ public final class MainActivity extends Activity {
         notifications = button(page, "Allow timer notifications", 8, view -> startActivity(
                 new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                         .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName())));
-        test = button(page, "Start one-minute test", 20, view -> {
+        start = button(page, "Start session", 20, view -> startSession(false));
+        button(page, "Parent controls", 8, view -> authenticateParent());
+        Switch voice = new Switch(this);
+        voice.setText("Speak reminders");
+        voice.setMinHeight(dp(48));
+        voice.setChecked(preferences.spoken());
+        voice.setOnCheckedChangeListener((control, enabled) -> {
+            preferences.setSpoken(enabled);
             TimerService service = TimerService.connected();
-            if (service == null) return;
-            if (service.isArmed()) service.stop();
-            else service.arm();
-            render();
+            if (service != null) service.settingsChanged();
         });
-        button(page, "Choose additional apps", 8, view -> chooseApps());
+        add(page, voice, 12);
     }
 
     @Override protected void onResume() {
@@ -113,15 +125,131 @@ public final class MainActivity extends Activity {
         setup.setVisibility(connected ? View.GONE : View.VISIBLE);
         restrictedSettings.setVisibility(connected ? View.GONE : View.VISIBLE);
         notifications.setVisibility(canNotify ? View.GONE : View.VISIBLE);
-        test.setEnabled(armed || (hasUsageAccess && connected && canNotify));
-        setText(test, armed ? "Stop test" : "Start one-minute test");
-        setText(countdown, TimerSession.format(connected ? service.remaining() : TimerSession.LIMIT_MS));
+        start.setVisibility(armed ? View.GONE : View.VISIBLE);
+        start.setEnabled(hasUsageAccess && connected && canNotify);
+        long remaining = connected ? service.remaining() : preferences.soft() * TimerSession.MINUTE_MS;
+        boolean overdue = armed && remaining == 0;
+        setText(countdown, TimerSession.format(overdue ? service.timeToLock() : remaining));
         String message;
         if (!hasUsageAccess) message = "Allow usage access so the timer can detect which app is open.";
         else if (!connected) message = "Enable Screen Session Timer in Accessibility settings to allow screen lock.";
         else if (!canNotify && !armed) message = "Allow notifications to get the cutoff warning.";
+        else if (overdue) message = "Time’s up. Countdown to screen lock.";
         else message = service.status();
         setText(status, message);
+    }
+
+    private void startSession(boolean test) {
+        TimerService service = TimerService.connected();
+        if (service == null || !ForegroundApp.hasAccess(this)
+                || !getSystemService(NotificationManager.class).areNotificationsEnabled()) {
+            new AlertDialog.Builder(this).setMessage("Finish enabling app detection, screen lock, and notifications first.")
+                    .setPositiveButton("OK", null).show();
+            return;
+        }
+        service.arm(test);
+        render();
+    }
+
+    private void authenticateParent() {
+        Intent unlock = getSystemService(KeyguardManager.class)
+                .createConfirmDeviceCredentialIntent("Parent controls", "Unlock to manage Screen Session Timer.");
+        if (unlock == null) showParentControls();
+        else startActivityForResult(unlock, CONFIRM_PARENT);
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == CONFIRM_PARENT && resultCode == RESULT_OK) showParentControls();
+    }
+
+    private void showParentControls() {
+        TimerService service = TimerService.connected();
+        boolean armed = service != null && service.isArmed();
+        String[] choices = armed
+                ? new String[] { "Limits and countdown", "Choose additional apps", "Set time remaining", "Start new turn", "End session" }
+                : new String[] { "Limits and countdown", "Choose additional apps", "Run one-minute test" };
+        new AlertDialog.Builder(this).setTitle("Parent controls").setItems(choices, (dialog, which) -> {
+            switch (choices[which]) {
+                case "Limits and countdown": editDefaults(); break;
+                case "Choose additional apps": chooseApps(); break;
+                case "Set time remaining": editRemaining(service); break;
+                case "Start new turn": startSession(false); break;
+                case "End session": service.stop(); render(); break;
+                case "Run one-minute test": startSession(true); break;
+                default: break;
+            }
+        }).show();
+    }
+
+    private void editDefaults() {
+        LinearLayout form = settingsForm();
+        EditText soft = minutesField(form, "Time to stop (minutes)", preferences.soft());
+        EditText hard = minutesField(form, "Screen lock at (total minutes)", preferences.hard());
+        CheckBox overlay = new CheckBox(this);
+        overlay.setText("Show countdown over tracked apps");
+        overlay.setChecked(preferences.overlay());
+        form.addView(overlay);
+        AlertDialog dialog = settingsDialog("Limits and countdown", form);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            int first = readMinutes(soft, 1);
+            int last = readMinutes(hard, 1);
+            if (first < 0 || last < 0) return;
+            if (last < first) { hard.setError("Enter at least " + first + " minutes."); return; }
+            preferences.save(first, last, overlay.isChecked());
+            TimerService service = TimerService.connected();
+            if (service != null) service.settingsChanged();
+            render();
+            dialog.dismiss();
+        });
+    }
+
+    private void editRemaining(TimerService service) {
+        LinearLayout form = settingsForm();
+        int current = (int)((service.remaining() + TimerSession.MINUTE_MS - 1) / TimerSession.MINUTE_MS);
+        EditText minutes = minutesField(form, "Minutes until it’s time to stop", current);
+        AlertDialog dialog = settingsDialog("Set time remaining", form);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            int remaining = readMinutes(minutes, 0);
+            if (remaining < 0) return;
+            if (service == TimerService.connected()) service.setRemaining(remaining);
+            render();
+            dialog.dismiss();
+        });
+    }
+
+    private LinearLayout settingsForm() {
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(24), 0, dp(24), 0);
+        return form;
+    }
+
+    private AlertDialog settingsDialog(String title, LinearLayout form) {
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(form);
+        return new AlertDialog.Builder(this).setTitle(title).setView(scroll)
+                .setPositiveButton("Save", null).setNegativeButton("Cancel", null).show();
+    }
+
+    private EditText minutesField(LinearLayout form, String label, int value) {
+        TextView caption = addText(form, label, 16, INK, false);
+        EditText input = new EditText(this);
+        input.setId(View.generateViewId());
+        caption.setLabelFor(input.getId());
+        input.setInputType(InputType.TYPE_CLASS_NUMBER);
+        input.setText(String.valueOf(value));
+        form.addView(input);
+        return input;
+    }
+
+    private static int readMinutes(EditText input, int min) {
+        try {
+            int value = Integer.parseInt(input.getText().toString());
+            if (value >= min && value <= TimerSession.MAX_MINUTES) return value;
+        } catch (NumberFormatException ignored) { }
+        input.setError("Enter " + min + " to " + TimerSession.MAX_MINUTES + " minutes.");
+        return -1;
     }
 
     private void chooseApps() {

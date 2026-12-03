@@ -446,6 +446,7 @@ internal sealed class TimerApp : ApplicationContext
     private readonly OverlayVisibility visibility = new OverlayVisibility();
     private readonly NextTurn nextTurn = new NextTurn();
     private readonly TimerSounds sounds = new TimerSounds();
+    private System.Speech.Synthesis.SpeechSynthesizer speech;
     private readonly NotifyIcon tray = new NotifyIcon();
     private readonly Icon trayIcon = LoadTrayIcon();
     private readonly ContextMenuStrip menu = new ContextMenuStrip();
@@ -460,6 +461,7 @@ internal sealed class TimerApp : ApplicationContext
     private bool lastActivityWasChrome;
     private string sleepStatus;
     private double sleepAt = -1;
+    private double nextOverduePulse;
     private TimerDefaults defaults;
     private bool editingTime;
 
@@ -570,6 +572,7 @@ internal sealed class TimerApp : ApplicationContext
 
     private void ResetTurn(bool alreadyPlaying)
     {
+        if (speech != null) speech.SpeakAsyncCancelAll();
         session.Reset(clock.Elapsed.TotalSeconds, alreadyPlaying, alreadyPlaying && robloxState == PlayerState.Playing);
         lastActivityWasChrome = alreadyPlaying && chromeSite != "";
         visibility.ShowNow();
@@ -585,6 +588,7 @@ internal sealed class TimerApp : ApplicationContext
         {
             int? remaining = TimerSettingsDialog.Remaining(session.SecondsRemaining);
             if (!remaining.HasValue) return;
+            if (speech != null) speech.SpeakAsyncCancelAll();
             session.SetRemaining(clock.Elapsed.TotalSeconds, remaining.Value);
             sleepStatus = null;
             sleepAt = -1;
@@ -617,10 +621,12 @@ internal sealed class TimerApp : ApplicationContext
         choices.Add(AlertSounds.KeyMoments, new ToolStripMenuItem("Key moments"));
         choices.Add(AlertSounds.AllReminders, new ToolStripMenuItem("All reminders"));
         var moveSound = new ToolStripMenuItem("Play a click on move");
+        var spokenReminders = new ToolStripMenuItem("Speak reminders");
         Action refresh = delegate {
             foreach (var choice in choices) choice.Value.Checked = choice.Key == preferences.Sounds;
             moveSound.Checked = preferences.MoveSound;
             moveSound.Enabled = preferences.Sounds != AlertSounds.Off;
+            spokenReminders.Checked = preferences.SpeakReminders;
         };
         foreach (var choice in choices)
         {
@@ -639,8 +645,29 @@ internal sealed class TimerApp : ApplicationContext
             refresh();
         };
         options.DropDownItems.Add(moveSound);
+        spokenReminders.Click += delegate {
+            preferences.SpeakReminders = !preferences.SpeakReminders;
+            if (!preferences.SpeakReminders && speech != null) speech.SpeakAsyncCancelAll();
+            preferences.Save();
+            refresh();
+        };
+        options.DropDownItems.Add(spokenReminders);
         refresh();
         return options;
+    }
+
+    private bool SpeakReminder(string message)
+    {
+        try
+        {
+            if (speech == null) speech = new System.Speech.Synthesis.SpeechSynthesizer();
+            speech.SpeakAsyncCancelAll();
+            speech.SpeakAsync(message);
+            return true;
+        }
+        catch (InvalidOperationException error) { Log("Speech unavailable: " + error.Message); }
+        catch (System.Runtime.InteropServices.COMException error) { Log("Speech unavailable: " + error.Message); }
+        return false;
     }
 
     private static bool StartsWithWindows()
@@ -700,30 +727,42 @@ internal sealed class TimerApp : ApplicationContext
         string warning = sleepStatus ?? session.Message;
         bool alert = !String.IsNullOrEmpty(warning);
         bool critical = session.Countdown > 0 || session.Finished;
+        bool overdue = session.TimeUp && !session.Finished && state == PlayerState.Playing;
         if ((state == PlayerState.Closed && !session.Finished) || !visibility.Show(now, alert, critical || session.Alert != Reminder.None))
+        {
+            nextOverduePulse = 0;
             overlay.Hide();
+        }
         else
         {
+            if (!overdue) nextOverduePulse = 0;
             string message = warning;
             if (!alert)
                 message = session.Finished ? "Time is up"
                     : state == PlayerState.Home ? (lastActivityWasChrome ? "Paused" : "Paused on Home")
                     : state == PlayerState.Unknown ? "Checking Roblox"
                     : session.Loading ? "Loading"
-                    : chromePlaying ? "Watching in Chrome"
-                    : session.TimeUp ? "Time to stop" : "In experience";
+                    : session.TimeUp ? "Time to stop"
+                    : chromePlaying ? "Watching in Chrome" : "In experience";
             string heading = realSleepTest ? "Sleep test"
                 : session.TimeUp && (state == PlayerState.Playing || session.Finished) ? "Time’s up"
                 : (chromePlaying ? ChromePlayback.DisplayName(site)
                     : state != PlayerState.Playing && lastActivityWasChrome ? "Session" : "Roblox") + "  " + FormatClock(session.SecondsRemaining);
-            overlay.Display(window, heading, message, alert, !critical);
-            if (session.Alert != Reminder.None) overlay.Pulse();
+            overlay.Display(window, heading, message, alert || overdue, !critical);
+            if (session.Alert != Reminder.None || (overdue && now >= nextOverduePulse))
+            {
+                overlay.Pulse();
+                if (overdue) nextOverduePulse = now + 3;
+            }
         }
 
         if (session.Alert != Reminder.None)
         {
-            sounds.Alert(preferences.Sounds, session.Alert);
-            if (preview) Log("Visual alert: " + session.Alert + (TimerSounds.ShouldPlay(preferences.Sounds, session.Alert) ? " with sound" : ""));
+            bool spoken = preferences.SpeakReminders && SpeakReminder(session.Alert == Reminder.FinalCountdown
+                ? "The computer will go to sleep in a few seconds."
+                : session.Message);
+            if (!spoken) sounds.Alert(preferences.Sounds, session.Alert);
+            if (preview) Log("Visual alert: " + session.Alert + (spoken ? " with speech" : TimerSounds.ShouldPlay(preferences.Sounds, session.Alert) ? " with sound" : ""));
         }
 
         if (sleepAt >= 0 && now >= sleepAt && !editingTime)
@@ -761,6 +800,7 @@ internal sealed class TimerApp : ApplicationContext
         menu.Dispose();
         overlay.Dispose();
         sounds.Dispose();
+        if (speech != null) speech.Dispose();
         Log("Timer stopped");
         base.ExitThreadCore();
     }
@@ -998,11 +1038,11 @@ internal static class Program
         try
         {
             new OverlayPreferences(settingsPath) {
-                Corner = OverlayCorner.BottomLeft, Sounds = AlertSounds.AllReminders, MoveSound = true
+                Corner = OverlayCorner.BottomLeft, Sounds = AlertSounds.AllReminders, MoveSound = true, SpeakReminders = true
             }.Save();
             var settings = new OverlayPreferences(settingsPath);
             Assert(settings.Corner == OverlayCorner.BottomLeft && settings.Sounds == AlertSounds.AllReminders
-                && settings.MoveSound, "Overlay preferences must survive a restart");
+                && settings.MoveSound && settings.SpeakReminders, "Overlay preferences must survive a restart");
             settings.Corner = OverlayCorner.TopRight;
             settings.Save();
             Assert(new OverlayPreferences(settingsPath).Corner == OverlayCorner.TopRight, "A second move must update the saved corner");

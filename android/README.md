@@ -7,10 +7,16 @@ This preview tests app detection, a countdown notification, and the screen lock 
 1. Install the APK and open **Screen Session Timer**. If you already have the preview, open the newer APK to update it in place.
 2. Tap **Allow usage access**, select **Screen Session Timer**, then enable **Permit usage access** and go back.
 3. If **Enable screen lock** is visible, tap it, select **Screen Session Timer** in Android's Accessibility settings, and turn on the service. The Accessibility shortcut is optional.
-4. Tap **Allow timer notifications** so you can see the countdown in the notification shade and receive the cutoff warning.
-5. Tap **Start one-minute test**. Open a game, YouTube, YouTube Kids, Netflix, or Disney+. Use **Choose additional apps** for a game the phone does not identify as a game.
+4. Tap **Allow timer notifications** so you can check the countdown in the notification shade and receive warnings.
+5. Tap **Start session** and open a game, YouTube, YouTube Kids, Netflix, or Disney+. The defaults are 60 minutes to stop and 70 minutes to screen lock. To check the cutoff quickly, select **Parent controls → Run one-minute test** instead.
 6. Switch to Home or another untracked app, then return. The shared countdown should pause and resume within about a second. A five-minute break clears the time used.
-7. Expect a warning with about ten seconds left, then a screen lock at zero. Unlock normally. The test ends after the lock request. To end it earlier, open Screen Session Timer and tap **Stop test**.
+7. Expect a warning with about ten seconds left until lock. Unlock normally afterward. To stop earlier, open **Parent controls → End session**.
+
+### Parent controls
+
+Android asks for the phone’s screen-lock credential when one is set. In **Limits and countdown**, set the time to stop and the total time before screen lock. The new limits apply when starting the next turn. Use **Set time remaining** during a session to change the current turn and keep its grace period before lock. **Start new turn** starts over with your defaults.
+
+Turn on **Speak reminders** on the main screen to read warnings aloud using an installed English text-to-speech voice. Speech is off initially. The small countdown stays visible over tracked apps by default. Use **Show countdown over tracked apps** to hide it, or open the notification shade to check time. Use **Choose additional apps** for games Android does not identify automatically.
 
 ### If Android blocks Accessibility setup
 
@@ -20,7 +26,7 @@ Open **App info for restricted settings** from the timer. You can also go to **S
 
 Game menus, video browsing, and paused videos count while a tracked app is in the foreground. Chrome and other browsers are outside the default list. Split screen and picture-in-picture are outside the preview's scope.
 
-Usage Access provides app foreground and background events. Accessibility is used for the screen-lock action. The service receives zero accessibility events and has no window-content or screenshot capability. App selections are saved locally.
+Usage Access provides app foreground and background events. The Accessibility service draws the countdown and locks the screen. The service receives zero accessibility events and has no window-content or screenshot capability. App selections and limits are saved locally.
 
 ## Build from source
 

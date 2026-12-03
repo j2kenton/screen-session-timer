@@ -9,7 +9,7 @@ import static org.junit.Assert.assertTrue;
 public final class TimerSessionTest {
     @Test public void pausesAndResumesOneBudgetAcrossApps() {
         TimerSession timer = new TimerSession();
-        timer.arm();
+        timer.arm(1, 1);
         timer.update(true, 1_000);
         timer.update(true, 6_000);
         timer.update(false, 21_000);
@@ -21,21 +21,21 @@ public final class TimerSessionTest {
 
     @Test public void warningFiresOnceBeforeCutoff() {
         TimerSession timer = new TimerSession();
-        timer.arm();
+        timer.arm(1, 1);
         timer.update(true, 1_000);
         assertEquals(50_000, timer.nextUpdateIn(1_000));
-        assertFalse(timer.takeWarning(50_999));
-        assertTrue(timer.takeWarning(51_000));
+        assertEquals(null, timer.takeReminder(50_999));
+        assertEquals("The phone will lock in ten seconds.", timer.takeReminder(51_000));
         timer.update(false, 51_000);
         timer.update(true, 61_000);
-        assertFalse(timer.takeWarning(61_000));
+        assertEquals(null, timer.takeReminder(61_000));
         assertEquals(10_000, timer.nextUpdateIn(61_000));
         assertEquals(0, timer.remaining(71_000));
     }
 
     @Test public void fiveMinuteBreakRefillsTheBudgetEvenWhenTheNextEventIsResume() {
         TimerSession timer = new TimerSession();
-        timer.arm();
+        timer.arm(1, 1);
         timer.update(true, 1_000);
         timer.update(false, 51_000);
         assertEquals(300_000, timer.nextUpdateIn(51_000));
@@ -48,12 +48,43 @@ public final class TimerSessionTest {
         TimerSession timer = new TimerSession();
         timer.update(true, 1_000);
         assertFalse(timer.isRunning());
-        timer.arm();
+        timer.arm(1, 1);
         timer.update(true, 2_000);
         timer.stop();
         timer.update(true, 90_000);
         assertFalse(timer.isArmed());
         assertFalse(timer.isRunning());
         assertEquals(60_000, timer.remaining(90_000));
+    }
+
+    @Test public void defaultSessionProvidesEveryReminderAndUsesTheHardLimit() {
+        TimerSession timer = new TimerSession();
+        timer.arm(60, 70);
+        timer.update(true, 0);
+        long minute = TimerSession.MINUTE_MS;
+        assertEquals("Ten minutes until it’s time to stop.", timer.takeReminder(50 * minute));
+        assertEquals("Five minutes until it’s time to stop.", timer.takeReminder(55 * minute));
+        assertEquals("Time’s up. Time to stop.", timer.takeReminder(60 * minute));
+        assertEquals(0, timer.remaining(60 * minute));
+        assertEquals(10 * minute, timer.lockRemaining(60 * minute));
+        assertEquals("The phone will lock in 5 minutes.", timer.takeReminder(65 * minute));
+        assertEquals("The phone will lock in one minute.", timer.takeReminder(69 * minute));
+        assertEquals("The phone will lock in ten seconds.", timer.takeReminder(70 * minute - 10_000));
+        assertEquals(0, timer.lockRemaining(70 * minute));
+    }
+
+    @Test public void changingThisTurnPreservesTheGapAndBreakRestoresTheStartingLimits() {
+        TimerSession timer = new TimerSession();
+        timer.arm(20, 23);
+        timer.update(true, 0);
+        long minute = TimerSession.MINUTE_MS;
+        timer.setRemaining(2, minute);
+        assertEquals(2 * minute, timer.remaining(minute));
+        assertEquals(5 * minute, timer.lockRemaining(minute));
+        timer.update(false, 2 * minute);
+        assertEquals(1 * minute, timer.remaining(3 * minute));
+        timer.update(true, 7 * minute);
+        assertEquals(20 * minute, timer.remaining(7 * minute));
+        assertEquals(23 * minute, timer.lockRemaining(7 * minute));
     }
 }

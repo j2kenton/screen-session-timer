@@ -38,8 +38,11 @@ Your PIN, default limits, overlay position, and sound preferences are saved unde
 | --- | --- |
 | Change the current turn | **Set time remaining** in the tray. This keeps the current gap between Time’s up and sleep. |
 | Change future turns | **Default limits** in the tray. The starting settings are **60 minutes** to Time’s up and **70 minutes** to sleep. Set them equal for a strict cutoff. |
+| Hear warnings | Select **Sounds → Speak reminders** in the tray. Windows reads each reminder aloud using the installed system voice. |
 | Move or hide the overlay | Use an edge arrow to move it. Use **−** to hide it until the next warning, or use the tray’s five-minute hide. **Show overlay now** brings it back. The timer keeps counting while hidden. |
 | Hand off to another child | Use **×** and enter the parent PIN. The timer waits for the next activity and starts a fresh turn. **Exit** in the tray closes the program. |
+
+After Time’s up, the visible overlay gives a gentle border pulse every few seconds. Minimize it to hide it until the next reminder.
 
 A five-minute break resets the session. Roblox and Chrome share the countdown, and simultaneous activity counts once. YouTube’s inline player counts when it plays an actual video. YouTube Kids and Netflix are covered on their watch pages. Playback still counts in a background tab. Pause or close the video to take a break.
 
