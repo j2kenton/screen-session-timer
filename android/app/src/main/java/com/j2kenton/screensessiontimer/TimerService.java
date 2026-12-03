@@ -22,6 +22,7 @@ public final class TimerService extends AccessibilityService {
     private static final String WARNING_CHANNEL = "timer_warnings";
     private static final int STATUS_NOTIFICATION = 1;
     private static final int WARNING_NOTIFICATION = 2;
+    private static final long FOREGROUND_POLL_MS = 1_000;
     private static TimerService connected;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -29,7 +30,6 @@ public final class TimerService extends AccessibilityService {
     private final TimerSession session = new TimerSession();
     private final BroadcastReceiver display = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
-            if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) foregroundApp = null;
             refresh();
         }
     };
@@ -38,7 +38,7 @@ public final class TimerService extends AccessibilityService {
     private NotificationManager notifications;
     private PowerManager power;
     private KeyguardManager keyguard;
-    private String foregroundApp;
+    private ForegroundApp foreground;
     private String result;
     private long notifiedDeadline = -1;
     private long notifiedRemaining = -1;
@@ -50,6 +50,7 @@ public final class TimerService extends AccessibilityService {
     @Override protected void onServiceConnected() {
         if (connected == this) return;
         tracked = new TrackedApps(this);
+        foreground = new ForegroundApp(this);
         notifications = getSystemService(NotificationManager.class);
         power = getSystemService(PowerManager.class);
         keyguard = getSystemService(KeyguardManager.class);
@@ -69,18 +70,7 @@ public final class TimerService extends AccessibilityService {
         connected = this;
     }
 
-    @Override public void onAccessibilityEvent(AccessibilityEvent event) {
-        if (connected != this || !session.isArmed()
-                || event.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return;
-        CharSequence packageName = event.getPackageName();
-        if (packageName == null) return;
-        String app = packageName.toString();
-        if (app.equals("com.android.systemui") || app.equals("android")) return;
-        if (app.equals(foregroundApp)) return;
-        foregroundApp = app;
-        refresh();
-    }
-
+    @Override public void onAccessibilityEvent(AccessibilityEvent event) { }
     @Override public void onInterrupt() { }
 
     @Override public boolean onUnbind(Intent intent) {
@@ -101,15 +91,16 @@ public final class TimerService extends AccessibilityService {
     }
 
     void arm() {
+        if (!ForegroundApp.hasAccess(this)) return;
         result = null;
-        foregroundApp = getPackageName();
+        foreground.reset();
         session.arm();
         refresh();
     }
 
     void stop() {
         result = null;
-        foregroundApp = null;
+        foreground.reset();
         session.stop();
         handler.removeCallbacks(updateTimer);
         notifications.cancel(STATUS_NOTIFICATION);
@@ -134,10 +125,14 @@ public final class TimerService extends AccessibilityService {
     private void refresh() {
         handler.removeCallbacks(updateTimer);
         if (!session.isArmed()) return;
+        if (!ForegroundApp.hasAccess(this)) {
+            stop();
+            return;
+        }
 
         long now = SystemClock.elapsedRealtime();
-        boolean active = power.isInteractive() && !keyguard.isKeyguardLocked() && tracked.contains(foregroundApp);
-        session.update(active, now);
+        boolean visible = power.isInteractive() && !keyguard.isKeyguardLocked();
+        session.update(visible && tracked.contains(foreground.read()), now);
         long remaining = session.remaining(now);
         if (session.isRunning() && remaining == 0) {
             stop();
@@ -158,6 +153,7 @@ public final class TimerService extends AccessibilityService {
         if (!session.isRunning()) notifications.cancel(WARNING_NOTIFICATION);
         showCountdown(now, remaining);
         long delay = session.nextUpdateIn(now);
+        if (visible) delay = delay < 0 ? FOREGROUND_POLL_MS : Math.min(delay, FOREGROUND_POLL_MS);
         if (delay >= 0) handler.postDelayed(updateTimer, Math.max(1, delay));
     }
 

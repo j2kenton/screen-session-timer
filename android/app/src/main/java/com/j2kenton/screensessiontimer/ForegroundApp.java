@@ -1,0 +1,63 @@
+package com.j2kenton.screensessiontimer;
+
+import android.app.AppOpsManager;
+import android.app.usage.UsageEvents;
+import android.app.usage.UsageStatsManager;
+import android.content.Context;
+import android.os.Process;
+
+import java.util.Objects;
+
+final class ForegroundApp {
+    private static final long EVENT_OVERLAP_MS = 5_000;
+
+    private final UsageStatsManager usage;
+    private long startedAt;
+    private long lastRead;
+    private String app;
+    private String activity;
+
+    ForegroundApp(Context context) {
+        usage = context.getSystemService(UsageStatsManager.class);
+    }
+
+    static boolean hasAccess(Context context) {
+        AppOpsManager operations = context.getSystemService(AppOpsManager.class);
+        return operations.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(), context.getPackageName()) == AppOpsManager.MODE_ALLOWED;
+    }
+
+    void reset() {
+        startedAt = System.currentTimeMillis();
+        lastRead = startedAt;
+        app = null;
+        activity = null;
+    }
+
+    String read() {
+        long now = System.currentTimeMillis();
+        if (now < lastRead) reset();
+        if (now <= startedAt) return null;
+
+        // Re-read recent events so a late report or a shared timestamp does not hide a transition.
+        UsageEvents events = usage.queryEvents(Math.max(startedAt, lastRead - EVENT_OVERLAP_MS), now);
+        if (events == null) return null;
+        lastRead = now;
+        UsageEvents.Event event = new UsageEvents.Event();
+        while (events.getNextEvent(event)) {
+            String name = event.getPackageName();
+            if (name == null || name.equals("android") || name.equals("com.android.systemui")) continue;
+
+            // These event IDs also cover ACTIVITY_RESUMED and ACTIVITY_PAUSED on Android 10+.
+            if (event.getEventType() == UsageEvents.Event.MOVE_TO_FOREGROUND) {
+                app = name;
+                activity = event.getClassName();
+            } else if (event.getEventType() == UsageEvents.Event.MOVE_TO_BACKGROUND && name.equals(app)
+                    && Objects.equals(event.getClassName(), activity)) {
+                app = null;
+                activity = null;
+            }
+        }
+        return app;
+    }
+}

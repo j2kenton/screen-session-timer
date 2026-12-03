@@ -8,6 +8,7 @@ import android.content.pm.ApplicationInfo;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -36,7 +37,9 @@ public final class MainActivity extends Activity {
 
     private TextView countdown;
     private TextView status;
+    private Button usageAccess;
     private Button setup;
+    private Button restrictedSettings;
     private Button notifications;
     private Button test;
 
@@ -71,8 +74,12 @@ public final class MainActivity extends Activity {
         status = addText(card, "", 16, INK, false);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
 
-        setup = button(page, "Enable app detection", 20,
+        usageAccess = button(page, "Allow usage access", 20,
+                view -> startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)));
+        setup = button(page, "Enable screen lock", 8,
                 view -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+        restrictedSettings = button(page, "App info for restricted settings", 8, view -> startActivity(
+                new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", getPackageName(), null))));
         notifications = button(page, "Allow timer notifications", 8, view -> startActivity(
                 new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                         .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName())));
@@ -99,15 +106,21 @@ public final class MainActivity extends Activity {
     private void render() {
         TimerService service = TimerService.connected();
         boolean connected = service != null;
+        boolean hasUsageAccess = ForegroundApp.hasAccess(this);
         boolean canNotify = getSystemService(NotificationManager.class).areNotificationsEnabled();
         boolean armed = connected && service.isArmed();
+        usageAccess.setVisibility(hasUsageAccess ? View.GONE : View.VISIBLE);
         setup.setVisibility(connected ? View.GONE : View.VISIBLE);
+        restrictedSettings.setVisibility(connected ? View.GONE : View.VISIBLE);
         notifications.setVisibility(canNotify ? View.GONE : View.VISIBLE);
-        test.setEnabled(armed || (connected && canNotify));
+        test.setEnabled(armed || (hasUsageAccess && connected && canNotify));
         setText(test, armed ? "Stop test" : "Start one-minute test");
         setText(countdown, TimerSession.format(connected ? service.remaining() : TimerSession.LIMIT_MS));
-        String message = "Enable Screen Session Timer in Accessibility settings.";
-        if (connected) message = canNotify || armed ? service.status() : "Allow notifications to get the cutoff warning.";
+        String message;
+        if (!hasUsageAccess) message = "Allow usage access so the timer can detect which app is open.";
+        else if (!connected) message = "Enable Screen Session Timer in Accessibility settings to allow screen lock.";
+        else if (!canNotify && !armed) message = "Allow notifications to get the cutoff warning.";
+        else message = service.status();
         setText(status, message);
     }
 

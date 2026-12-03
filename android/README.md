@@ -4,13 +4,23 @@ This preview tests app detection, a countdown notification, and the screen lock 
 
 ## Try the preview
 
-1. Install the APK and open **Screen Session Timer**. Use **Enable app detection** to turn on Screen Session Timer in Android's Accessibility settings. If Android blocks access for the sideloaded APK, open the app's Android **App info** and look for **Allow restricted settings** under the three-dot menu. [Android setup help](https://support.google.com/android/answer/12623953)
-2. Allow timer notifications so you can see the countdown in the notification shade and receive the cutoff warning.
-3. Tap **Start one-minute test**. Open a game, YouTube, YouTube Kids, Netflix, or Disney+. Use **Choose additional apps** for a game the phone does not identify as a game.
-4. Switch to the home screen or another untracked app, then return. The shared countdown should pause and resume. A five-minute break clears the time used.
-5. Expect a warning with about ten seconds left, then a screen lock at zero. Unlock normally. The test ends after the lock request. To end it earlier, open Screen Session Timer and tap **Stop test**.
+1. Install the APK and open **Screen Session Timer**. If you already have the preview, open the newer APK to update it in place.
+2. Tap **Allow usage access**, select **Screen Session Timer**, then enable **Permit usage access** and go back.
+3. If **Enable screen lock** is visible, tap it, select **Screen Session Timer** in Android's Accessibility settings, and turn on the service. The Accessibility shortcut is optional.
+4. Tap **Allow timer notifications** so you can see the countdown in the notification shade and receive the cutoff warning.
+5. Tap **Start one-minute test**. Open a game, YouTube, YouTube Kids, Netflix, or Disney+. Use **Choose additional apps** for a game the phone does not identify as a game.
+6. Switch to Home or another untracked app, then return. The shared countdown should pause and resume within about a second. A five-minute break clears the time used.
+7. Expect a warning with about ten seconds left, then a screen lock at zero. Unlock normally. The test ends after the lock request. To end it earlier, open Screen Session Timer and tap **Stop test**.
 
-The preview measures time in tracked foreground apps. Game menus, video browsing, and paused video inside those apps count too. Chrome and other browsers are outside the default list. Split screen and picture-in-picture are outside the preview's scope. The preview uses app-change events and keeps app selections on-device. It has no permission to retrieve window content, capture screenshots, or access the internet.
+### If Android blocks Accessibility setup
+
+Open **App info for restricted settings** from the timer. You can also go to **Settings → Apps → Screen Session Timer**. Tap the **three-dot menu → Allow restricted settings**, confirm if prompted, then return to the timer and tap **Enable screen lock** again. Menu labels can vary by phone. [Android setup help](https://support.google.com/android/answer/12623953)
+
+### What the timer counts
+
+Game menus, video browsing, and paused videos count while a tracked app is in the foreground. Chrome and other browsers are outside the default list. Split screen and picture-in-picture are outside the preview's scope.
+
+Usage Access provides app foreground and background events. Accessibility is used for the screen-lock action. The service receives zero accessibility events and has no window-content or screenshot capability. App selections are saved locally.
 
 ## Build from source
 
