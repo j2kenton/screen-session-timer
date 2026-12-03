@@ -9,10 +9,11 @@ if (-not (Test-Path -LiteralPath $compiler)) {
 
 $output = Join-Path $PSScriptRoot 'bin'
 New-Item -ItemType Directory -Path $output -Force | Out-Null
-$application = Join-Path $output 'Roblox Session Timer.exe'
+$application = Join-Path $output 'Screen Session Timer.exe'
 $iconTool = Join-Path $output 'make-tray-icon.exe'
-$icon = Join-Path $output 'RobloxTimer.ico'
-$timerSource = Join-Path $PSScriptRoot 'src\RobloxTimer.cs'
+$icon = Join-Path $output 'ScreenSessionTimer.ico'
+$timerSource = Join-Path $PSScriptRoot 'src\ScreenSessionTimer.cs'
+$settingsSource = Join-Path $PSScriptRoot 'src\TimerSettings.cs'
 $overlaySource = Join-Path $PSScriptRoot 'src\OverlayControls.cs'
 $iconSource = Join-Path $PSScriptRoot 'tools\TrayIconBuilder.cs'
 $testSource = Join-Path $PSScriptRoot 'tests\OverlayUiTest.cs'
@@ -31,7 +32,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Tray icon generation failed.' }
 
 Invoke-Compiler @(
     '/target:winexe', '/optimize+', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll',
-    "/win32icon:$icon", "/resource:$icon,RobloxTimer.Tray.ico", "/out:$application", $timerSource, $overlaySource, $chromeSource
+    "/win32icon:$icon", "/resource:$icon,ScreenSessionTimer.Tray.ico", "/out:$application", $timerSource, $settingsSource, $overlaySource, $chromeSource
 )
 Invoke-Compiler @('/target:exe', '/optimize+', '/r:System.Web.Extensions.dll', "/out:$bridge", $bridgeSource, $chromeSource)
 
@@ -43,8 +44,8 @@ if ($Test) {
     if ($process.ExitCode -ne 0) { throw 'The application self-test failed.' }
 
     $uiTest = Join-Path $output 'overlay-ui-test.exe'
-    Invoke-Compiler @('/target:exe', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', "/out:$uiTest", $overlaySource, $testSource)
-    & $uiTest (Join-Path $output 'overlay.png') (Join-Path $output 'overlay-warning.png')
+    Invoke-Compiler @('/target:exe', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', "/out:$uiTest", $overlaySource, $settingsSource, $testSource)
+    & $uiTest (Join-Path $output 'overlay.png') (Join-Path $output 'overlay-warning.png') $output
     if ($LASTEXITCODE -ne 0) { throw 'The overlay UI test failed.' }
 
     $bridgeTest = Join-Path $output 'chrome-bridge-test.exe'

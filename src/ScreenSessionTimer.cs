@@ -9,7 +9,15 @@ using System.Security.Cryptography;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
+[assembly: System.Reflection.AssemblyTitle("Screen Session Timer")]
+[assembly: System.Reflection.AssemblyProduct("Screen Session Timer")]
+
 internal enum PlayerState { Closed, Home, Playing, Unknown }
+
+internal static class AppInfo
+{
+    public const string Name = "Screen Session Timer";
+}
 
 internal sealed class NextTurn
 {
@@ -36,16 +44,18 @@ internal sealed class NextTurn
 
 internal sealed class SessionTimer
 {
-    private readonly double grace, breakLength, stopAt, limit;
-    private readonly double[] warningTimes;
-    private static readonly KeyValuePair<Reminder, string>[] Warnings = {
-        new KeyValuePair<Reminder, string>(Reminder.TenMinutesLeft, "10 minutes until it’s time to stop"),
-        new KeyValuePair<Reminder, string>(Reminder.FiveMinutesLeft, "5 minutes until it’s time to stop"),
-        new KeyValuePair<Reminder, string>(Reminder.TimeUp, "Time to stop"),
-        new KeyValuePair<Reminder, string>(Reminder.FiveMinutesOver, "The computer will sleep in 5 minutes"),
-        new KeyValuePair<Reminder, string>(Reminder.OneMinuteLeft, "The computer will sleep in 1 minute")
-    };
-    private double previous, graceEnd, messageEnd;
+    private sealed class Warning
+    {
+        public double At;
+        public Reminder Alert;
+        public string Message;
+    }
+
+    private readonly double grace, breakLength;
+    private readonly bool replay;
+    private readonly List<Warning> warnings = new List<Warning>();
+    private double previous, graceEnd, messageEnd, stopAt, limit;
+    private double defaultSoft, defaultHard;
     private double? breakStart;
     private PlayerState lastState;
     private bool inExperience, inRoblox, countdownAnnounced;
@@ -62,34 +72,94 @@ internal sealed class SessionTimer
     public string Event { get; private set; }
     public Reminder Alert { get; private set; }
 
-    public SessionTimer(double grace, double breakLength, double stopAt, double limit, params double[] warningTimes)
+    public SessionTimer(double grace, double breakLength, double stopAt, double limit, bool replay = false)
     {
         this.grace = grace;
         this.breakLength = breakLength;
-        this.stopAt = stopAt;
-        this.limit = limit;
-        this.warningTimes = warningTimes;
+        this.replay = replay;
         Message = "";
+        SetDefaults(stopAt, limit);
+        Reset(0, false);
+    }
+
+    public void SetDefaults(double soft, double hard)
+    {
+        if (soft <= 0 || hard < soft) throw new ArgumentException("Invalid timer limits.");
+        defaultSoft = soft;
+        defaultHard = hard;
+    }
+
+    public void SetRemaining(double now, int seconds)
+    {
+        if (seconds < 0) throw new ArgumentOutOfRangeException("seconds");
+        double extra = limit - stopAt;
+        SetSchedule(Elapsed + seconds, Elapsed + seconds + extra);
+        ClearAlerts();
+        previous = now;
+        if (breakStart.HasValue) breakStart = now;
+    }
+
+    private void SetSchedule(double soft, double hard)
+    {
+        stopAt = soft;
+        limit = hard;
+        warnings.Clear();
+        double nearSleep = replay ? 12 : 60;
+        AddWarning(soft - (replay ? 8 : 600), Reminder.TenMinutesLeft, "10 minutes until it’s time to stop");
+        AddWarning(soft - (replay ? 4 : 300), Reminder.FiveMinutesLeft, "5 minutes until it’s time to stop");
+        AddWarning(soft, Reminder.TimeUp, "Time to stop");
+        double overtimeNotice = soft + (replay ? 5 : 300);
+        if (overtimeNotice < hard - nearSleep)
+            AddWarning(overtimeNotice, Reminder.FiveMinutesOver, SleepWarning(hard - overtimeNotice));
+        if (Math.Abs(hard - nearSleep - soft) > 0.01)
+            AddWarning(hard - nearSleep, Reminder.OneMinuteLeft, SleepWarning(nearSleep));
+        else
+        {
+            Warning timeUp = warnings.Find(warning => warning.Alert == Reminder.TimeUp);
+            if (timeUp != null) timeUp.Message = "Time to stop. " + SleepWarning(nearSleep);
+        }
+        warnings.Sort((left, right) => left.At.CompareTo(right.At));
+    }
+
+    private void AddWarning(double at, Reminder alert, string message)
+    {
+        if (at < Elapsed || (at == Elapsed && alert != Reminder.TimeUp) || at >= limit - 10) return;
+        warnings.Add(new Warning { At = at, Alert = alert, Message = message });
+    }
+
+    private static string SleepWarning(double remaining)
+    {
+        int seconds = (int)Math.Round(remaining);
+        string duration = seconds % 60 == 0
+            ? (seconds / 60) + (seconds == 60 ? " minute" : " minutes")
+            : seconds + (seconds == 1 ? " second" : " seconds");
+        return "The computer will sleep in " + duration;
     }
 
     public void Reset(double now, bool alreadyPlaying, bool? robloxAlreadyPlaying = null)
     {
         Elapsed = 0;
-        Finished = false;
-        SleepRequested = false;
-        Countdown = 0;
+        SetSchedule(defaultSoft, defaultHard);
+        ClearAlerts();
         Loading = false;
-        Message = "";
         Event = "Timer reset";
-        Alert = Reminder.None;
-        nextWarning = 0;
-        countdownAnnounced = false;
         breakStart = null;
         inExperience = alreadyPlaying;
         inRoblox = robloxAlreadyPlaying ?? alreadyPlaying;
         graceEnd = now;
         previous = now;
         lastState = alreadyPlaying ? PlayerState.Playing : PlayerState.Closed;
+    }
+
+    private void ClearAlerts()
+    {
+        Finished = false;
+        SleepRequested = false;
+        Countdown = 0;
+        Message = "";
+        Alert = Reminder.None;
+        nextWarning = 0;
+        countdownAnnounced = false;
     }
 
     public void Update(PlayerState state, double now)
@@ -157,11 +227,11 @@ internal sealed class SessionTimer
                 }
                 Message = "Computer will sleep in " + Countdown + "s";
             }
-            else if (!Finished && !Loading && nextWarning < warningTimes.Length && Elapsed >= warningTimes[nextWarning])
+            else if (!Finished && !Loading && nextWarning < warnings.Count && Elapsed >= warnings[nextWarning].At)
             {
-                var warning = Warnings[nextWarning++];
-                Alert = warning.Key;
-                Message = warning.Value;
+                var warning = warnings[nextWarning++];
+                Alert = warning.Alert;
+                Message = warning.Message;
                 Event = "Warning: " + Message;
                 messageEnd = now + 10;
             }
@@ -383,17 +453,21 @@ internal sealed class TimerApp : ApplicationContext
     private readonly ParentPin pin;
     private readonly string logPath;
     private readonly string chromeDirectory;
+    private readonly string defaultsPath;
     private readonly bool preview, replay, realSleepTest;
     private PlayerState state, robloxState, candidate;
     private string chromeSite = "";
     private bool lastActivityWasChrome;
     private string sleepStatus;
     private double sleepAt = -1;
+    private TimerDefaults defaults;
+    private bool editingTime;
 
-    public TimerApp(ParentPin pin, string logPath, string preferencesPath, string chromeDirectory, bool preview, bool replay, bool realSleepTest)
+    public TimerApp(ParentPin pin, string logPath, string preferencesPath, string defaultsPath, string chromeDirectory, bool preview, bool replay, bool realSleepTest)
     {
         this.pin = pin;
         this.logPath = logPath;
+        this.defaultsPath = defaultsPath;
         this.chromeDirectory = chromeDirectory;
         this.preview = preview;
         this.replay = replay;
@@ -414,10 +488,11 @@ internal sealed class TimerApp : ApplicationContext
             if (preferences.Sounds != AlertSounds.Off && preferences.MoveSound) sounds.Click();
             if (preview) Log("Overlay moved to " + corner);
         };
-        session = replay ? new SessionTimer(3, 5, 12, 36, 4, 8, 12, 17, 24)
-                         : new SessionTimer(30, 300, 3600, 4200, 3000, 3300, 3600, 3900, 4140);
+        defaults = TimerDefaults.Load(defaultsPath);
+        session = replay ? new SessionTimer(3, 5, 12, 36, true)
+                         : new SessionTimer(30, 300, defaults.StartingMinutes * 60, defaults.SleepAfterMinutes * 60);
         tray.Icon = trayIcon;
-        tray.Text = preview ? "Roblox Timer · test" : "Roblox Timer";
+        tray.Text = preview ? AppInfo.Name + " · test" : AppInfo.Name;
         tray.ContextMenuStrip = menu;
         var hideOverlay = new ToolStripMenuItem("Hide overlay for 5 minutes", null, delegate {
             visibility.HideForFiveMinutes(clock.Elapsed.TotalSeconds);
@@ -440,6 +515,8 @@ internal sealed class TimerApp : ApplicationContext
         menu.Items.Add(showOverlay);
         menu.Items.Add(CreateSoundsMenu());
         menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("Set time remaining…", null, delegate { EditRemaining(); });
+        menu.Items.Add("Default limits…", null, delegate { EditDefaults(); });
         menu.Items.Add("Start new turn…", null, delegate {
             if (!Authorize()) return;
             nextTurn.StartNow();
@@ -477,7 +554,7 @@ internal sealed class TimerApp : ApplicationContext
 
     internal static Icon LoadTrayIcon()
     {
-        using (var stream = typeof(TimerApp).Assembly.GetManifestResourceStream("RobloxTimer.Tray.ico"))
+        using (var stream = typeof(TimerApp).Assembly.GetManifestResourceStream("ScreenSessionTimer.Tray.ico"))
         using (var icon = new Icon(stream, SystemInformation.SmallIconSize))
             return (Icon)icon.Clone();
     }
@@ -498,6 +575,38 @@ internal sealed class TimerApp : ApplicationContext
         visibility.ShowNow();
         sleepStatus = null;
         sleepAt = -1;
+    }
+
+    private void EditRemaining()
+    {
+        if (!Authorize("Enter the parent PIN to change this turn.")) return;
+        editingTime = true;
+        try
+        {
+            int? remaining = TimerSettingsDialog.Remaining(session.SecondsRemaining);
+            if (!remaining.HasValue) return;
+            session.SetRemaining(clock.Elapsed.TotalSeconds, remaining.Value);
+            sleepStatus = null;
+            sleepAt = -1;
+            Log("Parent set remaining time to " + FormatClock(remaining.Value));
+        }
+        finally { editingTime = false; }
+    }
+
+    private void EditDefaults()
+    {
+        if (!Authorize("Enter the parent PIN to change the default limits.")) return;
+        TimerDefaults newDefaults = TimerSettingsDialog.Defaults(defaults);
+        if (newDefaults == null) return;
+        try
+        {
+            newDefaults.Save(defaultsPath);
+            defaults = newDefaults;
+            session.SetDefaults(defaults.StartingMinutes * 60, defaults.SleepAfterMinutes * 60);
+            Log("Default limits set to " + defaults.StartingMinutes + "/" + defaults.SleepAfterMinutes + " minutes");
+        }
+        catch (IOException error) { MessageBox.Show(error.Message, AppInfo.Name); }
+        catch (UnauthorizedAccessException error) { MessageBox.Show(error.Message, AppInfo.Name); }
     }
 
     private ToolStripMenuItem CreateSoundsMenu()
@@ -546,10 +655,10 @@ internal sealed class TimerApp : ApplicationContext
     private bool Authorize(string instruction = "Enter the parent PIN.")
     {
         if (preview) return true;
-        string value = ParentPin.Prompt("Roblox Timer", instruction, false);
+        string value = ParentPin.Prompt(AppInfo.Name, instruction, false);
         if (value == null) return false;
         if (pin.Matches(value)) return true;
-        MessageBox.Show("Incorrect parent PIN.", "Roblox Timer");
+        MessageBox.Show("Incorrect parent PIN.", AppInfo.Name);
         return false;
     }
 
@@ -617,7 +726,7 @@ internal sealed class TimerApp : ApplicationContext
             if (preview) Log("Visual alert: " + session.Alert + (TimerSounds.ShouldPlay(preferences.Sounds, session.Alert) ? " with sound" : ""));
         }
 
-        if (sleepAt >= 0 && now >= sleepAt)
+        if (sleepAt >= 0 && now >= sleepAt && !editingTime)
         {
             sleepAt = -1;
             if (preview && !realSleepTest) Log("Sleep simulated");
@@ -690,14 +799,15 @@ internal static class Program
                     pin.Save(initial);
                 }
                 string preferencesPath = preview ? null : Path.Combine(directory, "overlay.settings");
-                Application.Run(new TimerApp(pin, log, preferencesPath, ChromePlayback.DirectoryPath(directory), preview, replay, realSleepTest));
+                string defaultsPath = preview ? null : Path.Combine(directory, "timer-limits.settings");
+                Application.Run(new TimerApp(pin, log, preferencesPath, defaultsPath, ChromePlayback.DirectoryPath(directory), preview, replay, realSleepTest));
             }
             return 0;
         }
         catch (Exception error)
         {
             Log(log, error.ToString());
-            if (!selfTest && !sleepCheck) MessageBox.Show(error.Message, "Roblox Timer");
+            if (!selfTest && !sleepCheck) MessageBox.Show(error.Message, AppInfo.Name);
             return 1;
         }
     }
@@ -720,7 +830,7 @@ internal static class Program
 
     private static void Test(string log)
     {
-        var timer = new SessionTimer(30, 300, 3600, 4200, 3000, 3300, 3600, 3900, 4140);
+        var timer = new SessionTimer(30, 300, 3600, 4200);
         timer.Update(PlayerState.Home, 0);
         Assert(timer.SecondsRemaining == 3600 && !timer.TimeUp, "The countdown begins at 60:00");
         timer.Update(PlayerState.Playing, 1);
@@ -809,12 +919,12 @@ internal static class Program
         next.End(PlayerState.Playing);
         Assert(!next.CanTrack(PlayerState.Closed) && next.CanTrack(PlayerState.Playing),
             "Closing Roblox also ends the old experience");
-        var newTurn = new SessionTimer(30, 300, 3600, 4200, 3000, 3300, 3600, 3900, 4140);
+        var newTurn = new SessionTimer(30, 300, 3600, 4200);
         newTurn.Reset(500, false);
         newTurn.Update(PlayerState.Playing, 920);
         Assert(newTurn.Loading && newTurn.SecondsRemaining == 3600, "A fresh turn should begin at 60:00 with loading grace");
 
-        var shared = new SessionTimer(30, 300, 3600, 4200, 3000, 3300, 3600, 3900, 4140);
+        var shared = new SessionTimer(30, 300, 3600, 4200);
         shared.Update(PlayerState.Playing, 1, PlayerState.Closed, true);
         shared.Update(PlayerState.Playing, 2, PlayerState.Closed, true);
         Assert(!shared.Loading && shared.Elapsed == 1, "Chrome playback should count immediately");
@@ -830,6 +940,50 @@ internal static class Program
         shared.Update(PlayerState.Playing, 62, PlayerState.Playing, true);
         shared.Update(PlayerState.Playing, 63, PlayerState.Playing, true);
         Assert(shared.Elapsed == 6, "Overlapping playback and Roblox should count just once");
+
+        var adjusted = new SessionTimer(0, 300, 600, 900);
+        adjusted.Reset(0, true);
+        for (int tick = 1; tick <= 100; tick++) adjusted.Update(PlayerState.Playing, tick);
+        Assert(adjusted.SecondsRemaining == 500, "Use the configured starting time");
+        adjusted.SetRemaining(100, 60);
+        Assert(adjusted.SecondsRemaining == 60 && adjusted.Elapsed == 100, "Manual time adjusts only the current countdown");
+        adjusted.SetDefaults(180, 240);
+        var manualAlerts = new List<Reminder>();
+        for (int tick = 101; tick <= 460; tick++)
+        {
+            adjusted.Update(PlayerState.Playing, tick);
+            if (adjusted.Alert != Reminder.None) manualAlerts.Add(adjusted.Alert);
+            if (tick == 160) Assert(adjusted.TimeUp && adjusted.Alert == Reminder.TimeUp, "Use the new soft deadline");
+        }
+        Assert(adjusted.SleepRequested && adjusted.Elapsed == 460, "Manual time preserves this turn’s overtime gap");
+        Assert(String.Join(",", manualAlerts) == "TimeUp,OneMinuteLeft,FinalCountdown", "Skip reminders already passed when setting time");
+        adjusted.Reset(461, true);
+        Assert(adjusted.SecondsRemaining == 180, "New defaults apply on the next turn");
+        for (int tick = 462; tick <= 641; tick++) adjusted.Update(PlayerState.Playing, tick);
+        Assert(adjusted.Alert == Reminder.TimeUp && adjusted.Message.Contains("1 minute"), "Combine coincident soft and sleep reminders");
+
+        var longOvertime = new SessionTimer(0, 300, 120, 840);
+        longOvertime.Reset(0, true);
+        for (int tick = 1; tick <= 420; tick++) longOvertime.Update(PlayerState.Playing, tick);
+        Assert(longOvertime.Alert == Reminder.FiveMinutesOver && longOvertime.Message.Contains("7 minutes"),
+            "The overtime warning must describe the configured sleep cutoff");
+
+        var strict = new SessionTimer(0, 300, 60, 60);
+        strict.Reset(0, true);
+        for (int tick = 1; tick <= 50; tick++) strict.Update(PlayerState.Playing, tick);
+        Assert(strict.Alert == Reminder.FinalCountdown && strict.Countdown == 10, "A strict limit still has a final countdown");
+        for (int tick = 51; tick <= 60; tick++) strict.Update(PlayerState.Playing, tick);
+        Assert(strict.SleepRequested, "A strict limit can sleep at the soft deadline");
+
+        string limitsPath = log + ".test-limits";
+        try
+        {
+            new TimerDefaults(35, 42).Save(limitsPath);
+            var loaded = TimerDefaults.Load(limitsPath);
+            Assert(loaded.StartingMinutes == 35 && loaded.SleepAfterMinutes == 42 && !TimerDefaults.Valid(42, 35),
+                "Persist separate validated defaults");
+        }
+        finally { if (File.Exists(limitsPath)) File.Delete(limitsPath); }
 
         using (var icon = TimerApp.LoadTrayIcon())
             Assert(icon.Width >= 16 && icon.Height >= 16, "The custom tray icon should load");
@@ -854,6 +1008,6 @@ internal static class Program
             Assert(new OverlayPreferences(settingsPath).Corner == OverlayCorner.TopRight, "A second move must update the saved corner");
         }
         finally { if (File.Exists(settingsPath)) File.Delete(settingsPath); }
-        Log(log, "PASSED: shared Chrome and Roblox time, countdown, grace, break, parent PIN, warnings, sleep request, overlay, and preferences.");
+        Log(log, "PASSED: shared activity, configurable limits, manual extensions, warning schedules, grace, break, PIN, sleep request, overlay, and preferences.");
     }
 }

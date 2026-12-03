@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.Drawing;
+using System.IO;
 using System.Linq;
 using System.Windows.Forms;
 
@@ -62,10 +63,52 @@ internal static class OverlayUiTest
                 Check(!minimize.Enabled && close.Enabled, "Final countdown keeps minimize disabled and leaves parent close available.");
                 Save(overlay, args[1]);
             }
-            Console.WriteLine("PASSED: arrow and window controls, enabled states, slides, hide/end actions, and warning render.");
+            TestTimingDialogs(args[2]);
+            Console.WriteLine("PASSED: overlay controls, movement, hide/end actions, warning render, and both parent timing dialogs.");
             return 0;
         }
         catch (Exception error) { Console.Error.WriteLine(error); return 1; }
+    }
+
+    private static void TestTimingDialogs(string previewDirectory)
+    {
+        Exception failure = null;
+        using (var automation = new Timer { Interval = 80 })
+        {
+            var steps = new System.Collections.Generic.Queue<Action<Form>>();
+            steps.Enqueue(form => {
+                Check(form.Text == "Set time remaining", "Expected the remaining-time dialog.");
+                var fields = form.Controls.OfType<NumericUpDown>().ToArray();
+                Check(fields[0].Value == 15 && fields[1].Value == 20, "Display the current countdown first.");
+                fields[0].Value = 27;
+                fields[1].Value = 15;
+                Save(form, Path.Combine(previewDirectory, "set-time-remaining.png"));
+            });
+            steps.Enqueue(form => {
+                Check(form.Text == "Default limits", "Expected the defaults dialog.");
+                var fields = form.Controls.OfType<NumericUpDown>().ToArray();
+                Check(fields[0].Value == 60 && fields[1].Value == 70, "Show the current default limits.");
+                fields[0].Value = 35;
+                fields[1].Value = 42;
+                Save(form, Path.Combine(previewDirectory, "default-limits.png"));
+            });
+            automation.Tick += delegate {
+                var form = Application.OpenForms.Cast<Form>().SingleOrDefault();
+                if (form == null) return;
+                automation.Stop();
+                try { steps.Dequeue()(form); form.AcceptButton.PerformClick(); }
+                catch (Exception error) { failure = error; form.Close(); }
+            };
+            automation.Start();
+            int? remaining = TimerSettingsDialog.Remaining(920);
+            if (failure != null) throw failure;
+            Check(remaining == 1635, "Apply the entered minutes and seconds.");
+            automation.Start();
+            var defaults = TimerSettingsDialog.Defaults(new TimerDefaults(60, 70));
+            if (failure != null) throw failure;
+            Check(defaults != null && defaults.StartingMinutes == 35 && defaults.SleepAfterMinutes == 42,
+                "Apply separate soft and hard limits.");
+        }
     }
 
     private static void Check(bool passed, string message)

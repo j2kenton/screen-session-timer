@@ -11,7 +11,7 @@ New-Item -ItemType Directory -Path $folder -Force | Out-Null
 $manifestPath = Join-Path $folder ($hostName + '.json')
 $manifest = [ordered]@{
     name = $hostName
-    description = 'Connects eligible Chrome video playback to Roblox Session Timer.'
+    description = 'Connects eligible Chrome video playback to Screen Session Timer.'
     path = $bridge
     type = 'stdio'
     allowed_origins = @('chrome-extension://hodnfpdhjggjdcpfghhjljpjgkkegoen/')

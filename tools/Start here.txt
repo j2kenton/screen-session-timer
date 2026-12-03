@@ -1,0 +1,19 @@
+Screen Session Timer for Windows
+
+1. Extract the entire ZIP to a folder you want to keep, such as Documents\Screen Session Timer.
+2. Open Screen Session Timer.exe and set a parent PIN if this is your first time using it.
+3. For Chrome, run Set Up Chrome.exe and click Register and open Chrome.
+4. In the Chrome profile the kids use, open chrome://extensions, turn on Developer mode,
+   click Load unpacked, and select the chrome folder inside this package.
+5. Reload any video tab that was already open, then play a YouTube video to check the countdown.
+   Playback keeps counting when you switch apps or tabs. Pause the video to take a break.
+
+The stopwatch tray menu has PIN-protected controls for setting the current time
+remaining and changing the default Time's up and sleep cutoff for the next turn.
+Manually changing the remaining time keeps the current turn's gap before sleep.
+
+Run setup under the Windows user account that will use the timer. If you move the extracted folder later,
+run Chrome setup again and load the extension from the new location.
+
+Roblox detection was built for the Microsoft Store app named Roblox - Windows, with the blue icon.
+To launch the timer at Windows sign-in, choose Start with Windows in the stopwatch tray menu.
