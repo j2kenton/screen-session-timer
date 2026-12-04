@@ -8,7 +8,9 @@ A local Windows timer that shares one countdown between Roblox and video playbac
 
 The ZIP is the quickest first install. If you plan to update frequently, [clone the repository once](#build-and-update-from-a-local-clone) and run `.\update.ps1` for future updates.
 
-![Example overlay showing 36:52 remaining in Roblox, with arrows to move it and buttons to hide it or end the turn](docs/screenshot.png)
+![Windows countdown showing 36:52 remaining over a fictional game](docs/screenshot-windows.jpg)
+
+*Windows overlay in a staged game scene.*
 
 ## Install on Windows
 

@@ -2,6 +2,10 @@
 
 This preview tests app detection, a countdown notification, and the screen lock on Android 9 or newer. It runs on the phone after setup.
 
+![Android countdown showing 59:55 remaining over a fictional video](../docs/screenshot-android.jpg)
+
+*Android countdown in a staged video scene.*
+
 ## Try the preview
 
 1. Install the APK and open **Screen Session Timer**. If you already have the preview, open the newer APK to update it in place.
