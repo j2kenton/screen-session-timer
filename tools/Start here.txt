@@ -17,3 +17,7 @@ run Chrome setup again and load the extension from the new location.
 
 Roblox detection was built for the Microsoft Store app named Roblox - Windows, with the blue icon.
 To launch the timer at Windows sign-in, choose Start with Windows in the stopwatch tray menu.
+
+For updates, double-click Update Screen Session Timer.exe in this folder. Enter your parent PIN
+if the timer prompts you to approve closing it. The updater installs the latest Windows release
+in this folder and starts the timer again. Your settings carry over under the same Windows account.

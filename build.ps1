@@ -12,6 +12,7 @@ $speech = Resolve-Path (Join-Path $env:WINDIR 'Microsoft.NET\assembly\GAC_MSIL\S
 $output = Join-Path $PSScriptRoot 'bin'
 New-Item -ItemType Directory -Path $output -Force | Out-Null
 $application = Join-Path $output 'Screen Session Timer.exe'
+$updater = Join-Path $output 'Update Screen Session Timer.exe'
 $iconTool = Join-Path $output 'make-tray-icon.exe'
 $icon = Join-Path $output 'ScreenSessionTimer.ico'
 $timerSource = Join-Path $PSScriptRoot 'src\ScreenSessionTimer.cs'
@@ -39,6 +40,7 @@ function Assert-BuildTargetAvailable([string]$Path, [string]$Advice) {
 }
 
 Assert-BuildTargetAvailable $application 'Exit Screen Session Timer from the tray and run the command again.'
+Assert-BuildTargetAvailable $updater 'Close any other Screen Session Timer updater and run the command again.'
 if ($rebuildBridge) {
     Assert-BuildTargetAvailable $bridge 'The Chrome bridge needs an update. Exit Chrome, then run the command again.'
 }
@@ -56,6 +58,9 @@ Invoke-Compiler @(
     '/target:winexe', '/optimize+', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', "/r:$speech",
     "/win32icon:$icon", "/resource:$icon,ScreenSessionTimer.Tray.ico", "/out:$application", $timerSource, $settingsSource, $overlaySource, $chromeSource
 )
+Invoke-Compiler @('/target:exe','/optimize+', "/win32icon:$icon", "/out:$updater",
+    ('/resource:' + (Join-Path $PSScriptRoot 'tools\RunUpdate.ps1') + ',ScreenSessionTimer.RunUpdate.ps1'),
+    (Join-Path $PSScriptRoot 'tools\UpdateLauncher.cs'))
 if ($rebuildBridge) {
     Invoke-Compiler ($bridgeFlags + @("/out:$bridge", $bridgeSource, $chromeSource))
     [IO.File]::WriteAllText($bridgeStamp, $bridgeFingerprint)

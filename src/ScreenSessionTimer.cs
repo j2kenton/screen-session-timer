@@ -466,9 +466,15 @@ internal sealed class TimerApp : ApplicationContext
     private TimerDefaults defaults;
     private bool editingTime;
     private bool wasDisabled;
+    private readonly System.Threading.EventWaitHandle requestUpdate;
+    private readonly System.Threading.EventWaitHandle declineUpdate;
+    private bool updatePromptOpen;
 
     public TimerApp(ParentPin pin, string logPath, string preferencesPath, string defaultsPath, string chromeDirectory, bool preview, bool replay, bool realSleepTest)
     {
+        string requestName = @"Local\ScreenSessionTimer.Update." + Process.GetCurrentProcess().Id;
+        requestUpdate = new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.AutoReset, requestName);
+        declineUpdate = new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.AutoReset, requestName + ".Declined");
         this.pin = pin;
         this.logPath = logPath;
         this.defaultsPath = defaultsPath;
@@ -736,6 +742,25 @@ internal sealed class TimerApp : ApplicationContext
 
     private void Tick()
     {
+        if (!updatePromptOpen && requestUpdate.WaitOne(0))
+        {
+            updatePromptOpen = true;
+            try
+            {
+                if (Authorize("Enter the parent PIN to close the timer for an update."))
+                {
+                    System.Threading.Mutex updater;
+                    if (System.Threading.Mutex.TryOpenExisting(@"Local\ScreenSessionTimer.Updater", out updater))
+                    {
+                        updater.Dispose();
+                        ExitThread();
+                        return;
+                    }
+                }
+                declineUpdate.Set();
+            }
+            finally { updatePromptOpen = false; }
+        }
         double now = clock.Elapsed.TotalSeconds;
         if ((replay && now > 45) || (preview && !replay && now > 180)) { ExitThread(); return; }
         if (RefreshTrackingDisable()) return;
@@ -840,6 +865,8 @@ internal sealed class TimerApp : ApplicationContext
     {
         polling.Stop();
         polling.Dispose();
+        requestUpdate.Dispose();
+        declineUpdate.Dispose();
         tray.Visible = false;
         tray.Dispose();
         trayIcon.Dispose();

@@ -1,0 +1,216 @@
+$ErrorActionPreference = 'Stop'
+$appName = 'Screen Session Timer.exe'
+$updaterName = 'Update Screen Session Timer.exe'
+$assetName = 'Screen-Session-Timer-Windows-x64.zip'
+$repository = 'j2kenton/screen-session-timer'
+$scratch = $PSScriptRoot
+
+function Copy-UpdateFile([string]$Source, [string]$Target) {
+    $parent = [IO.Path]::GetDirectoryName($Target)
+    [IO.Directory]::CreateDirectory($parent) | Out-Null
+    $pending = Join-Path $parent ('.sst-update-' + [Guid]::NewGuid().ToString('N') + '.tmp')
+    try {
+        [IO.File]::Copy($Source, $pending)
+        if ([IO.File]::Exists($Target)) { [IO.File]::Replace($pending, $Target, [NullString]::Value) }
+        else { [IO.File]::Move($pending, $Target) }
+    } finally { [IO.File]::Delete($pending) }
+}
+
+function Save-CurrentFiles([string]$Folder, [string[]]$Files) {
+    $backup = Join-Path $scratch 'backup'
+    foreach ($file in $Files) {
+        $source = Join-Path $Folder $file
+        if (![IO.File]::Exists($source)) { continue }
+        $dest = Join-Path $backup $file
+        [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest)) | Out-Null
+        [IO.File]::Copy($source, $dest)
+    }
+}
+
+function Restore-CurrentFiles([string]$Folder, [string[]]$Files) {
+    $backup = Join-Path $scratch 'backup'
+    foreach ($file in $Files) {
+        $source = Join-Path $backup $file
+        $target = Join-Path $Folder $file
+        if ([IO.File]::Exists($source)) { Copy-UpdateFile $source $target }
+        else { [IO.File]::Delete($target) }
+    }
+}
+
+function Get-RunningTimer([string]$Application) {
+    $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+    $copies = @(Get-Process -Name 'Screen Session Timer' -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session })
+    $matching = @($copies | Where-Object { $_.Path -eq $Application })
+    if ($copies.Count -ne $matching.Count) {
+        throw 'A timer from a different folder is open. Use the updater in that folder or exit that copy first.'
+    }
+    return $matching
+}
+
+function Stop-TimerForUpdate([Diagnostics.Process]$Process) {
+    if ($Process.HasExited) { return }
+    $name = 'Local\ScreenSessionTimer.Update.' + $Process.Id
+    $request = $null
+    $denied = $null
+    try {
+        if (![Threading.EventWaitHandle]::TryOpenExisting($name, [ref]$request) -or
+            ![Threading.EventWaitHandle]::TryOpenExisting($name + '.Declined', [ref]$denied)) {
+            throw 'This older timer cannot accept update requests. Exit it from the tray once, then run the updater again.'
+        }
+        Write-Host 'Enter the parent PIN in the timer window to approve the update.'
+        $null = $request.Set()
+        while (!$Process.HasExited) {
+            if ($denied.WaitOne(250)) { throw 'The timer stayed open. The update was cancelled.' }
+        }
+    } finally {
+        if ($request) { $request.Dispose() }
+        if ($denied) { $denied.Dispose() }
+    }
+}
+
+function Get-PublishedFiles {
+    Write-Host 'Checking for the latest Windows release...'
+    $headers = @{ 'User-Agent' = 'Screen Session Timer Windows Updater'; Accept = 'application/vnd.github+json' }
+    $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$repository/releases/latest" -Headers $headers -TimeoutSec 45
+    $asset = @($release.assets | Where-Object { $_.name -eq $assetName })
+    if ($asset.Count -ne 1 -or $asset[0].digest -notmatch '^sha256:([0-9a-f]{64})$' -or
+        $asset[0].browser_download_url -notmatch '^https://github\.com/j2kenton/screen-session-timer/releases/download/[^/]+/Screen-Session-Timer-Windows-x64\.zip$') {
+        throw 'GitHub did not provide a verifiable Windows ZIP.'
+    }
+    $expected = $asset[0].digest.Substring(7)
+    $zip = Join-Path $scratch 'release.zip'
+    Invoke-WebRequest -UseBasicParsing -Uri $asset[0].browser_download_url -OutFile $zip -TimeoutSec 90
+    if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ine $expected) {
+        throw 'The downloaded ZIP did not match the checksum published by GitHub.'
+    }
+
+    $files = @($appName, $updaterName, 'Set Up Chrome.exe', 'Start here.txt', 'LICENSE',
+        'bin/ChromeTimerBridge.exe', 'chrome/manifest.json', 'chrome/content.js', 'chrome/playback.js', 'chrome/worker.js')
+    $stage = Join-Path $scratch 'release'
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+    try {
+        foreach ($file in $files) {
+            $entry = $archive.GetEntry($file)
+            if (!$entry) { throw "The latest Windows ZIP is missing $file. Download and extract it manually to update." }
+            $target = Join-Path $stage $file
+            [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target)) | Out-Null
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $target, $false)
+        }
+    } finally { $archive.Dispose() }
+    return $files
+}
+
+function Install-PublishedFiles([string]$Folder, [string[]]$Files) {
+    $stage = Join-Path $scratch 'release'
+    foreach ($file in $Files) {
+        $target = Join-Path $Folder $file
+        if (![IO.File]::Exists($target)) { continue }
+        try { [IO.File]::Open($target, 'Open', 'ReadWrite', 'None').Dispose() }
+        catch [IO.IOException] {
+            if ($file -eq 'bin/ChromeTimerBridge.exe') { throw 'Exit Chrome so the updater can replace its bridge, then try again.' }
+            throw "Could not replace $file. Close the app using it, then try again."
+        }
+    }
+    Save-CurrentFiles $Folder $Files
+    $applied = @()
+    try {
+        foreach ($file in $Files) {
+            Copy-UpdateFile (Join-Path $stage $file) (Join-Path $Folder $file)
+            $applied += $file
+        }
+    } catch {
+        Restore-CurrentFiles $Folder $applied
+        throw
+    }
+}
+
+function Update-Clone([string]$Root, [string]$Folder) {
+    $files = @($appName, $updaterName, 'ChromeTimerBridge.exe', 'chrome-bridge-build.txt', 'chrome-extension-build.txt')
+    Save-CurrentFiles $Folder $files
+    try { & (Join-Path $Root 'update.ps1') -NoStart }
+    catch {
+        $backup = Join-Path $scratch 'backup'
+        $changed = @($files | Where-Object { Test-Changed (Join-Path $backup $_) (Join-Path $Folder $_) })
+        Restore-CurrentFiles $Folder $changed
+        throw
+    }
+}
+
+function Test-Changed([string]$Source, [string]$Target) {
+    if (![IO.File]::Exists($Source)) { return [IO.File]::Exists($Target) }
+    if (![IO.File]::Exists($Target)) { return $true }
+    return (Get-FileHash -LiteralPath $Source).Hash -ne (Get-FileHash -LiteralPath $Target).Hash
+}
+
+function Invoke-Update {
+    $folder = $env:SST_UPDATE_FOLDER
+    $application = Join-Path $folder $appName
+    $parent = [IO.Path]::GetDirectoryName($folder)
+    $clone = $parent -and (Split-Path $folder -Leaf) -eq 'bin' -and
+        (Test-Path -LiteralPath (Join-Path $parent '.git')) -and (Test-Path -LiteralPath (Join-Path $parent 'update.ps1'))
+    if (![IO.File]::Exists($application)) { throw "Put the updater in the same folder as $appName." }
+    if ($clone) {
+        $dirty = @(git -C $parent status --porcelain)
+        if ($LASTEXITCODE -ne 0) { throw 'Git could not read this checkout.' }
+        if ($dirty.Count) { throw 'This checkout has local changes. Commit or stash them before updating.' }
+    } else {
+        $stage = Join-Path $scratch 'release'
+        $files = @(Get-PublishedFiles | Where-Object { Test-Changed (Join-Path $stage $_) (Join-Path $folder $_) })
+        if (!$files.Count) { Write-Host 'Screen Session Timer is already up to date.'; return }
+    }
+
+    $running = @(Get-RunningTimer $application)
+    if ($running.Count -gt 1) { throw 'More than one timer is open from this folder. Exit all but one, then try again.' }
+    if ($running.Count) { Stop-TimerForUpdate $running[0] }
+    $extensionChanged = $false
+    try {
+        if ($clone) {
+            $stamp = Join-Path $folder 'chrome-extension-build.txt'
+            $before = if ([IO.File]::Exists($stamp)) { [IO.File]::ReadAllText($stamp) }
+            Update-Clone $parent $folder
+            $extensionChanged = $before -cne [IO.File]::ReadAllText($stamp)
+        } else {
+            Install-PublishedFiles $folder $files
+            $extensionChanged = @($files | Where-Object { $_ -like 'chrome/*' }).Count -gt 0
+        }
+    } catch {
+        $updateError = $_
+        if ($running.Count -and [IO.File]::Exists($application)) {
+            try { Start-Process -FilePath $application -WorkingDirectory $folder -WindowStyle Normal }
+            catch { Write-Host ('The previous timer could not be restarted. ' + $_.Exception.Message) -ForegroundColor Red }
+        }
+        throw $updateError
+    }
+    Start-Process -FilePath $application -WorkingDirectory $folder -WindowStyle Normal
+    Write-Host 'Screen Session Timer has been updated and restarted.'
+    if ($extensionChanged) {
+        if (!$clone) { Write-Host 'If you use Chrome playback, reload Screen Session Timer at chrome://extensions and refresh your open video tabs.' }
+        if (![Console]::IsInputRedirected) { $null = Read-Host 'Press Enter to close' }
+    }
+}
+
+$guard = $null
+$ownsGuard = $false
+try {
+    $launcher = Get-Process -Id ([int]$env:SST_UPDATE_LAUNCHER_PID) -ErrorAction SilentlyContinue
+    if ($launcher) { $launcher.WaitForExit() }
+    $guard = [Threading.Mutex]::new($false, 'Local\ScreenSessionTimer.Updater')
+    try { $ownsGuard = $guard.WaitOne(0) }
+    catch [Threading.AbandonedMutexException] { $ownsGuard = $true }
+    if (!$ownsGuard) { throw 'An update is already running.' }
+    Invoke-Update
+} catch {
+    Write-Host $_.Exception.Message -ForegroundColor Red
+    if (![Console]::IsInputRedirected) { $null = Read-Host 'Press Enter to close' }
+    exit 1
+} finally {
+    if ($ownsGuard) { $guard.ReleaseMutex() }
+    if ($guard) { $guard.Dispose() }
+    $expectedParent = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\') + '\'
+    $directory = [IO.Path]::GetFullPath($scratch)
+    if ($directory.StartsWith($expectedParent, [StringComparison]::OrdinalIgnoreCase) -and
+        [IO.Path]::GetFileName($directory) -match '^ScreenSessionTimer-[0-9a-f]{32}$') {
+        Remove-Item -LiteralPath $directory -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}

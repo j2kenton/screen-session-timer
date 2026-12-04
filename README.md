@@ -17,7 +17,7 @@ On either platform, **Disable for** starts at one hour. Use **−** or **+** to 
 
 [**Download for Windows (x64)**](https://github.com/j2kenton/screen-session-timer/releases/latest/download/Screen-Session-Timer-Windows-x64.zip)
 
-The ZIP is the quickest first install. If you plan to update frequently, [clone the repository once](#build-and-update-from-a-local-clone) and run `.\update.ps1` for future updates.
+The ZIP includes **Update Screen Session Timer.exe** for future updates. You can also [build from a Git clone](#build-and-update-from-a-local-clone).
 
 ### Install on Windows
 
@@ -35,9 +35,13 @@ The download is an unsigned Windows build. The source build instructions are bel
 
 Run setup under the Windows account that will use the timer. If you move the extracted folder, run Chrome setup again and load the extension from the new path.
 
-#### Update a ZIP install
+#### Update on Windows
 
-Exit Screen Session Timer from the tray. Download a newer ZIP and extract it into the **same folder**, replacing the app files. If Windows says the Chrome bridge is in use, exit Chrome and try extracting again. Reopen the timer. If the release includes Chrome extension changes, reload **Screen Session Timer** at `chrome://extensions` and refresh open video tabs.
+1. In your timer folder, double-click **Update Screen Session Timer.exe**. You can make a desktop shortcut to this file.
+2. If the timer is open and needs to restart, enter your parent PIN when it prompts you.
+3. The updater installs the latest release and reopens the timer. If it asks you to exit Chrome to update the bridge, close Chrome and run the updater again. If the extension changed, reload **Screen Session Timer** at `chrome://extensions` and refresh open video tabs.
+
+If your folder doesn't have the updater yet, exit the timer from the tray, download the [latest Windows ZIP](https://github.com/j2kenton/screen-session-timer/releases/latest/download/Screen-Session-Timer-Windows-x64.zip), and extract it into the same folder, replacing the existing app files. That adds the updater for next time.
 
 Your PIN, default limits, overlay position, and sound preferences are saved under `%LOCALAPPDATA%\RobloxTimerMvp`, separate from the app files. They carry over when you reopen the timer under the same Windows account. Restarting the app starts a fresh countdown, so update between turns.
 
@@ -75,15 +79,16 @@ cd screen-session-timer
 
 For Chrome playback, run `.\install-chrome.ps1` to register the bridge and print the extension folder path. In `chrome://extensions`, enable **Developer mode** and **Load unpacked** from that path, then refresh any open video tabs. If Chrome previously loaded the extension from a ZIP folder, remove that copy before loading the one from the clone. If you used **Start with Windows** before, select it again in the cloned build’s tray menu so Windows launches that copy at sign-in.
 
-For future updates, exit the timer from the tray and run this in the **same clone**:
+For future updates, double-click **Update Screen Session Timer.exe** in the clone's `bin` folder. It closes the running copy with your approval, uses `update.ps1` to fast-forward and rebuild the checkout, and reopens the timer. Commit or stash any local edits before using it.
+
+If your clone predates the updater executable, exit the timer from the tray and run these commands once from the repo root.
 
 ```powershell
+git pull --ff-only
 .\update.ps1
 ```
 
-The script fast-forwards your Git branch, rebuilds in the same `bin` folder, and starts the timer. It stops if Git reports local edits. If it asks you to exit Chrome to update the bridge, close Chrome and run the script again. If it asks you to reload the Chrome extension, use **Reload** on its existing card at `chrome://extensions` and refresh any open video tabs. [Chrome’s extension reload guide](https://developer.chrome.com/docs/extensions/get-started/tutorial/hello-world#reload-the-extension)
-
-If your clone predates `update.ps1`, run `git pull --ff-only` once to get it. The ZIP and the clone both keep your settings under the same Windows account.
+If the updater asks you to reload the Chrome extension, use **Reload** on its existing card at `chrome://extensions` and refresh open video tabs. The ZIP and the clone both keep your settings under the same Windows account. [Chrome’s extension reload guide](https://developer.chrome.com/docs/extensions/get-started/tutorial/hello-world#reload-the-extension)
 
 #### Run tests or make a ZIP
 
