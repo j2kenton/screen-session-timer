@@ -25,6 +25,8 @@ internal static class UpdateLauncher
                 UseShellExecute = false,
                 WorkingDirectory = folder
             };
+            // Let Windows PowerShell choose its own module paths if the launcher came from PowerShell 7.
+            start.EnvironmentVariables.Remove("PSModulePath");
             start.EnvironmentVariables["SST_UPDATE_FOLDER"] = folder;
             start.EnvironmentVariables["SST_UPDATE_LAUNCHER_PID"] = Process.GetCurrentProcess().Id.ToString();
             using (Process.Start(start)) { }

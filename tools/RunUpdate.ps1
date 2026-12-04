@@ -68,6 +68,13 @@ function Stop-TimerForUpdate([Diagnostics.Process]$Process) {
     }
 }
 
+function Get-Sha256([string]$Path) {
+    $stream = [IO.File]::OpenRead($Path)
+    $algorithm = [Security.Cryptography.SHA256]::Create()
+    try { return [BitConverter]::ToString($algorithm.ComputeHash($stream)).Replace('-', '') }
+    finally { $stream.Dispose(); $algorithm.Dispose() }
+}
+
 function Get-PublishedFiles {
     Write-Host 'Checking for the latest Windows release...'
     $headers = @{ 'User-Agent' = 'Screen Session Timer Windows Updater'; Accept = 'application/vnd.github+json' }
@@ -80,7 +87,7 @@ function Get-PublishedFiles {
     $expected = $asset[0].digest.Substring(7)
     $zip = Join-Path $scratch 'release.zip'
     Invoke-WebRequest -UseBasicParsing -Uri $asset[0].browser_download_url -OutFile $zip -TimeoutSec 90
-    if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ine $expected) {
+    if ((Get-Sha256 $zip) -ine $expected) {
         throw 'The downloaded ZIP did not match the checksum published by GitHub.'
     }
 
@@ -140,7 +147,7 @@ function Update-Clone([string]$Root, [string]$Folder) {
 function Test-Changed([string]$Source, [string]$Target) {
     if (![IO.File]::Exists($Source)) { return [IO.File]::Exists($Target) }
     if (![IO.File]::Exists($Target)) { return $true }
-    return (Get-FileHash -LiteralPath $Source).Hash -ne (Get-FileHash -LiteralPath $Target).Hash
+    return (Get-Sha256 $Source) -ne (Get-Sha256 $Target)
 }
 
 function Invoke-Update {
