@@ -1,8 +1,11 @@
 # Screen Session Timer
 
-A local Windows timer that shares one countdown between Roblox and video playback in Chrome. It shows warnings as play time runs out and can put the PC to sleep at the cutoff.
+A screen-time timer with a shared countdown for games and video, optional spoken reminders, and a configurable cutoff.
 
-[Android preview and setup instructions](android/README.md)
+- [Windows](#windows) tracks Roblox and supported video playback in Chrome. It can put the PC to sleep.
+- [Android](#android) tracks games and supported video apps in the foreground. It can lock the phone.
+
+## Windows
 
 [**Download for Windows (x64)**](https://github.com/j2kenton/screen-session-timer/releases/latest/download/Screen-Session-Timer-Windows-x64.zip)
 
@@ -12,7 +15,7 @@ The ZIP is the quickest first install. If you plan to update frequently, [clone 
 
 *Windows overlay in a staged game scene.*
 
-## Install on Windows
+### Install on Windows
 
 1. Download the Windows ZIP above and **extract the entire archive** to a folder you plan to keep.
 2. Open **Screen Session Timer.exe** from that folder and set a parent PIN. Look for the blue stopwatch in the Windows tray, including under the **^** overflow menu.
@@ -20,7 +23,7 @@ The ZIP is the quickest first install. If you plan to update frequently, [clone 
 
 The download is an unsigned Windows build. The source build instructions are below. To launch the timer at sign-in, select **Start with Windows** in its tray menu. On a PC that already has an earlier build running, exit that build from the tray before opening the new one.
 
-### Set up Chrome playback
+#### Set up Chrome playback
 
 1. In the extracted folder, open **Set Up Chrome.exe** and click **Register and open Chrome**.
 2. In the Chrome profile that will play videos, open `chrome://extensions`, turn on **Developer mode**, then choose **Load unpacked**. Select the **chrome** folder inside the extracted ZIP. The setup helper can copy the folder path. [Chrome’s extension setup guide](https://developer.chrome.com/docs/extensions/get-started/tutorial/hello-world#load-unpacked)
@@ -28,13 +31,13 @@ The download is an unsigned Windows build. The source build instructions are bel
 
 Run setup under the Windows account that will use the timer. If you move the extracted folder, run Chrome setup again and load the extension from the new path.
 
-### Update a ZIP install
+#### Update a ZIP install
 
 Exit Screen Session Timer from the tray. Download a newer ZIP and extract it into the **same folder**, replacing the app files. If Windows says the Chrome bridge is in use, exit Chrome and try extracting again. Reopen the timer. If the release includes Chrome extension changes, reload **Screen Session Timer** at `chrome://extensions` and refresh open video tabs.
 
 Your PIN, default limits, overlay position, and sound preferences are saved under `%LOCALAPPDATA%\RobloxTimerMvp`, separate from the app files. They carry over when you reopen the timer under the same Windows account. Restarting the app starts a fresh countdown, so update between turns.
 
-## Use the timer
+### Use the timer
 
 | To do this | Use this control |
 | --- | --- |
@@ -48,13 +51,13 @@ After Time’s up, the visible overlay gives a gentle border pulse every few sec
 
 A five-minute break resets the session. Roblox and Chrome share the countdown, and simultaneous activity counts once. YouTube’s inline player counts when it plays an actual video. YouTube Kids and Netflix are covered on their watch pages. Playback still counts in a background tab. Pause or close the video to take a break.
 
-## Limits and privacy
+### Limits and privacy
 
 The cutoff requests sleep for the whole PC. The test suite simulates sleep, so verify the sleep and wake behavior on the PC where you plan to use it. Configure Windows to require sign-in after waking if you want an adult to unlock it. The parent PIN protects the timer’s own controls. [Microsoft’s wake sign-in guide](https://support.microsoft.com/en-us/windows/security/securing-your-device)
 
 Roblox detection uses the game process’s local network activity and can vary across builds and experiences. The Chrome extension reports the service name and playback state to the desktop app. The app stores its PIN hash, preferences, and activity log under `%LOCALAPPDATA%\RobloxTimerMvp` on the PC.
 
-## Build and update from a local clone
+### Build and update from a local clone
 
 In Windows PowerShell with Git installed, clone the repo to a folder you plan to keep and build it once.
 
@@ -77,9 +80,58 @@ The script fast-forwards your Git branch, rebuilds in the same `bin` folder, and
 
 If your clone predates `update.ps1`, run `git pull --ff-only` once to get it. The ZIP and the clone both keep your settings under the same Windows account.
 
-### Run tests or make a ZIP
+#### Run tests or make a ZIP
 
 Use `.\build.ps1 -Test` for the full test suite, which requires Node.js. Use `.\package.ps1` to create a portable ZIP in `bin\`.
+
+## Android
+
+The Android preview runs on Android 9 or newer.
+
+![Android countdown showing 59:55 remaining over a fictional video](docs/screenshot-android.jpg)
+
+*Android countdown in a staged video scene.*
+
+### Install and use on Android
+
+1. Install the APK and open **Screen Session Timer**. If you need an APK, [build it from source](#build-android-from-source). If you already have the preview, open the newer APK to update it in place.
+2. Tap **Allow usage access**, select **Screen Session Timer**, then enable **Permit usage access** and go back.
+3. If **Enable screen lock** is visible, tap it, select **Screen Session Timer** in Android's Accessibility settings, and turn on the service. The Accessibility shortcut is optional.
+4. Tap **Allow timer notifications** so you can check the countdown in the notification shade and receive warnings.
+5. Tap **Start session** and open a game, YouTube, YouTube Kids, Netflix, or Disney+. The defaults are 60 minutes to stop and 70 minutes to screen lock. To check the cutoff quickly, select **Parent controls → Run one-minute test** instead.
+6. Switch to Home or another untracked app, then return. The shared countdown should pause and resume within about a second. A five-minute break clears the time used.
+7. Expect a warning with about ten seconds left until lock. Unlock normally afterward. To stop earlier, open **Parent controls → End session**.
+
+### Parent controls
+
+Android asks for the phone’s screen-lock credential when one is set. In **Limits and countdown**, set the time to stop and the total time before screen lock. The new limits apply when starting the next turn. Use **Set time remaining** during a session to change the current turn and keep its grace period before lock. **Start new turn** starts over with your defaults.
+
+Turn on **Speak reminders** on the main screen to read warnings aloud using an installed English text-to-speech voice. Speech is off initially. The small countdown stays visible over tracked apps by default. Use **Show countdown over tracked apps** to hide it, or open the notification shade to check time. Use **Choose additional apps** for games Android does not identify automatically.
+
+### If Android blocks Accessibility setup
+
+Open **App info for restricted settings** from the timer. You can also go to **Settings → Apps → Screen Session Timer**. Tap the **three-dot menu → Allow restricted settings**, confirm if prompted, then return to the timer and tap **Enable screen lock** again. Menu labels can vary by phone. [Android setup help](https://support.google.com/android/answer/12623953)
+
+### What the timer counts
+
+Game menus, video browsing, and paused videos count while a tracked app is in the foreground. Chrome and other browsers are outside the default list. Split screen and picture-in-picture are outside the preview's scope.
+
+Usage Access provides app foreground and background events. The Accessibility service draws the countdown and locks the screen. The service receives zero accessibility events and has no window-content or screenshot capability. App selections and limits are saved locally.
+
+### Build Android from source
+
+Use JDK 17, Android SDK Platform 35, and Android SDK Build Tools 35.0.0. Set `ANDROID_HOME` to your Android SDK, or open the [`android` project folder](android/) in Android Studio and let it configure the SDK.
+
+From the repo root in Windows PowerShell, run the following commands.
+
+```powershell
+cd android
+.\gradlew.bat testDebugUnitTest assembleDebug
+```
+
+On macOS or Linux, run `cd android` and `./gradlew testDebugUnitTest assembleDebug`. From the repo root, find the debug APK in `android/app/build/outputs/apk/debug/`.
+
+For distributing preview updates, use the release build and sign with the same private signing key each time. Keep the application ID unchanged and increase `versionCode` for the next build. Install the new APK over the existing app to keep its selected apps. Keep the signing key outside the repo. [Android update requirements](https://developer.android.com/google/play/app-updates)
 
 ## License
 
