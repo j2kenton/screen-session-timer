@@ -5,9 +5,9 @@ A screen-time timer with a shared countdown for games and video, optional spoken
 - [Windows](#windows) tracks Roblox and supported video playback in Chrome. It can put the PC to sleep.
 - [Android](#android) tracks games and supported video apps in the foreground. It can lock the phone.
 
-| Windows | Android |
-| --- | --- |
-| ![Windows countdown showing 36:52 remaining over a fictional game](docs/screenshot-windows.jpg) | ![Android countdown showing 59:55 remaining over a fictional video](docs/screenshot-android.jpg) |
+![Windows countdown showing 36:52 remaining over a fictional game](docs/screenshot-windows.jpg)
+
+![Android countdown showing 59:55 remaining over a fictional video](docs/screenshot-android.jpg)
 
 *The timer overlays in staged game and video scenes.*
 
