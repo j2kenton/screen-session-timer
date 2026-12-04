@@ -96,9 +96,9 @@ The Android preview runs on Android 9 or newer.
 2. Tap **Allow usage access**, select **Screen Session Timer**, then enable **Permit usage access** and go back.
 3. If **Enable screen lock** is visible, tap it, select **Screen Session Timer** in Android's Accessibility settings, and turn on the service. The Accessibility shortcut is optional.
 4. Tap **Allow timer notifications** so you can check the countdown in the notification shade and receive warnings.
-5. Tap **Start session** and open a game, YouTube, YouTube Kids, Netflix, or Disney+. The defaults are 60 minutes to stop and 70 minutes to screen lock. To check the cutoff quickly, select **Parent controls → Run one-minute test** instead.
+5. Open a game, YouTube, YouTube Kids, Netflix, or Disney+. The countdown starts automatically once the permissions are enabled. The defaults are 60 minutes to stop and 70 minutes to screen lock. To check the cutoff quickly, select **Parent controls → Run one-minute test**.
 6. Switch to Home or another untracked app, then return. The shared countdown should pause and resume within about a second. A five-minute break clears the time used.
-7. Expect a warning with about ten seconds left until lock. Unlock normally afterward. To stop earlier, open **Parent controls → End session**.
+7. Expect a warning with about ten seconds left until lock. After unlocking, go to Home or an untracked app before opening a tracked app again. To reset the current turn earlier, use **Parent controls → End session**. The timer starts a fresh countdown on the next tracked app.
 
 ### Parent controls
 

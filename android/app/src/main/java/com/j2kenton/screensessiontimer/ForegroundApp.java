@@ -19,6 +19,7 @@ final class ForegroundApp {
 
     ForegroundApp(Context context) {
         usage = context.getSystemService(UsageStatsManager.class);
+        reset(EVENT_OVERLAP_MS);
     }
 
     static boolean hasAccess(Context context) {
@@ -27,8 +28,8 @@ final class ForegroundApp {
                 Process.myUid(), context.getPackageName()) == AppOpsManager.MODE_ALLOWED;
     }
 
-    void reset() {
-        startedAt = System.currentTimeMillis();
+    void reset(long lookBackMillis) {
+        startedAt = System.currentTimeMillis() - lookBackMillis;
         lastRead = startedAt;
         app = null;
         activity = null;
@@ -36,7 +37,7 @@ final class ForegroundApp {
 
     String read() {
         long now = System.currentTimeMillis();
-        if (now < lastRead) reset();
+        if (now < lastRead) reset(0);
         if (now <= startedAt) return null;
 
         // Re-read recent events so a late report or a shared timestamp does not hide a transition.

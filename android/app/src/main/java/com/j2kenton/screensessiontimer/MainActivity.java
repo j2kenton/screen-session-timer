@@ -47,7 +47,6 @@ public final class MainActivity extends Activity {
     private Button setup;
     private Button restrictedSettings;
     private Button notifications;
-    private Button start;
     private TimerPreferences preferences;
 
     @Override protected void onCreate(Bundle state) {
@@ -91,8 +90,7 @@ public final class MainActivity extends Activity {
         notifications = button(page, "Allow timer notifications", 8, view -> startActivity(
                 new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                         .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName())));
-        start = button(page, "Start session", 20, view -> startSession(false));
-        button(page, "Parent controls", 8, view -> authenticateParent());
+        button(page, "Parent controls", 20, view -> authenticateParent());
         Switch voice = new Switch(this);
         voice.setText("Speak reminders");
         voice.setMinHeight(dp(48));
@@ -125,8 +123,6 @@ public final class MainActivity extends Activity {
         setup.setVisibility(connected ? View.GONE : View.VISIBLE);
         restrictedSettings.setVisibility(connected ? View.GONE : View.VISIBLE);
         notifications.setVisibility(canNotify ? View.GONE : View.VISIBLE);
-        start.setVisibility(armed ? View.GONE : View.VISIBLE);
-        start.setEnabled(hasUsageAccess && connected && canNotify);
         long remaining = connected ? service.remaining() : preferences.soft() * TimerSession.MINUTE_MS;
         boolean overdue = armed && remaining == 0;
         setText(countdown, TimerSession.format(overdue ? service.timeToLock() : remaining));
@@ -167,8 +163,8 @@ public final class MainActivity extends Activity {
         TimerService service = TimerService.connected();
         boolean armed = service != null && service.isArmed();
         String[] choices = armed
-                ? new String[] { "Limits and countdown", "Choose additional apps", "Set time remaining", "Start new turn", "End session" }
-                : new String[] { "Limits and countdown", "Choose additional apps", "Run one-minute test" };
+                ? new String[] { "Limits and countdown", "Choose additional apps", "Set time remaining", "Start new turn", "End session", "Run one-minute test" }
+                : new String[] { "Limits and countdown", "Choose additional apps", "Start new turn", "Run one-minute test" };
         new AlertDialog.Builder(this).setTitle("Parent controls").setItems(choices, (dialog, which) -> {
             switch (choices[which]) {
                 case "Limits and countdown": editDefaults(); break;

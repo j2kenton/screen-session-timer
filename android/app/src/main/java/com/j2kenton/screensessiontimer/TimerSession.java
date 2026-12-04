@@ -56,7 +56,7 @@ final class TimerSession {
 
     void update(boolean active, long now) {
         if (!armed) return;
-        if (pausedAt != NOT_SET && now - pausedAt >= BREAK_MS) {
+        if (breakFinished(now)) {
             used = 0;
             schedule(defaultSoft, defaultHard, 0, true);
             pausedAt = NOT_SET;
@@ -80,6 +80,7 @@ final class TimerSession {
 
     long remaining(long now) { return Math.max(0, soft - elapsed(now)); }
     long lockRemaining(long now) { return Math.max(0, hard - elapsed(now)); }
+    boolean breakFinished(long now) { return pausedAt != NOT_SET && now - pausedAt >= BREAK_MS; }
 
     private long elapsed(long now) { return used + (isRunning() ? now - startedAt : 0); }
 

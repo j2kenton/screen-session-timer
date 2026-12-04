@@ -24,6 +24,7 @@ public final class TimerService extends AccessibilityService {
     private static final int STATUS_NOTIFICATION = 1;
     private static final int WARNING_NOTIFICATION = 2;
     private static final long FOREGROUND_POLL_MS = 1_000;
+    private static final long SCREEN_OFF_POLL_MS = 12_000;
     private static TimerService connected;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -44,6 +45,7 @@ public final class TimerService extends AccessibilityService {
     private KeyguardManager keyguard;
     private ForegroundApp foreground;
     private String result;
+    private boolean waitForExit;
     private long notifiedDeadline = -1;
     private long notifiedRemaining = -1;
 
@@ -79,6 +81,7 @@ public final class TimerService extends AccessibilityService {
             registerReceiver(display, filter);
         }
         connected = this;
+        refresh();
     }
 
     @Override public void onAccessibilityEvent(AccessibilityEvent event) { }
@@ -96,18 +99,23 @@ public final class TimerService extends AccessibilityService {
 
     private void disconnect() {
         if (connected != this) return;
-        stop();
-        spoken.release();
         connected = null;
+        handler.removeCallbacks(updateTimer);
+        clearSession();
+        spoken.release();
         unregisterReceiver(display);
     }
 
     void arm(boolean test) {
-        if (!ForegroundApp.hasAccess(this)) return;
-        stop();
+        if (!setupComplete()) return;
+        resetForNextApp();
+        beginSession(test);
+        refresh();
+    }
+
+    private void beginSession(boolean test) {
         if (preferences.spoken()) spoken.prepare();
         session.arm(test ? 1 : preferences.soft(), test ? 1 : preferences.hard());
-        refresh();
     }
 
     void settingsChanged() {
@@ -124,12 +132,21 @@ public final class TimerService extends AccessibilityService {
     }
 
     void stop() {
+        resetForNextApp();
+        refresh();
+    }
+
+    private void resetForNextApp() {
         result = null;
-        foreground.reset();
+        waitForExit = false;
+        foreground.reset(0);
+        clearSession();
+    }
+
+    private void clearSession() {
         session.stop();
         spoken.stop();
         overlay.hide();
-        handler.removeCallbacks(updateTimer);
         notifications.cancel(STATUS_NOTIFICATION);
         notifications.cancel(WARNING_NOTIFICATION);
         notifiedDeadline = -1;
@@ -140,7 +157,7 @@ public final class TimerService extends AccessibilityService {
 
     String status() {
         if (result != null) return result;
-        if (!session.isArmed()) return "Ready to start";
+        if (!session.isArmed()) return "Starts automatically in tracked apps";
         if (session.isRunning() && remaining() == 0) return "Time’s up. Time to stop.";
         if (session.isRunning()) return "Counting tracked app time";
         return "Paused. Open a tracked app to count down.";
@@ -153,24 +170,47 @@ public final class TimerService extends AccessibilityService {
 
     long timeToLock() { return session.lockRemaining(SystemClock.elapsedRealtime()); }
 
+    private boolean setupComplete() {
+        return ForegroundApp.hasAccess(this) && notifications.areNotificationsEnabled();
+    }
+
     private void refresh() {
         handler.removeCallbacks(updateTimer);
-        if (!session.isArmed()) return;
-        if (!ForegroundApp.hasAccess(this)) {
-            stop();
+        if (connected != this) return;
+        boolean interactive = power.isInteractive();
+        boolean visible = interactive && !keyguard.isKeyguardLocked();
+        if (!setupComplete()) {
+            if (session.isArmed()) clearSession();
+            foreground.reset(0);
+            schedulePoll(interactive, -1);
             return;
         }
 
         long now = SystemClock.elapsedRealtime();
-        boolean visible = power.isInteractive() && !keyguard.isKeyguardLocked();
-        session.update(visible && tracked.contains(foreground.read()), now);
+        String app = visible ? foreground.read() : null;
+        boolean active = tracked.contains(app);
+        if (waitForExit && app != null && !active) {
+            result = null;
+            waitForExit = false;
+        }
+
+        if (session.breakFinished(now)) clearSession();
+        if (!session.isArmed() && active && !waitForExit) beginSession(false);
+        if (!session.isArmed()) {
+            schedulePoll(interactive, -1);
+            return;
+        }
+
+        session.update(active, now);
         long remaining = session.remaining(now);
         long lockRemaining = session.lockRemaining(now);
         if (session.isRunning() && lockRemaining == 0) {
-            stop();
+            clearSession();
+            waitForExit = true;
             result = performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
                     ? "Session ended. Screen lock requested."
                     : "Session ended. Android did not accept the lock request.";
+            schedulePoll(interactive, -1);
             return;
         }
 
@@ -192,9 +232,13 @@ public final class TimerService extends AccessibilityService {
                     : TimerSession.format(remaining) + " left", overdue);
         } else overlay.hide();
         showCountdown(now, overdue ? lockRemaining : remaining, overdue);
-        long delay = session.nextUpdateIn(now);
-        if (visible) delay = delay < 0 ? FOREGROUND_POLL_MS : Math.min(delay, FOREGROUND_POLL_MS);
-        if (delay >= 0) handler.postDelayed(updateTimer, Math.max(1, delay));
+        schedulePoll(interactive, session.nextUpdateIn(now));
+    }
+
+    private void schedulePoll(boolean interactive, long delay) {
+        // A slow fallback covers boot and wake transitions before broadcasts reach the service.
+        long poll = interactive ? FOREGROUND_POLL_MS : SCREEN_OFF_POLL_MS;
+        handler.postDelayed(updateTimer, delay < 0 ? poll : Math.max(1, Math.min(delay, poll)));
     }
 
     private void showCountdown(long now, long remaining, boolean overdue) {
