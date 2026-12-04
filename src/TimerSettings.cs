@@ -55,6 +55,42 @@ internal sealed class TimerDefaults
 
 internal static class TimerSettingsDialog
 {
+    public static int? DisableTimer()
+    {
+        using (var form = Create("Disable timer", "Disable for"))
+        {
+            var hours = new TextBox { Text = "1", TextAlign = HorizontalAlignment.Center, Left = 64,
+                Top = 57, Width = 62, AccessibleName = "Hours" };
+            var minus = new Button { Text = "−", Left = 16, Top = 55, Width = 40, Height = 28, AccessibleName = "Decrease hours" };
+            var plus = new Button { Text = "+", Left = 134, Top = 55, Width = 40, Height = 28, AccessibleName = "Increase hours" };
+            var unit = new Label { Text = "hours", Left = 184, Top = 59, Width = 120, Height = 24 };
+            var indefinitely = new Button { Text = "Disable until I turn it back on", Left = 16, Top = 101, Width = 333, Height = 31 };
+            int? choice = null;
+            Action<int> adjust = delegate(int change) {
+                int value;
+                if (!Int32.TryParse(hours.Text, out value)) value = 1;
+                value = Math.Max(1, Math.Min(TrackingDisable.MaxHours, value));
+                hours.Text = Math.Max(1, Math.Min(TrackingDisable.MaxHours, value + change)).ToString();
+            };
+            minus.Click += delegate { adjust(-1); };
+            plus.Click += delegate { adjust(1); };
+            indefinitely.Click += delegate { choice = TrackingDisable.UntilEnabled; form.DialogResult = DialogResult.OK; };
+            form.Controls.AddRange(new Control[] { minus, hours, plus, unit, indefinitely });
+            AddButtons(form, delegate {
+                int value;
+                if (!Int32.TryParse(hours.Text, out value) || value < 1 || value > TrackingDisable.MaxHours)
+                {
+                    MessageBox.Show(form, "Enter 1 to " + TrackingDisable.MaxHours + " hours.");
+                    return;
+                }
+                choice = value;
+                form.DialogResult = DialogResult.OK;
+            }, "Disable");
+            form.ShowDialog();
+            return choice;
+        }
+    }
+
     public static int? Remaining(int seconds)
     {
         using (var form = Create("Set time remaining", "Applies immediately. The current turn keeps its time between Time’s up and sleep."))
@@ -120,13 +156,58 @@ internal static class TimerSettingsDialog
         return input;
     }
 
-    private static void AddButtons(Form form, Action apply)
+    private static void AddButtons(Form form, Action apply, string label = "Apply")
     {
         var cancel = new Button { Text = "Cancel", Left = 259, Top = 153, Width = 90, Height = 29, DialogResult = DialogResult.Cancel };
-        var submit = new Button { Text = "Apply", Left = 161, Top = 153, Width = 90, Height = 29 };
+        var submit = new Button { Text = label, Left = 161, Top = 153, Width = 90, Height = 29 };
         submit.Click += delegate { apply(); };
         form.Controls.AddRange(new Control[] { submit, cancel });
         form.AcceptButton = submit;
         form.CancelButton = cancel;
+    }
+}
+
+internal sealed class TrackingDisable
+{
+    public const int UntilEnabled = -1;
+    public const int MaxHours = 24 * 365;
+    private readonly string path;
+    private long until;
+
+    public TrackingDisable(string path)
+    {
+        this.path = path;
+        try
+        {
+            long saved;
+            if (File.Exists(path) && Int64.TryParse(File.ReadAllText(path), NumberStyles.Integer,
+                CultureInfo.InvariantCulture, out saved) && saved >= UntilEnabled && saved <= DateTime.MaxValue.Ticks)
+                until = saved;
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    public bool IsDisabled(DateTime utcNow) { return until == UntilEnabled || until > utcNow.Ticks; }
+
+    public string Description()
+    {
+        return until == UntilEnabled ? "Disabled until you turn it back on"
+            : "Disabled until " + new DateTime(until, DateTimeKind.Utc).ToLocalTime().ToString("g");
+    }
+
+    public void Set(int hours, DateTime utcNow)
+    {
+        if (hours < UntilEnabled || hours > MaxHours) throw new ArgumentOutOfRangeException("hours");
+        long value = hours > 0 ? utcNow.AddHours(hours).Ticks : hours;
+        if (path != null)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            string pending = path + ".tmp";
+            File.WriteAllText(pending, value.ToString(CultureInfo.InvariantCulture));
+            if (File.Exists(path)) File.Replace(pending, path, null);
+            else File.Move(pending, path);
+        }
+        until = value;
     }
 }

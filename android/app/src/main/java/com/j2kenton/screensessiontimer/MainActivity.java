@@ -15,6 +15,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.text.InputType;
+import android.text.format.DateUtils;
 import android.view.View;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -123,6 +124,13 @@ public final class MainActivity extends Activity {
         setup.setVisibility(connected ? View.GONE : View.VISIBLE);
         restrictedSettings.setVisibility(connected ? View.GONE : View.VISIBLE);
         notifications.setVisibility(canNotify ? View.GONE : View.VISIBLE);
+        long until = preferences.disabledUntil();
+        if (TimerPreferences.isDisabled(until, System.currentTimeMillis())) {
+            setText(countdown, "Disabled");
+            setText(status, until == TimerPreferences.UNTIL_ENABLED ? "Until you turn it back on"
+                    : "Until " + DateUtils.formatDateTime(this, until, DateUtils.FORMAT_SHOW_DATE | DateUtils.FORMAT_SHOW_TIME));
+            return;
+        }
         long remaining = connected ? service.remaining() : preferences.soft() * TimerSession.MINUTE_MS;
         boolean overdue = armed && remaining == 0;
         setText(countdown, TimerSession.format(overdue ? service.timeToLock() : remaining));
@@ -162,11 +170,17 @@ public final class MainActivity extends Activity {
     private void showParentControls() {
         TimerService service = TimerService.connected();
         boolean armed = service != null && service.isArmed();
-        String[] choices = armed
-                ? new String[] { "Limits and countdown", "Choose additional apps", "Set time remaining", "Start new turn", "End session", "Run one-minute test" }
-                : new String[] { "Limits and countdown", "Choose additional apps", "Start new turn", "Run one-minute test" };
+        boolean disabled = TimerPreferences.isDisabled(preferences.disabledUntil(), System.currentTimeMillis());
+        String[] choices;
+        if (disabled) choices = new String[] { "Enable timer now", "Limits and countdown", "Choose additional apps" };
+        else if (armed) choices = new String[] { "Disable timer", "Limits and countdown", "Choose additional apps",
+                "Set time remaining", "Start new turn", "End session", "Run one-minute test" };
+        else choices = new String[] { "Disable timer", "Limits and countdown", "Choose additional apps",
+                "Start new turn", "Run one-minute test" };
         new AlertDialog.Builder(this).setTitle("Parent controls").setItems(choices, (dialog, which) -> {
             switch (choices[which]) {
+                case "Disable timer": editTrackingDisable(); break;
+                case "Enable timer now": setTrackingDisabledUntil(0); break;
                 case "Limits and countdown": editDefaults(); break;
                 case "Choose additional apps": chooseApps(); break;
                 case "Set time remaining": editRemaining(service); break;
@@ -178,6 +192,71 @@ public final class MainActivity extends Activity {
         }).show();
     }
 
+    private void editTrackingDisable() {
+        LinearLayout form = settingsForm();
+        addText(form, "Disable for", 16, INK, true);
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        form.addView(row);
+        Button decrease = new Button(this);
+        decrease.setText("−");
+        decrease.setContentDescription("Decrease hours");
+        row.addView(decrease, dp(48), dp(48));
+        EditText hours = new EditText(this);
+        hours.setInputType(InputType.TYPE_CLASS_NUMBER);
+        hours.setText("1");
+        hours.setGravity(android.view.Gravity.CENTER);
+        hours.setId(View.generateViewId());
+        row.addView(hours, dp(62), dp(48));
+        Button increase = new Button(this);
+        increase.setText("+");
+        increase.setContentDescription("Increase hours");
+        row.addView(increase, dp(48), dp(48));
+        TextView unit = new TextView(this);
+        unit.setText("hours");
+        unit.setPadding(dp(8), 0, 0, 0);
+        unit.setLabelFor(hours.getId());
+        row.addView(unit);
+        decrease.setOnClickListener(view -> adjustHours(hours, -1));
+        increase.setOnClickListener(view -> adjustHours(hours, 1));
+
+        Button indefinitely = button(form, "Disable until I turn it back on", 12, null);
+        AlertDialog dialog = settingsDialog("Disable timer", form, "Disable");
+        indefinitely.setOnClickListener(view -> {
+            if (setTrackingDisabledUntil(TimerPreferences.UNTIL_ENABLED)) dialog.dismiss();
+        });
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            int value = parseHours(hours);
+            if (value < 1 || value > TimerPreferences.MAX_DISABLE_HOURS) {
+                hours.setError("Enter 1 to " + TimerPreferences.MAX_DISABLE_HOURS + " hours.");
+                return;
+            }
+            if (setTrackingDisabledUntil(System.currentTimeMillis() + value * 3_600_000L)) dialog.dismiss();
+        });
+    }
+
+    private boolean setTrackingDisabledUntil(long until) {
+        if (!preferences.setDisabledUntil(until)) {
+            new AlertDialog.Builder(this).setMessage("Could not save the timer setting.")
+                    .setPositiveButton("OK", null).show();
+            return false;
+        }
+        TimerService service = TimerService.connected();
+        if (service != null) service.settingsChanged();
+        render();
+        return true;
+    }
+
+    private static int parseHours(EditText hours) {
+        try { return Integer.parseInt(hours.getText().toString()); }
+        catch (NumberFormatException invalid) { return -1; }
+    }
+
+    private static void adjustHours(EditText hours, int change) {
+        int value = Math.max(1, Math.min(TimerPreferences.MAX_DISABLE_HOURS, parseHours(hours)));
+        hours.setText(String.valueOf(Math.max(1, Math.min(TimerPreferences.MAX_DISABLE_HOURS, value + change))));
+    }
+
     private void editDefaults() {
         LinearLayout form = settingsForm();
         EditText soft = minutesField(form, "Time to stop (minutes)", preferences.soft());
@@ -186,7 +265,7 @@ public final class MainActivity extends Activity {
         overlay.setText("Show countdown over tracked apps");
         overlay.setChecked(preferences.overlay());
         form.addView(overlay);
-        AlertDialog dialog = settingsDialog("Limits and countdown", form);
+        AlertDialog dialog = settingsDialog("Limits and countdown", form, "Save");
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             int first = readMinutes(soft, 1);
             int last = readMinutes(hard, 1);
@@ -204,7 +283,7 @@ public final class MainActivity extends Activity {
         LinearLayout form = settingsForm();
         int current = (int)((service.remaining() + TimerSession.MINUTE_MS - 1) / TimerSession.MINUTE_MS);
         EditText minutes = minutesField(form, "Minutes until it’s time to stop", current);
-        AlertDialog dialog = settingsDialog("Set time remaining", form);
+        AlertDialog dialog = settingsDialog("Set time remaining", form, "Save");
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             int remaining = readMinutes(minutes, 0);
             if (remaining < 0) return;
@@ -221,11 +300,11 @@ public final class MainActivity extends Activity {
         return form;
     }
 
-    private AlertDialog settingsDialog(String title, LinearLayout form) {
+    private AlertDialog settingsDialog(String title, LinearLayout form, String positive) {
         ScrollView scroll = new ScrollView(this);
         scroll.addView(form);
         return new AlertDialog.Builder(this).setTitle(title).setView(scroll)
-                .setPositiveButton("Save", null).setNegativeButton("Cancel", null).show();
+                .setPositiveButton(positive, null).setNegativeButton("Cancel", null).show();
     }
 
     private EditText minutesField(LinearLayout form, String label, int value) {

@@ -7,6 +7,15 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public final class TimerSessionTest {
+    @Test public void disableUsesAnAbsoluteExpiryOrWaitsForManualEnable() {
+        long now = 1_000;
+        long until = now + 3_600_000;
+        assertFalse(TimerPreferences.isDisabled(0, now));
+        assertTrue(TimerPreferences.isDisabled(until, until - 1));
+        assertFalse(TimerPreferences.isDisabled(until, until));
+        assertTrue(TimerPreferences.isDisabled(TimerPreferences.UNTIL_ENABLED, Long.MAX_VALUE));
+    }
+
     @Test public void pausesAndResumesOneBudgetAcrossApps() {
         TimerSession timer = new TimerSession();
         timer.arm(1, 1);

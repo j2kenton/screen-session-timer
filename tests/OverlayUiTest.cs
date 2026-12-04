@@ -64,7 +64,8 @@ internal static class OverlayUiTest
                 Save(overlay, args[1]);
             }
             TestTimingDialogs(args[2]);
-            Console.WriteLine("PASSED: overlay controls, movement, hide/end actions, warning render, and both parent timing dialogs.");
+            TestTrackingDisable(args[2]);
+            Console.WriteLine("PASSED: overlay controls, movement, hide/end actions, warning render, parent timing dialogs, and timer disable modes.");
             return 0;
         }
         catch (Exception error) { Console.Error.WriteLine(error); return 1; }
@@ -114,6 +115,62 @@ internal static class OverlayUiTest
     private static void Check(bool passed, string message)
     {
         if (!passed) throw new InvalidOperationException(message);
+    }
+
+    private static void TestTrackingDisable(string directory)
+    {
+        var path = Path.Combine(directory, "tracking-disable-test-" + Guid.NewGuid().ToString("N") + ".settings");
+        var now = new DateTime(2025, 1, 1, 13, 0, 0, DateTimeKind.Utc);
+        try
+        {
+            var setting = new TrackingDisable(path);
+            Check(!setting.IsDisabled(now), "An existing install without this setting should keep tracking.");
+            setting.Set(2, now);
+            var reopened = new TrackingDisable(path);
+            Check(reopened.IsDisabled(now.AddHours(2).AddTicks(-1)), "A timed disable must survive a restart.");
+            Check(!reopened.IsDisabled(now.AddHours(2)), "A timed disable must expire at its deadline.");
+            reopened.Set(TrackingDisable.UntilEnabled, now);
+            Check(new TrackingDisable(path).IsDisabled(now.AddYears(10)), "Indefinite disable must survive a restart without expiring.");
+            reopened.Set(0, now);
+            Check(!new TrackingDisable(path).IsDisabled(now), "Manual re-enable must survive a restart.");
+        }
+        finally { File.Delete(path); }
+
+        Exception failure = null;
+        using (var automation = new Timer { Interval = 80 })
+        {
+            bool indefinite = false;
+            automation.Tick += delegate {
+                var form = Application.OpenForms.Cast<Form>().SingleOrDefault();
+                if (form == null) return;
+                automation.Stop();
+                try
+                {
+                    Check(form.Text == "Disable timer", "The disable options should open as a dialog.");
+                    var buttons = form.Controls.OfType<Button>().ToArray();
+                    var hours = form.Controls.OfType<TextBox>().Single();
+                    Check(hours.Text == "1", "Disable for should start at one hour.");
+                    if (indefinite) buttons.Single(button => button.Text == "Disable until I turn it back on").PerformClick();
+                    else
+                    {
+                        buttons.Single(button => button.AccessibleName == "Decrease hours").PerformClick();
+                        Check(hours.Text == "1", "The duration should not fall below one hour.");
+                        buttons.Single(button => button.AccessibleName == "Increase hours").PerformClick();
+                        form.AcceptButton.PerformClick();
+                    }
+                }
+                catch (Exception error) { failure = error; form.Close(); }
+            };
+            automation.Start();
+            int? selected = TimerSettingsDialog.DisableTimer();
+            if (failure != null) throw failure;
+            Check(selected == 2, "The duration should use the incremented value.");
+            indefinite = true;
+            automation.Start();
+            selected = TimerSettingsDialog.DisableTimer();
+            if (failure != null) throw failure;
+            Check(selected == TrackingDisable.UntilEnabled, "Choose indefinite disable separately from the duration.");
+        }
     }
 
     private static void Save(Control control, string path)

@@ -11,6 +11,8 @@ A screen-time timer with a shared countdown for games and video, optional spoken
 
 *The timer overlays in staged game and video scenes.*
 
+On either platform, **Disable for** starts at one hour. Use **−** or **+** to adjust it. **Disable until I turn it back on** stays in effect until you choose **Enable timer now**. The setting survives restarts. When tracking resumes, it starts a fresh turn.
+
 ## Windows
 
 [**Download for Windows (x64)**](https://github.com/j2kenton/screen-session-timer/releases/latest/download/Screen-Session-Timer-Windows-x64.zip)
@@ -46,6 +48,7 @@ Your PIN, default limits, overlay position, and sound preferences are saved unde
 | Change the current turn | **Set time remaining** in the tray. This keeps the current gap between Time’s up and sleep. |
 | Change future turns | **Default limits** in the tray. The starting settings are **60 minutes** to Time’s up and **70 minutes** to sleep. Set them equal for a strict cutoff. |
 | Hear warnings | Select **Sounds → Speak reminders** in the tray. Windows reads each reminder aloud using the installed system voice. |
+| Disable the timer | Select **Disable timer** in the tray and enter the parent PIN. Select **Enable timer now** to turn it back on early. |
 | Move or hide the overlay | Use an edge arrow to move it. Use **−** to hide it until the next warning, or use the tray’s five-minute hide. **Show overlay now** brings it back. The timer keeps counting while hidden. |
 | Hand off to another child | Use **×** and enter the parent PIN. The timer waits for the next activity and starts a fresh turn. **Exit** in the tray closes the program. |
 
@@ -101,6 +104,8 @@ The Android preview runs on Android 9 or newer.
 7. Expect a warning with about ten seconds left until lock. After unlocking, go to Home or an untracked app before opening a tracked app again. To reset the current turn earlier, use **Parent controls → End session**. The timer starts a fresh countdown on the next tracked app.
 
 ### Parent controls
+
+Choose **Disable timer** under **Parent controls** to suspend tracking. While disabled, use **Enable timer now** to turn it back on early.
 
 Android asks for the phone’s screen-lock credential when one is set. In **Limits and countdown**, set the time to stop and the total time before screen lock. The new limits apply when starting the next turn. Use **Set time remaining** during a session to change the current turn and keep its grace period before lock. **Start new turn** starts over with your defaults.
 

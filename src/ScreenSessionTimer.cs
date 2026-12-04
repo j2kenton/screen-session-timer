@@ -455,6 +455,7 @@ internal sealed class TimerApp : ApplicationContext
     private readonly string logPath;
     private readonly string chromeDirectory;
     private readonly string defaultsPath;
+    private readonly TrackingDisable trackingDisable;
     private readonly bool preview, replay, realSleepTest;
     private PlayerState state, robloxState, candidate;
     private string chromeSite = "";
@@ -464,6 +465,7 @@ internal sealed class TimerApp : ApplicationContext
     private double nextOverduePulse;
     private TimerDefaults defaults;
     private bool editingTime;
+    private bool wasDisabled;
 
     public TimerApp(ParentPin pin, string logPath, string preferencesPath, string defaultsPath, string chromeDirectory, bool preview, bool replay, bool realSleepTest)
     {
@@ -474,6 +476,8 @@ internal sealed class TimerApp : ApplicationContext
         this.preview = preview;
         this.replay = replay;
         this.realSleepTest = realSleepTest;
+        trackingDisable = new TrackingDisable(defaultsPath == null ? null
+            : Path.Combine(Path.GetDirectoryName(defaultsPath), "tracking-disabled.settings"));
         preferences = new OverlayPreferences(preferencesPath);
         overlay = new TimerOverlay(preferences.Corner);
         overlay.HideRequested += delegate {
@@ -507,24 +511,36 @@ internal sealed class TimerApp : ApplicationContext
             if (preview) Log("Overlay shown early");
         });
         var endTurn = new ToolStripMenuItem("End turn…", null, delegate { EndTurn(); });
-        menu.Opening += delegate {
-            bool active = !nextTurn.Waiting;
-            hideOverlay.Enabled = active;
-            showOverlay.Enabled = active && visibility.Hidden(clock.Elapsed.TotalSeconds);
-            endTurn.Enabled = active;
-        };
-        menu.Items.Add(hideOverlay);
-        menu.Items.Add(showOverlay);
-        menu.Items.Add(CreateSoundsMenu());
-        menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("Set time remaining…", null, delegate { EditRemaining(); });
-        menu.Items.Add("Default limits…", null, delegate { EditDefaults(); });
-        menu.Items.Add("Start new turn…", null, delegate {
+        var disabledStatus = new ToolStripMenuItem { Enabled = false };
+        var disableTimer = new ToolStripMenuItem("Disable timer…", null, delegate { ChangeTrackingDisable(); });
+        var remaining = new ToolStripMenuItem("Set time remaining…", null, delegate { EditRemaining(); });
+        var newTurn = new ToolStripMenuItem("Start new turn…", null, delegate {
             if (!Authorize()) return;
             nextTurn.StartNow();
             ResetTurn(state == PlayerState.Playing);
             Log("Parent started a new turn");
         });
+        menu.Opening += delegate {
+            bool disabled = trackingDisable.IsDisabled(DateTime.UtcNow);
+            bool active = !disabled && !nextTurn.Waiting;
+            hideOverlay.Enabled = active;
+            showOverlay.Enabled = active && visibility.Hidden(clock.Elapsed.TotalSeconds);
+            endTurn.Enabled = active;
+            remaining.Enabled = !disabled;
+            newTurn.Enabled = !disabled;
+            disabledStatus.Visible = disabled;
+            if (disabled) disabledStatus.Text = trackingDisable.Description();
+            disableTimer.Text = disabled ? "Enable timer now…" : "Disable timer…";
+        };
+        menu.Items.Add(disabledStatus);
+        menu.Items.Add(disableTimer);
+        menu.Items.Add(hideOverlay);
+        menu.Items.Add(showOverlay);
+        menu.Items.Add(CreateSoundsMenu());
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(remaining);
+        menu.Items.Add("Default limits…", null, delegate { EditDefaults(); });
+        menu.Items.Add(newTurn);
         menu.Items.Add(endTurn);
         if (!preview)
         {
@@ -578,6 +594,35 @@ internal sealed class TimerApp : ApplicationContext
         visibility.ShowNow();
         sleepStatus = null;
         sleepAt = -1;
+    }
+
+    private void ChangeTrackingDisable()
+    {
+        if (!Authorize("Enter the parent PIN to change whether the timer runs.")) return;
+        int? hours = trackingDisable.IsDisabled(DateTime.UtcNow) ? 0 : TimerSettingsDialog.DisableTimer();
+        if (!hours.HasValue) return;
+        try
+        {
+            trackingDisable.Set(hours.Value, DateTime.UtcNow);
+            RefreshTrackingDisable();
+        }
+        catch (IOException error) { MessageBox.Show(error.Message, AppInfo.Name); }
+        catch (UnauthorizedAccessException error) { MessageBox.Show(error.Message, AppInfo.Name); }
+    }
+
+    private bool RefreshTrackingDisable()
+    {
+        bool disabled = trackingDisable.IsDisabled(DateTime.UtcNow);
+        if (disabled == wasDisabled) return disabled;
+        wasDisabled = disabled;
+        state = robloxState = candidate = PlayerState.Closed;
+        chromeSite = "";
+        nextTurn.StartNow();
+        ResetTurn(false);
+        overlay.Hide();
+        tray.Text = disabled ? AppInfo.Name + " · Disabled" : preview ? AppInfo.Name + " · test" : AppInfo.Name;
+        Log(disabled ? trackingDisable.Description() : "Timer enabled");
+        return disabled;
     }
 
     private void EditRemaining()
@@ -693,6 +738,7 @@ internal sealed class TimerApp : ApplicationContext
     {
         double now = clock.Elapsed.TotalSeconds;
         if ((replay && now > 45) || (preview && !replay && now > 180)) { ExitThread(); return; }
+        if (RefreshTrackingDisable()) return;
 
         IntPtr window = IntPtr.Zero;
         PlayerState observed = replay ? (now < 1 ? PlayerState.Home : PlayerState.Playing) : RobloxPlayer.Observe(out window);

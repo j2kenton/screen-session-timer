@@ -75,6 +75,7 @@ public final class TimerService extends AccessibilityService {
         IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
         filter.addAction(Intent.ACTION_SCREEN_ON);
         filter.addAction(Intent.ACTION_USER_PRESENT);
+        filter.addAction(Intent.ACTION_TIME_CHANGED);
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(display, filter, Context.RECEIVER_NOT_EXPORTED);
         } else {
@@ -107,7 +108,7 @@ public final class TimerService extends AccessibilityService {
     }
 
     void arm(boolean test) {
-        if (!setupComplete()) return;
+        if (!setupComplete() || TimerPreferences.isDisabled(preferences.disabledUntil(), System.currentTimeMillis())) return;
         resetForNextApp();
         beginSession(test);
         refresh();
@@ -119,8 +120,8 @@ public final class TimerService extends AccessibilityService {
     }
 
     void settingsChanged() {
-        if (preferences.spoken()) spoken.prepare();
-        else spoken.stop();
+        if (!preferences.spoken()) spoken.stop();
+        else if (session.isArmed()) spoken.prepare();
         refresh();
     }
 
@@ -177,6 +178,17 @@ public final class TimerService extends AccessibilityService {
     private void refresh() {
         handler.removeCallbacks(updateTimer);
         if (connected != this) return;
+        long wallTime = System.currentTimeMillis();
+        long disabledUntil = preferences.disabledUntil();
+        if (TimerPreferences.isDisabled(disabledUntil, wallTime)) {
+            if (session.isArmed()) clearSession();
+            waitForExit = false;
+            result = null;
+            if (disabledUntil != TimerPreferences.UNTIL_ENABLED) {
+                handler.postDelayed(updateTimer, Math.min(disabledUntil - wallTime, SCREEN_OFF_POLL_MS));
+            }
+            return;
+        }
         boolean interactive = power.isInteractive();
         boolean visible = interactive && !keyguard.isKeyguardLocked();
         if (!setupComplete()) {
