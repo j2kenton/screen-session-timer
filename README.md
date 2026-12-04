@@ -5,15 +5,17 @@ A screen-time timer with a shared countdown for games and video, optional spoken
 - [Windows](#windows) tracks Roblox and supported video playback in Chrome. It can put the PC to sleep.
 - [Android](#android) tracks games and supported video apps in the foreground. It can lock the phone.
 
+| Windows | Android |
+| --- | --- |
+| ![Windows countdown showing 36:52 remaining over a fictional game](docs/screenshot-windows.jpg) | ![Android countdown showing 59:55 remaining over a fictional video](docs/screenshot-android.jpg) |
+
+*The timer overlays in staged game and video scenes.*
+
 ## Windows
 
 [**Download for Windows (x64)**](https://github.com/j2kenton/screen-session-timer/releases/latest/download/Screen-Session-Timer-Windows-x64.zip)
 
 The ZIP is the quickest first install. If you plan to update frequently, [clone the repository once](#build-and-update-from-a-local-clone) and run `.\update.ps1` for future updates.
-
-![Windows countdown showing 36:52 remaining over a fictional game](docs/screenshot-windows.jpg)
-
-*Windows overlay in a staged game scene.*
 
 ### Install on Windows
 
@@ -87,10 +89,6 @@ Use `.\build.ps1 -Test` for the full test suite, which requires Node.js. Use `.\
 ## Android
 
 The Android preview runs on Android 9 or newer.
-
-![Android countdown showing 59:55 remaining over a fictional video](docs/screenshot-android.jpg)
-
-*Android countdown in a staged video scene.*
 
 ### Install and use on Android
 
