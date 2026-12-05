@@ -17,6 +17,9 @@ import android.os.PowerManager;
 import android.os.SystemClock;
 import android.view.accessibility.AccessibilityEvent;
 
+import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
+
 public final class TimerService extends AccessibilityService {
     private static final String STATUS_CHANNEL = "timer_status";
     private static final String WARNING_CHANNEL = "timer_warnings";
@@ -26,6 +29,8 @@ public final class TimerService extends AccessibilityService {
     private static final long FOREGROUND_POLL_MS = 1_000;
     private static final long SCREEN_OFF_POLL_MS = 12_000;
     private static TimerService connected;
+
+    private enum Countdown { WATCH_LIMIT, BEDTIME_START, BEDTIME_LOCK }
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable updateTimer = this::refresh;
@@ -46,8 +51,14 @@ public final class TimerService extends AccessibilityService {
     private ForegroundApp foreground;
     private String result;
     private boolean waitForExit;
+    private boolean bedtimeRunning;
+    private boolean showingUpcomingBedtime;
+    private LocalDateTime bedtimeNoticeStart;
+    private int bedtimeNoticeLevel;
+    private long bedtimeRetryAt;
     private long notifiedDeadline = -1;
     private long notifiedRemaining = -1;
+    private Countdown notifiedCountdown;
 
     static TimerService connected() {
         return connected;
@@ -76,6 +87,7 @@ public final class TimerService extends AccessibilityService {
         filter.addAction(Intent.ACTION_SCREEN_ON);
         filter.addAction(Intent.ACTION_USER_PRESENT);
         filter.addAction(Intent.ACTION_TIME_CHANGED);
+        filter.addAction(Intent.ACTION_TIMEZONE_CHANGED);
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(display, filter, Context.RECEIVER_NOT_EXPORTED);
         } else {
@@ -108,7 +120,8 @@ public final class TimerService extends AccessibilityService {
     }
 
     void arm(boolean test) {
-        if (!setupComplete() || TimerPreferences.isDisabled(preferences.disabledUntil(), System.currentTimeMillis())) return;
+        if (!setupComplete() || !preferences.watchLimit()
+                || TimerPreferences.isDisabled(preferences.disabledUntil(), System.currentTimeMillis())) return;
         resetForNextApp();
         beginSession(test);
         refresh();
@@ -152,6 +165,7 @@ public final class TimerService extends AccessibilityService {
         notifications.cancel(WARNING_NOTIFICATION);
         notifiedDeadline = -1;
         notifiedRemaining = -1;
+        showingUpcomingBedtime = false;
     }
 
     boolean isArmed() { return session.isArmed(); }
@@ -181,7 +195,9 @@ public final class TimerService extends AccessibilityService {
         long wallTime = System.currentTimeMillis();
         long disabledUntil = preferences.disabledUntil();
         if (TimerPreferences.isDisabled(disabledUntil, wallTime)) {
-            if (session.isArmed()) clearSession();
+            if (session.isArmed() || bedtimeRunning || showingUpcomingBedtime) clearSession();
+            bedtimeRunning = false;
+            bedtimeRetryAt = 0;
             waitForExit = false;
             result = null;
             if (disabledUntil != TimerPreferences.UNTIL_ENABLED) {
@@ -192,30 +208,46 @@ public final class TimerService extends AccessibilityService {
         boolean interactive = power.isInteractive();
         boolean visible = interactive && !keyguard.isKeyguardLocked();
         if (!setupComplete()) {
-            if (session.isArmed()) clearSession();
+            if (session.isArmed() || bedtimeRunning || showingUpcomingBedtime) clearSession();
+            bedtimeRunning = false;
+            bedtimeRetryAt = 0;
             foreground.reset(0);
             schedulePoll(interactive, -1);
             return;
         }
 
         long now = SystemClock.elapsedRealtime();
+        boolean watchLimit = preferences.watchLimit();
+        if (!watchLimit) {
+            if (session.isArmed()) clearSession();
+            waitForExit = false;
+            result = null;
+        }
         String app = visible ? foreground.read() : null;
         boolean active = tracked.contains(app);
+        BedtimeSchedule bedtime = preferences.bedtime();
+        LocalDateTime localNow = LocalDateTime.now();
+        if (checkBedtime(now, wallTime, interactive, visible, app, active, bedtime.window(localNow))) return;
         if (waitForExit && app != null && !active) {
             result = null;
             waitForExit = false;
         }
 
         if (session.breakFinished(now)) clearSession();
-        if (!session.isArmed() && active && !waitForExit) beginSession(false);
+        if (watchLimit && !session.isArmed() && active && !waitForExit) beginSession(false);
+        session.update(active, now);
+        long lockRemaining = session.lockRemaining(now);
+        long latestBedtime = session.isArmed() ? lockRemaining : 10 * TimerSession.MINUTE_MS;
+        if (showUpcomingBedtime(now, interactive, localNow, active ? bedtime.upcomingStart(localNow) : null, latestBedtime)) {
+            session.takeReminder(now);
+            return;
+        }
         if (!session.isArmed()) {
             schedulePoll(interactive, -1);
             return;
         }
 
-        session.update(active, now);
         long remaining = session.remaining(now);
-        long lockRemaining = session.lockRemaining(now);
         if (session.isRunning() && lockRemaining == 0) {
             clearSession();
             waitForExit = true;
@@ -227,24 +259,103 @@ public final class TimerService extends AccessibilityService {
         }
 
         String reminder = session.takeReminder(now);
-        if (reminder != null) {
-            boolean said = preferences.spoken() && spoken.speak(reminder);
-            notifications.notify(WARNING_NOTIFICATION, notification(said ? SPOKEN_WARNING_CHANNEL : WARNING_CHANNEL)
-                    .setContentTitle("Screen Session Timer")
-                    .setContentText(reminder)
-                    .setStyle(new Notification.BigTextStyle().bigText(reminder))
-                    .setTimeoutAfter(TimerSession.WARNING_MS)
-                    .setVisibility(Notification.VISIBILITY_PUBLIC)
-                    .build());
-        }
+        if (reminder != null) postReminder(reminder);
         if (!session.isRunning()) notifications.cancel(WARNING_NOTIFICATION);
         boolean overdue = remaining == 0;
         if (session.isRunning() && preferences.overlay()) {
             overlay.show(overdue ? "Time’s up · " + TimerSession.format(lockRemaining) + " to lock"
                     : TimerSession.format(remaining) + " left", overdue);
         } else overlay.hide();
-        showCountdown(now, overdue ? lockRemaining : remaining, overdue);
+        showCountdown(now, overdue ? lockRemaining : remaining, overdue, Countdown.WATCH_LIMIT);
         schedulePoll(interactive, session.nextUpdateIn(now));
+    }
+
+    private boolean showUpcomingBedtime(long now, boolean interactive, LocalDateTime localNow,
+                                        LocalDateTime start, long latest) {
+        long remaining = start == null ? 0 : Math.max(1, ChronoUnit.MILLIS.between(localNow, start));
+        if (start == null || remaining > latest) {
+            if (showingUpcomingBedtime) {
+                overlay.hide();
+                notifications.cancel(STATUS_NOTIFICATION);
+                notifications.cancel(WARNING_NOTIFICATION);
+                notifiedDeadline = notifiedRemaining = -1;
+                showingUpcomingBedtime = false;
+            }
+            return false;
+        }
+
+        if (!showingUpcomingBedtime) notifications.cancel(WARNING_NOTIFICATION);
+        showingUpcomingBedtime = true;
+        if (!start.equals(bedtimeNoticeStart)) {
+            bedtimeNoticeStart = start;
+            bedtimeNoticeLevel = 0;
+        }
+        int level = remaining <= 5 * TimerSession.MINUTE_MS ? 2 : remaining <= 10 * TimerSession.MINUTE_MS ? 1 : 0;
+        if (level > bedtimeNoticeLevel) {
+            bedtimeNoticeLevel = level;
+            long minutes = (remaining + TimerSession.MINUTE_MS - 1) / TimerSession.MINUTE_MS;
+            if (preferences.spoken()) spoken.prepare();
+            postReminder("Bedtime starts in " + minutes + (minutes == 1 ? " minute." : " minutes."));
+        }
+        if (preferences.overlay()) overlay.show("Bedtime in " + TimerSession.format(remaining), false);
+        else overlay.hide();
+        showCountdown(now, remaining, false, Countdown.BEDTIME_START);
+        schedulePoll(interactive, remaining);
+        return true;
+    }
+
+    private boolean checkBedtime(long now, long wallTime, boolean interactive, boolean visible, String app, boolean active, int window) {
+        if (!active || window == 0) {
+            if (bedtimeRunning) {
+                overlay.hide();
+                notifications.cancel(STATUS_NOTIFICATION);
+                notifications.cancel(WARNING_NOTIFICATION);
+                notifiedDeadline = notifiedRemaining = -1;
+                bedtimeRunning = false;
+            }
+            if (window == 0 || (visible && app != null)) bedtimeRetryAt = 0;
+            else if (!visible && bedtimeRetryAt > 0) bedtimeRetryAt = -1;
+            return false;
+        }
+
+        if (!bedtimeRunning) {
+            notifiedDeadline = notifiedRemaining = -1;
+            notifications.cancel(WARNING_NOTIFICATION);
+        }
+        showingUpcomingBedtime = false;
+        bedtimeRunning = true;
+        session.update(false, now);
+        long deadline = preferences.bedtimeDeadline(window);
+        if (deadline == 0) {
+            deadline = wallTime + 5 * TimerSession.MINUTE_MS;
+            preferences.startBedtimeGrace(window, deadline);
+            if (preferences.spoken()) spoken.prepare();
+            postReminder("It's bedtime. The phone will lock in five minutes if you keep playing or watching.");
+        }
+        long remaining = Math.max(0, deadline - wallTime);
+        if (remaining == 0 && bedtimeRetryAt < 0) bedtimeRetryAt = now + TimerSession.WARNING_MS;
+        long displayed = Math.max(remaining, bedtimeRetryAt - now);
+        if (preferences.overlay()) {
+            overlay.show(displayed > 0 ? "Bedtime · " + TimerSession.format(displayed) + " to lock" : "Bedtime · locking", true);
+        } else overlay.hide();
+        showCountdown(now, displayed, true, Countdown.BEDTIME_LOCK);
+        if (displayed == 0) {
+            bedtimeRetryAt = now + TimerSession.WARNING_MS;
+            performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN);
+        }
+        schedulePoll(interactive, displayed > 0 ? displayed : -1);
+        return true;
+    }
+
+    private void postReminder(String reminder) {
+        boolean said = preferences.spoken() && spoken.speak(reminder);
+        notifications.notify(WARNING_NOTIFICATION, notification(said ? SPOKEN_WARNING_CHANNEL : WARNING_CHANNEL)
+                .setContentTitle("Screen Session Timer")
+                .setContentText(reminder)
+                .setStyle(new Notification.BigTextStyle().bigText(reminder))
+                .setTimeoutAfter(TimerSession.WARNING_MS)
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .build());
     }
 
     private void schedulePoll(boolean interactive, long delay) {
@@ -253,17 +364,23 @@ public final class TimerService extends AccessibilityService {
         handler.postDelayed(updateTimer, delay < 0 ? poll : Math.max(1, Math.min(delay, poll)));
     }
 
-    private void showCountdown(long now, long remaining, boolean overdue) {
-        long deadline = session.isRunning() ? now + remaining : -1;
-        long pausedRemaining = session.isRunning() ? -1 : remaining;
-        if (deadline == notifiedDeadline && pausedRemaining == notifiedRemaining) return;
+    private void showCountdown(long now, long remaining, boolean overdue, Countdown kind) {
+        boolean counting = kind != Countdown.WATCH_LIMIT || session.isRunning();
+        long deadline = counting ? now + remaining : -1;
+        long pausedRemaining = counting ? -1 : remaining;
+        if (deadline == notifiedDeadline && pausedRemaining == notifiedRemaining && kind == notifiedCountdown) return;
         notifiedDeadline = deadline;
         notifiedRemaining = pausedRemaining;
+        notifiedCountdown = kind;
 
         Notification.Builder notification = notification(STATUS_CHANNEL).setOngoing(true).setOnlyAlertOnce(true);
-        if (session.isRunning()) {
-            notification.setContentTitle(overdue ? "Time’s up · time until lock" : "Screen time remaining")
-                    .setContentText(overdue ? "Your phone locks at zero." : "Time until it’s time to stop.")
+        if (counting) {
+            String title = kind == Countdown.BEDTIME_START ? "Time until bedtime"
+                    : kind == Countdown.BEDTIME_LOCK ? "Bedtime · time until lock"
+                    : overdue ? "Time’s up · time until lock" : "Screen time remaining";
+            String description = kind == Countdown.BEDTIME_START ? "A five-minute grace period starts at bedtime."
+                    : overdue ? "Your phone locks at zero." : "Time until it’s time to stop.";
+            notification.setContentTitle(title).setContentText(description)
                     .setWhen(System.currentTimeMillis() + remaining).setShowWhen(true)
                     .setUsesChronometer(true).setChronometerCountDown(true);
         } else {

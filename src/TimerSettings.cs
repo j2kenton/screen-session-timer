@@ -9,12 +9,14 @@ internal sealed class TimerDefaults
     public const int MaxMinutes = 1440;
     public int StartingMinutes { get; private set; }
     public int SleepAfterMinutes { get; private set; }
+    public bool Enabled { get; private set; }
 
-    public TimerDefaults(int startingMinutes, int sleepAfterMinutes)
+    public TimerDefaults(int startingMinutes, int sleepAfterMinutes, bool enabled = true)
     {
         if (!Valid(startingMinutes, sleepAfterMinutes)) throw new ArgumentException("Invalid timer limits.");
         StartingMinutes = startingMinutes;
         SleepAfterMinutes = sleepAfterMinutes;
+        Enabled = enabled;
     }
 
     public static bool Valid(int startingMinutes, int sleepAfterMinutes)
@@ -30,9 +32,11 @@ internal sealed class TimerDefaults
             {
                 string[] lines = File.ReadAllLines(path);
                 int starting, sleep;
-                if (lines.Length == 2 && Int32.TryParse(lines[0], out starting)
+                bool enabled = true;
+                if ((lines.Length == 2 || (lines.Length == 3 && Boolean.TryParse(lines[2], out enabled)))
+                    && Int32.TryParse(lines[0], out starting)
                     && Int32.TryParse(lines[1], out sleep) && Valid(starting, sleep))
-                    return new TimerDefaults(starting, sleep);
+                    return new TimerDefaults(starting, sleep, enabled);
             }
         }
         catch (IOException) { }
@@ -46,7 +50,8 @@ internal sealed class TimerDefaults
         Directory.CreateDirectory(Path.GetDirectoryName(path));
         string pending = path + ".tmp";
         File.WriteAllLines(pending, new[] {
-            StartingMinutes.ToString(CultureInfo.InvariantCulture), SleepAfterMinutes.ToString(CultureInfo.InvariantCulture)
+            StartingMinutes.ToString(CultureInfo.InvariantCulture), SleepAfterMinutes.ToString(CultureInfo.InvariantCulture),
+            Enabled.ToString()
         });
         if (File.Exists(path)) File.Replace(pending, path, null);
         else File.Move(pending, path);
@@ -55,6 +60,35 @@ internal sealed class TimerDefaults
 
 internal static class TimerSettingsDialog
 {
+    public static BedtimeSchedule Bedtime(BedtimeSchedule current)
+    {
+        using (var form = Create("Bedtime schedule", "Use the same local hours each day."))
+        {
+            var enabled = new CheckBox { Text = "Enable bedtime schedule", Checked = current.Enabled,
+                Left = 16, Top = 49, Width = 333, Height = 28 };
+            var start = Time(form, "Start", 83, current.Start);
+            var end = Time(form, "End", 116, current.End);
+            start.Enabled = end.Enabled = enabled.Checked;
+            enabled.CheckedChanged += delegate { start.Enabled = end.Enabled = enabled.Checked; };
+            form.Controls.Add(enabled);
+            BedtimeSchedule result = null;
+            AddButtons(form, delegate {
+                int startAt = (int)start.Value.TimeOfDay.TotalMinutes;
+                int endAt = (int)end.Value.TimeOfDay.TotalMinutes;
+                if (enabled.Checked && startAt == endAt)
+                {
+                    MessageBox.Show(form, "Choose different start and end times.");
+                    return;
+                }
+                result = enabled.Checked ? new BedtimeSchedule(true, startAt, endAt)
+                    : new BedtimeSchedule(false, current.Start, current.End);
+                form.DialogResult = DialogResult.OK;
+            });
+            form.ShowDialog();
+            return result;
+        }
+    }
+
     public static int? DisableTimer()
     {
         using (var form = Create("Disable timer", "Disable for"))
@@ -117,18 +151,25 @@ internal static class TimerSettingsDialog
     {
         using (var form = Create("Default limits", "These limits apply when a new turn starts. Enter both times in minutes."))
         {
-            var starting = Number(form, "Time’s up after", 70, 1, TimerDefaults.MaxMinutes, defaults.StartingMinutes);
-            var sleep = Number(form, "Sleep after (total)", 108, 1, TimerDefaults.MaxMinutes, defaults.SleepAfterMinutes);
+            form.ClientSize = new Size(365, 230);
+            var enabled = new CheckBox { Text = "Enable watch and play limit", Checked = defaults.Enabled,
+                Left = 16, Top = 55, Width = 333, Height = 28 };
+            form.Controls.Add(enabled);
+            var starting = Number(form, "Time’s up after", 91, 1, TimerDefaults.MaxMinutes, defaults.StartingMinutes);
+            var sleep = Number(form, "Sleep after (total)", 129, 1, TimerDefaults.MaxMinutes, defaults.SleepAfterMinutes);
+            starting.Enabled = sleep.Enabled = enabled.Checked;
+            enabled.CheckedChanged += delegate { starting.Enabled = sleep.Enabled = enabled.Checked; };
             TimerDefaults result = null;
             AddButtons(form, delegate {
-                if (!TimerDefaults.Valid((int)starting.Value, (int)sleep.Value))
+                if (enabled.Checked && !TimerDefaults.Valid((int)starting.Value, (int)sleep.Value))
                 {
                     MessageBox.Show(form, "Sleep after must be at or after Time’s up.");
                     return;
                 }
-                result = new TimerDefaults((int)starting.Value, (int)sleep.Value);
+                result = enabled.Checked ? new TimerDefaults((int)starting.Value, (int)sleep.Value)
+                    : new TimerDefaults(defaults.StartingMinutes, defaults.SleepAfterMinutes, false);
                 form.DialogResult = DialogResult.OK;
-            });
+            }, top: 183);
             form.ShowDialog();
             return result;
         }
@@ -156,14 +197,140 @@ internal static class TimerSettingsDialog
         return input;
     }
 
-    private static void AddButtons(Form form, Action apply, string label = "Apply")
+    private static DateTimePicker Time(Form form, string label, int top, int minutes)
     {
-        var cancel = new Button { Text = "Cancel", Left = 259, Top = 153, Width = 90, Height = 29, DialogResult = DialogResult.Cancel };
-        var submit = new Button { Text = label, Left = 161, Top = 153, Width = 90, Height = 29 };
+        form.Controls.Add(new Label { Text = label, Left = 16, Top = top + 4, Width = 205, Height = 25 });
+        var picker = new DateTimePicker { AccessibleName = label, Left = 215, Top = top, Width = 134,
+            Format = DateTimePickerFormat.Custom, CustomFormat = CultureInfo.CurrentCulture.DateTimeFormat.ShortTimePattern,
+            ShowUpDown = true, Value = DateTime.Today.AddMinutes(minutes) };
+        form.Controls.Add(picker);
+        return picker;
+    }
+
+    private static void AddButtons(Form form, Action apply, string label = "Apply", int top = 153)
+    {
+        var cancel = new Button { Text = "Cancel", Left = 259, Top = top, Width = 90, Height = 29, DialogResult = DialogResult.Cancel };
+        var submit = new Button { Text = label, Left = 161, Top = top, Width = 90, Height = 29 };
         submit.Click += delegate { apply(); };
         form.Controls.AddRange(new Control[] { submit, cancel });
         form.AcceptButton = submit;
         form.CancelButton = cancel;
+    }
+}
+
+internal sealed class BedtimeSchedule
+{
+    public bool Enabled { get; private set; }
+    public int Start { get; private set; }
+    public int End { get; private set; }
+
+    public BedtimeSchedule(bool enabled, int start, int end)
+    {
+        Enabled = enabled;
+        Start = start;
+        End = end;
+    }
+
+    public bool Includes(DateTime localTime)
+    {
+        if (!Enabled || Start == End) return false;
+        int minute = (int)localTime.TimeOfDay.TotalMinutes;
+        return Start < End ? minute >= Start && minute < End : minute >= Start || minute < End;
+    }
+
+    public int Window(DateTime localTime)
+    {
+        if (!Includes(localTime)) return 0;
+        var date = localTime.Date;
+        if (Start > End && localTime.TimeOfDay.TotalMinutes < End) date = date.AddDays(-1);
+        return date.Year * 10000 + date.Month * 100 + date.Day;
+    }
+
+    public DateTime? UpcomingStart(DateTime localTime)
+    {
+        if (!Enabled || Start == End || Includes(localTime)) return null;
+        DateTime start = localTime.Date.AddMinutes(Start);
+        return start > localTime ? start : start.AddDays(1);
+    }
+
+    public static BedtimeSchedule Load(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                var lines = File.ReadAllLines(path);
+                bool enabled;
+                int start, end;
+                if (lines.Length == 3 && Boolean.TryParse(lines[0], out enabled)
+                    && Int32.TryParse(lines[1], out start) && Int32.TryParse(lines[2], out end)
+                    && start >= 0 && end >= 0 && start < 1440 && end < 1440 && start != end)
+                    return new BedtimeSchedule(enabled, start, end);
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        return new BedtimeSchedule(false, 22 * 60, 7 * 60);
+    }
+
+    public void Save(string path)
+    {
+        if (path == null) return;
+        Directory.CreateDirectory(Path.GetDirectoryName(path));
+        string pending = path + ".tmp";
+        File.WriteAllLines(pending, new[] { Enabled.ToString(), Start.ToString(CultureInfo.InvariantCulture),
+            End.ToString(CultureInfo.InvariantCulture) });
+        if (File.Exists(path)) File.Replace(pending, path, null);
+        else File.Move(pending, path);
+    }
+}
+
+internal sealed class BedtimeGrace
+{
+    private readonly string path;
+    private int window;
+    private long deadline;
+
+    public BedtimeGrace(string path)
+    {
+        this.path = path;
+        try
+        {
+            if (File.Exists(path))
+            {
+                string[] lines = File.ReadAllLines(path);
+                int savedWindow;
+                long savedDeadline;
+                if (lines.Length == 2 && Int32.TryParse(lines[0], out savedWindow)
+                    && Int64.TryParse(lines[1], out savedDeadline) && savedDeadline > 0)
+                {
+                    window = savedWindow;
+                    deadline = savedDeadline;
+                }
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    public bool Started(int key) { return key == window; }
+
+    public void Start(int key, DateTime utcNow)
+    {
+        if (Started(key)) return;
+        window = key;
+        deadline = utcNow.AddMinutes(5).Ticks;
+        if (path == null) return;
+        Directory.CreateDirectory(Path.GetDirectoryName(path));
+        string pending = path + ".tmp";
+        File.WriteAllLines(pending, new[] { window.ToString(CultureInfo.InvariantCulture), deadline.ToString(CultureInfo.InvariantCulture) });
+        if (File.Exists(path)) File.Replace(pending, path, null);
+        else File.Move(pending, path);
+    }
+
+    public int SecondsRemaining(DateTime utcNow)
+    {
+        return (int)Math.Min(300, Math.Ceiling(Math.Max(0, deadline - utcNow.Ticks) / (double)TimeSpan.TicksPerSecond));
     }
 }
 

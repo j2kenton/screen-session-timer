@@ -65,7 +65,8 @@ internal static class OverlayUiTest
             }
             TestTimingDialogs(args[2]);
             TestTrackingDisable(args[2]);
-            Console.WriteLine("PASSED: overlay controls, movement, hide/end actions, warning render, parent timing dialogs, and timer disable modes.");
+            TestBedtime(args[2]);
+            Console.WriteLine("PASSED: overlay controls, parent timing dialogs, timer disable modes, and bedtime windows and grace.");
             return 0;
         }
         catch (Exception error) { Console.Error.WriteLine(error); return 1; }
@@ -109,6 +110,69 @@ internal static class OverlayUiTest
             if (failure != null) throw failure;
             Check(defaults != null && defaults.StartingMinutes == 35 && defaults.SleepAfterMinutes == 42,
                 "Apply separate soft and hard limits.");
+            steps.Enqueue(form => {
+                var enabled = form.Controls.OfType<CheckBox>().Single();
+                Check(enabled.Checked, "Existing watch limits should remain enabled by default.");
+                enabled.Checked = false;
+                Check(form.Controls.OfType<NumericUpDown>().All(input => !input.Enabled),
+                    "Watch limit fields should be disabled when the limit is off.");
+            });
+            automation.Start();
+            var off = TimerSettingsDialog.Defaults(defaults);
+            if (failure != null) throw failure;
+            Check(off != null && !off.Enabled && off.StartingMinutes == 35 && off.SleepAfterMinutes == 42,
+                "Disabling the watch limit should preserve its configured times.");
+        }
+    }
+
+    private static void TestBedtime(string directory)
+    {
+        string schedulePath = Path.Combine(directory, Guid.NewGuid() + ".bedtime");
+        string gracePath = Path.Combine(directory, Guid.NewGuid() + ".grace");
+        string limitsPath = Path.Combine(directory, Guid.NewGuid() + ".limits");
+        var night = new DateTime(2025, 1, 1, 22, 0, 0);
+        var firstUse = new DateTime(2025, 1, 1, 23, 58, 0, DateTimeKind.Utc);
+        try
+        {
+            Check(BedtimeSchedule.Load(schedulePath).Window(night) == 0, "Bedtime is off by default.");
+            new BedtimeSchedule(true, 22 * 60, 7 * 60).Save(schedulePath);
+            var schedule = BedtimeSchedule.Load(schedulePath);
+            int key = schedule.Window(night);
+            Check(key == 20250101 && schedule.Window(night.AddMinutes(-1)) == 0
+                && schedule.Window(night.AddHours(3)) == key && schedule.Window(night.AddHours(9)) == 0,
+                "Midnight keeps the same window and the end time is excluded.");
+            int nextKey = schedule.Window(night.AddDays(1));
+            Check(nextKey == 20250102 && new BedtimeSchedule(true, 12 * 60, 15 * 60).Window(night.AddHours(-9)) == key,
+                "Next night's window is distinct and same-day schedules work.");
+            Check(schedule.UpcomingStart(night.AddMinutes(-10)) == night
+                && !schedule.UpcomingStart(night.AddHours(2)).HasValue
+                && schedule.UpcomingStart(night.AddHours(9)) == night.AddDays(1),
+                "The advance countdown targets the next start only outside bedtime.");
+            File.WriteAllLines(limitsPath, new[] { "35", "42" });
+            Check(TimerDefaults.Load(limitsPath).Enabled, "Existing settings keep the watch limit enabled.");
+            new TimerDefaults(35, 42, false).Save(limitsPath);
+            Check(!TimerDefaults.Load(limitsPath).Enabled && BedtimeSchedule.Load(schedulePath).Window(night) == key,
+                "Disabling the watch limit should preserve bedtime.");
+            new BedtimeSchedule(false, schedule.Start, schedule.End).Save(schedulePath);
+            new TimerDefaults(35, 42, true).Save(limitsPath);
+            Check(TimerDefaults.Load(limitsPath).Enabled && BedtimeSchedule.Load(schedulePath).Window(night) == 0,
+                "Disabling bedtime should leave the watch limit usable.");
+            var grace = new BedtimeGrace(gracePath);
+            grace.Start(key, firstUse);
+            Check(grace.SecondsRemaining(firstUse) == 300, "First use starts five minutes of bedtime grace.");
+            grace = new BedtimeGrace(gracePath);
+            grace.Start(key, firstUse.AddMinutes(3));
+            Check(grace.SecondsRemaining(firstUse.AddMinutes(3)) == 120
+                && grace.SecondsRemaining(firstUse.AddMinutes(5)) == 0,
+                "Resuming after midnight or restarting the app cannot renew the grace period.");
+            grace.Start(nextKey, firstUse.AddDays(1));
+            Check(grace.SecondsRemaining(firstUse.AddDays(1)) == 300, "The next night gets five fresh minutes.");
+        }
+        finally
+        {
+            File.Delete(schedulePath);
+            File.Delete(gracePath);
+            File.Delete(limitsPath);
         }
     }
 

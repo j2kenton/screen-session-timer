@@ -64,6 +64,7 @@ internal sealed class SessionTimer
     public double Elapsed { get; private set; }
     public bool TimeUp { get { return Elapsed >= stopAt; } }
     public int SecondsRemaining { get { return (int)Math.Ceiling(Math.Max(0, stopAt - Elapsed)); } }
+    public double SecondsUntilSleep { get { return Math.Max(0, limit - Elapsed); } }
     public bool Finished { get; private set; }
     public bool SleepRequested { get; private set; }
     public int Countdown { get; private set; }
@@ -456,6 +457,14 @@ internal sealed class TimerApp : ApplicationContext
     private readonly string chromeDirectory;
     private readonly string defaultsPath;
     private readonly TrackingDisable trackingDisable;
+    private readonly string bedtimePath;
+    private readonly BedtimeGrace bedtimeGrace;
+    private BedtimeSchedule bedtime;
+    private bool bedtimeRunning;
+    private bool showingUpcomingBedtime;
+    private DateTime bedtimeNoticeStart;
+    private int bedtimeNoticeLevel;
+    private double bedtimeRetryAt;
     private readonly bool preview, replay, realSleepTest;
     private PlayerState state, robloxState, candidate;
     private string chromeSite = "";
@@ -484,6 +493,10 @@ internal sealed class TimerApp : ApplicationContext
         this.realSleepTest = realSleepTest;
         trackingDisable = new TrackingDisable(defaultsPath == null ? null
             : Path.Combine(Path.GetDirectoryName(defaultsPath), "tracking-disabled.settings"));
+        string settingsFolder = defaultsPath == null ? null : Path.GetDirectoryName(defaultsPath);
+        bedtimePath = settingsFolder == null ? null : Path.Combine(settingsFolder, "bedtime.settings");
+        bedtime = BedtimeSchedule.Load(bedtimePath);
+        bedtimeGrace = new BedtimeGrace(settingsFolder == null ? null : Path.Combine(settingsFolder, "bedtime-grace.settings"));
         preferences = new OverlayPreferences(preferencesPath);
         overlay = new TimerOverlay(preferences.Corner);
         overlay.HideRequested += delegate {
@@ -528,12 +541,13 @@ internal sealed class TimerApp : ApplicationContext
         });
         menu.Opening += delegate {
             bool disabled = trackingDisable.IsDisabled(DateTime.UtcNow);
-            bool active = !disabled && !nextTurn.Waiting;
+            bool limitActive = !disabled && defaults.Enabled;
+            bool active = limitActive && !nextTurn.Waiting;
             hideOverlay.Enabled = active;
             showOverlay.Enabled = active && visibility.Hidden(clock.Elapsed.TotalSeconds);
             endTurn.Enabled = active;
-            remaining.Enabled = !disabled;
-            newTurn.Enabled = !disabled;
+            remaining.Enabled = limitActive;
+            newTurn.Enabled = limitActive;
             disabledStatus.Visible = disabled;
             if (disabled) disabledStatus.Text = trackingDisable.Description();
             disableTimer.Text = disabled ? "Enable timer now…" : "Disable timer…";
@@ -546,6 +560,7 @@ internal sealed class TimerApp : ApplicationContext
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(remaining);
         menu.Items.Add("Default limits…", null, delegate { EditDefaults(); });
+        menu.Items.Add("Bedtime schedule…", null, delegate { EditBedtime(); });
         menu.Items.Add(newTurn);
         menu.Items.Add(endTurn);
         if (!preview)
@@ -585,7 +600,7 @@ internal sealed class TimerApp : ApplicationContext
 
     private void EndTurn()
     {
-        if (nextTurn.Waiting || !Authorize("Enter the parent PIN to end this turn.")) return;
+        if (!defaults.Enabled || bedtimeRunning || nextTurn.Waiting || !Authorize("Enter the parent PIN to end this turn.")) return;
         nextTurn.End(state);
         ResetTurn(false);
         overlay.Hide();
@@ -623,6 +638,9 @@ internal sealed class TimerApp : ApplicationContext
         wasDisabled = disabled;
         state = robloxState = candidate = PlayerState.Closed;
         chromeSite = "";
+        bedtimeRunning = false;
+        showingUpcomingBedtime = false;
+        bedtimeRetryAt = 0;
         nextTurn.StartNow();
         ResetTurn(false);
         overlay.Hide();
@@ -651,17 +669,43 @@ internal sealed class TimerApp : ApplicationContext
     private void EditDefaults()
     {
         if (!Authorize("Enter the parent PIN to change the default limits.")) return;
-        TimerDefaults newDefaults = TimerSettingsDialog.Defaults(defaults);
-        if (newDefaults == null) return;
+        editingTime = true;
         try
         {
+            TimerDefaults newDefaults = TimerSettingsDialog.Defaults(defaults);
+            if (newDefaults == null) return;
             newDefaults.Save(defaultsPath);
+            bool enabledChanged = defaults.Enabled != newDefaults.Enabled;
             defaults = newDefaults;
             session.SetDefaults(defaults.StartingMinutes * 60, defaults.SleepAfterMinutes * 60);
-            Log("Default limits set to " + defaults.StartingMinutes + "/" + defaults.SleepAfterMinutes + " minutes");
+            if (enabledChanged)
+            {
+                nextTurn.StartNow();
+                ResetTurn(false);
+                if (!bedtimeRunning) overlay.Hide();
+            }
+            Log(defaults.Enabled ? "Default limits set to " + defaults.StartingMinutes + "/" + defaults.SleepAfterMinutes + " minutes"
+                : "Watch and play limit disabled");
         }
         catch (IOException error) { MessageBox.Show(error.Message, AppInfo.Name); }
         catch (UnauthorizedAccessException error) { MessageBox.Show(error.Message, AppInfo.Name); }
+        finally { editingTime = false; }
+    }
+
+    private void EditBedtime()
+    {
+        if (!Authorize("Enter the parent PIN to change the bedtime schedule.")) return;
+        editingTime = true;
+        try
+        {
+            var choice = TimerSettingsDialog.Bedtime(bedtime);
+            if (choice == null) return;
+            choice.Save(bedtimePath);
+            bedtime = choice;
+        }
+        catch (IOException error) { MessageBox.Show(error.Message, AppInfo.Name); }
+        catch (UnauthorizedAccessException error) { MessageBox.Show(error.Message, AppInfo.Name); }
+        finally { editingTime = false; }
     }
 
     private ToolStripMenuItem CreateSoundsMenu()
@@ -781,9 +825,16 @@ internal sealed class TimerApp : ApplicationContext
         }
         bool chromePlaying = site != "";
         state = chromePlaying ? PlayerState.Playing : robloxState;
-        if (!nextTurn.CanTrack(state)) return;
-        if (state == PlayerState.Playing) lastActivityWasChrome = chromePlaying;
-        session.Update(state, now, robloxState, chromePlaying);
+        DateTime localNow = DateTime.Now;
+        if (CheckBedtime(window, now, localNow)) return;
+        bool trackingWatchLimit = defaults.Enabled && nextTurn.CanTrack(state);
+        if (trackingWatchLimit)
+        {
+            if (state == PlayerState.Playing) lastActivityWasChrome = chromePlaying;
+            session.Update(state, now, robloxState, chromePlaying);
+        }
+        if (ShowUpcomingBedtime(window, now, localNow, trackingWatchLimit ? session.SecondsUntilSleep : 600)) return;
+        if (!trackingWatchLimit) return;
 
         string elapsed = FormatClock((int)session.Elapsed);
         if (!String.IsNullOrEmpty(session.Event)) Log(session.Event + " at " + elapsed);
@@ -839,18 +890,103 @@ internal sealed class TimerApp : ApplicationContext
         if (sleepAt >= 0 && now >= sleepAt && !editingTime)
         {
             sleepAt = -1;
-            if (preview && !realSleepTest) Log("Sleep simulated");
-            else
-            {
-                try
-                {
-                    Log("Calling Windows sleep");
-                    WindowsSleep.Suspend();
-                    Log("Windows accepted the sleep request");
-                    sleepStatus = "Time is up";
-                }
-                catch (Win32Exception error) { sleepStatus = "Sleep failed. Check Windows power settings."; Log("Sleep failed: " + error.Message); }
-            }
+            sleepStatus = RequestSleep("Time is up");
+        }
+    }
+
+    private bool ShowUpcomingBedtime(IntPtr window, double now, DateTime localNow, double latest)
+    {
+        DateTime? start = state == PlayerState.Playing ? bedtime.UpcomingStart(localNow) : null;
+        if (!start.HasValue || (start.Value - localNow).TotalSeconds > latest)
+        {
+            if (showingUpcomingBedtime) overlay.Hide();
+            showingUpcomingBedtime = false;
+            return false;
+        }
+
+        int seconds = (int)Math.Ceiling((start.Value - localNow).TotalSeconds);
+        if (bedtimeNoticeStart != start.Value)
+        {
+            bedtimeNoticeStart = start.Value;
+            bedtimeNoticeLevel = 0;
+        }
+        int level = seconds <= 300 ? 2 : seconds <= 600 ? 1 : 0;
+        bool warn = level > bedtimeNoticeLevel;
+        showingUpcomingBedtime = true;
+        if (visibility.Show(now, warn, warn))
+        {
+            overlay.Display(window, "Bedtime  " + FormatClock(seconds), "Until bedtime starts", warn);
+            if (warn) overlay.Pulse();
+        }
+        else overlay.Hide();
+        if (warn)
+        {
+            bedtimeNoticeLevel = level;
+            string warning = "Bedtime starts in " + ((seconds + 59) / 60) + (seconds <= 60 ? " minute." : " minutes.");
+            if (!preferences.SpeakReminders || !SpeakReminder(warning))
+                sounds.Alert(preferences.Sounds, level == 2 ? Reminder.FiveMinutesLeft : Reminder.TenMinutesLeft);
+            Log(warning);
+        }
+        return true;
+    }
+
+    private bool CheckBedtime(IntPtr window, double now, DateTime localNow)
+    {
+        int period = bedtime.Window(localNow);
+        if (period == 0 || state != PlayerState.Playing)
+        {
+            if (bedtimeRunning) overlay.Hide();
+            bedtimeRunning = false;
+            bedtimeRetryAt = 0;
+            return false;
+        }
+
+        showingUpcomingBedtime = false;
+        if (defaults.Enabled) session.Update(PlayerState.Home, now, PlayerState.Home, false);
+        sleepAt = -1;
+        DateTime utcNow = DateTime.UtcNow;
+        bool firstWarning = !bedtimeGrace.Started(period);
+        if (firstWarning)
+        {
+            try { bedtimeGrace.Start(period, utcNow); }
+            catch (IOException error) { Log("Could not save bedtime deadline: " + error.Message); }
+            catch (UnauthorizedAccessException error) { Log("Could not save bedtime deadline: " + error.Message); }
+            Log("Bedtime: five-minute warning displayed");
+            if (!preferences.SpeakReminders || !SpeakReminder("It's bedtime. The computer will sleep in five minutes while you keep playing or watching."))
+                sounds.Alert(preferences.Sounds, Reminder.TimeUp);
+        }
+        bedtimeRunning = true;
+        int remaining = bedtimeGrace.SecondsRemaining(utcNow);
+        string text = remaining > 0 ? "Computer will sleep in " + FormatClock(remaining) : "Computer is going to sleep";
+        overlay.Display(window, "It’s bedtime", text, true, false);
+        if (firstWarning) overlay.Pulse();
+        if (remaining == 0 && now >= bedtimeRetryAt && !editingTime)
+        {
+            Log("Bedtime cutoff reached while tracked activity was running");
+            RequestSleep("Bedtime");
+            bedtimeRetryAt = clock.Elapsed.TotalSeconds + 10;
+        }
+        return true;
+    }
+
+    private string RequestSleep(string status)
+    {
+        if (preview && !realSleepTest)
+        {
+            Log("Sleep simulated");
+            return "Test complete · Sleep simulated";
+        }
+        try
+        {
+            Log("Calling Windows sleep");
+            WindowsSleep.Suspend();
+            Log("Windows accepted the sleep request");
+            return status;
+        }
+        catch (Win32Exception error)
+        {
+            Log("Sleep failed: " + error.Message);
+            return "Sleep failed. Check Windows power settings.";
         }
     }
 

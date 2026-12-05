@@ -1,5 +1,6 @@
 package com.j2kenton.screensessiontimer;
 
+import java.time.LocalDateTime;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
@@ -7,6 +8,21 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public final class TimerSessionTest {
+    @Test public void bedtimeUsesTheStartDateAcrossMidnight() {
+        LocalDateTime night = LocalDateTime.of(2025, 1, 1, 22, 0);
+        BedtimeSchedule schedule = new BedtimeSchedule(true, 22 * 60, 7 * 60);
+        assertEquals(0, new BedtimeSchedule(false, schedule.start, schedule.end).window(night));
+        assertEquals(0, schedule.window(night.minusMinutes(1)));
+        assertEquals(20250101, schedule.window(night));
+        assertEquals(20250101, schedule.window(night.plusHours(2)));
+        assertEquals(0, schedule.window(night.plusHours(9)));
+        assertEquals(20250102, schedule.window(night.plusDays(1)));
+        assertEquals(20250101, new BedtimeSchedule(true, 12 * 60, 15 * 60).window(night.minusHours(9)));
+        assertEquals(night, schedule.upcomingStart(night.minusMinutes(10)));
+        assertEquals(null, schedule.upcomingStart(night.plusHours(2)));
+        assertEquals(night.plusDays(1), schedule.upcomingStart(night.plusHours(9)));
+    }
+
     @Test public void disableUsesAnAbsoluteExpiryOrWaitsForManualEnable() {
         long now = 1_000;
         long until = now + 3_600_000;

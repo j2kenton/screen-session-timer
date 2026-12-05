@@ -11,7 +11,13 @@ A screen-time timer with a shared countdown for games and video, optional spoken
 
 *The timer overlays in staged game and video scenes.*
 
-On either platform, **Disable for** starts at one hour. Use **−** or **+** to adjust it. **Disable until I turn it back on** stays in effect until you choose **Enable timer now**. The setting survives restarts. When tracking resumes, it starts a fresh turn.
+## Watch limit and bedtime
+
+- **Watch and play limit** applies the shared time budget. Switch it on or off in **Default limits** in the Windows tray or **Parent controls → Limits and countdown** on Android.
+- **Bedtime schedule** uses the device’s local time, including overnight hours such as 10 p.m. to 7 a.m. Switch it on or off in the Windows tray or Android **Parent controls**. When bedtime starts before the watch cutoff, the timer shows how long until bedtime and labels the reminders accordingly. During bedtime, the first tracked game or video starts a separate five-minute countdown. If tracked activity stops before the deadline, the device stays awake. Returning to a tracked app later that night uses whatever time remains. If the deadline has passed, the device sleeps or locks when tracked activity resumes.
+- **Disable timer** pauses both limits for the chosen number of hours. **Disable until I turn it back on** pauses both until you select **Enable timer now**. The pause survives a restart. When it ends, the watch limit starts a fresh turn and that night’s bedtime deadline still applies.
+
+Windows prompts for the parent PIN. On Android, set a device screen lock to protect these settings. Switch to Home or an untracked app to stop counting on Android.
 
 ## Windows
 
@@ -112,7 +118,7 @@ The Android preview runs on Android 9 or newer.
 
 Choose **Disable timer** under **Parent controls** to suspend tracking. While disabled, use **Enable timer now** to turn it back on early.
 
-Android asks for the phone’s screen-lock credential when one is set. In **Limits and countdown**, set the time to stop and the total time before screen lock. The new limits apply when starting the next turn. Use **Set time remaining** during a session to change the current turn and keep its grace period before lock. **Start new turn** starts over with your defaults.
+Android asks for the phone’s screen-lock credential when opening **Parent controls**. You’ll need a screen lock to change the limits, bedtime schedule, or timer pause. In **Limits and countdown**, set the time to stop and the total time before screen lock. The new limits apply when starting the next turn. Use **Set time remaining** during a session to change the current turn and keep its grace period before lock. **Start new turn** starts over with your defaults.
 
 Turn on **Speak reminders** on the main screen to read warnings aloud using an installed English text-to-speech voice. Speech is off initially. The small countdown stays visible over tracked apps by default. Use **Show countdown over tracked apps** to hide it, or open the notification shade to check time. Use **Choose additional apps** for games Android does not identify automatically.
 

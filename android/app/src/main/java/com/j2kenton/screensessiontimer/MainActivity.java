@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.KeyguardManager;
 import android.app.NotificationManager;
+import android.app.TimePickerDialog;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.graphics.Color;
@@ -15,6 +16,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.text.InputType;
+import android.text.format.DateFormat;
 import android.text.format.DateUtils;
 import android.view.View;
 import android.widget.Button;
@@ -25,6 +27,7 @@ import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
 
+import java.util.Calendar;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -131,13 +134,15 @@ public final class MainActivity extends Activity {
                     : "Until " + DateUtils.formatDateTime(this, until, DateUtils.FORMAT_SHOW_DATE | DateUtils.FORMAT_SHOW_TIME));
             return;
         }
+        boolean watchLimit = preferences.watchLimit();
         long remaining = connected ? service.remaining() : preferences.soft() * TimerSession.MINUTE_MS;
         boolean overdue = armed && remaining == 0;
-        setText(countdown, TimerSession.format(overdue ? service.timeToLock() : remaining));
+        setText(countdown, watchLimit ? TimerSession.format(overdue ? service.timeToLock() : remaining) : "Watch limit off");
         String message;
         if (!hasUsageAccess) message = "Allow usage access so the timer can detect which app is open.";
         else if (!connected) message = "Enable Screen Session Timer in Accessibility settings to allow screen lock.";
         else if (!canNotify && !armed) message = "Allow notifications to get the cutoff warning.";
+        else if (!watchLimit) message = preferences.bedtime().enabled ? "Bedtime schedule is on." : "Bedtime schedule is off.";
         else if (overdue) message = "Time’s up. Countdown to screen lock.";
         else message = service.status();
         setText(status, message);
@@ -172,15 +177,18 @@ public final class MainActivity extends Activity {
         boolean armed = service != null && service.isArmed();
         boolean disabled = TimerPreferences.isDisabled(preferences.disabledUntil(), System.currentTimeMillis());
         String[] choices;
-        if (disabled) choices = new String[] { "Enable timer now", "Limits and countdown", "Choose additional apps" };
-        else if (armed) choices = new String[] { "Disable timer", "Limits and countdown", "Choose additional apps",
+        if (disabled) choices = new String[] { "Enable timer now", "Bedtime schedule", "Limits and countdown", "Choose additional apps" };
+        else if (!preferences.watchLimit()) choices = new String[] {
+                "Disable timer", "Bedtime schedule", "Limits and countdown", "Choose additional apps" };
+        else if (armed) choices = new String[] { "Disable timer", "Bedtime schedule", "Limits and countdown", "Choose additional apps",
                 "Set time remaining", "Start new turn", "End session", "Run one-minute test" };
-        else choices = new String[] { "Disable timer", "Limits and countdown", "Choose additional apps",
+        else choices = new String[] { "Disable timer", "Bedtime schedule", "Limits and countdown", "Choose additional apps",
                 "Start new turn", "Run one-minute test" };
         new AlertDialog.Builder(this).setTitle("Parent controls").setItems(choices, (dialog, which) -> {
             switch (choices[which]) {
-                case "Disable timer": editTrackingDisable(); break;
-                case "Enable timer now": setTrackingDisabledUntil(0); break;
+                case "Disable timer": if (requireScreenLock()) editTrackingDisable(); break;
+                case "Enable timer now": if (requireScreenLock()) setTrackingDisabledUntil(0); break;
+                case "Bedtime schedule": editBedtime(); break;
                 case "Limits and countdown": editDefaults(); break;
                 case "Choose additional apps": chooseApps(); break;
                 case "Set time remaining": editRemaining(service); break;
@@ -190,6 +198,64 @@ public final class MainActivity extends Activity {
                 default: break;
             }
         }).show();
+    }
+
+    private boolean requireScreenLock() {
+        if (!getSystemService(KeyguardManager.class).isDeviceSecure()) {
+            new AlertDialog.Builder(this).setMessage("Set a screen lock in Android Settings to protect these parent settings.")
+                    .setPositiveButton("Open settings", (dialog, which) -> startActivity(new Intent(Settings.ACTION_SECURITY_SETTINGS)))
+                    .setNegativeButton("Cancel", null).show();
+            return false;
+        }
+        return true;
+    }
+
+    private void editBedtime() {
+        if (!requireScreenLock()) return;
+        BedtimeSchedule saved = preferences.bedtime();
+        int[] minutes = {saved.start, saved.end};
+        LinearLayout form = settingsForm();
+        CheckBox enabled = new CheckBox(this);
+        enabled.setText("Enable bedtime schedule");
+        enabled.setChecked(saved.enabled);
+        form.addView(enabled);
+        Button start = bedtimeTimeButton(form, "Start", minutes, 0);
+        Button end = bedtimeTimeButton(form, "End", minutes, 1);
+        start.setEnabled(saved.enabled);
+        end.setEnabled(saved.enabled);
+        enabled.setOnCheckedChangeListener((button, checked) -> {
+            start.setEnabled(checked);
+            end.setEnabled(checked);
+        });
+        AlertDialog dialog = settingsDialog("Bedtime schedule", form, "Save");
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            if (enabled.isChecked() && minutes[0] == minutes[1]) {
+                new AlertDialog.Builder(this).setMessage("Choose different start and end times.")
+                        .setPositiveButton("OK", null).show();
+                return;
+            }
+            preferences.setBedtime(enabled.isChecked() ? new BedtimeSchedule(true, minutes[0], minutes[1])
+                    : new BedtimeSchedule(false, saved.start, saved.end));
+            TimerService service = TimerService.connected();
+            if (service != null) service.settingsChanged();
+            render();
+            dialog.dismiss();
+        });
+    }
+
+    private Button bedtimeTimeButton(LinearLayout form, String title, int[] minutes, int index) {
+        return button(form, bedtimeTimeLabel(title, minutes[index]), 6, view ->
+                new TimePickerDialog(this, (picker, hour, minute) -> {
+                    minutes[index] = hour * 60 + minute;
+                    ((Button)view).setText(bedtimeTimeLabel(title, minutes[index]));
+                }, minutes[index] / 60, minutes[index] % 60, DateFormat.is24HourFormat(this)).show());
+    }
+
+    private String bedtimeTimeLabel(String title, int minutes) {
+        Calendar time = Calendar.getInstance();
+        time.set(Calendar.HOUR_OF_DAY, minutes / 60);
+        time.set(Calendar.MINUTE, minutes % 60);
+        return title + " " + DateFormat.getTimeFormat(this).format(time.getTime());
     }
 
     private void editTrackingDisable() {
@@ -258,20 +324,32 @@ public final class MainActivity extends Activity {
     }
 
     private void editDefaults() {
+        if (!requireScreenLock()) return;
         LinearLayout form = settingsForm();
+        CheckBox enabled = new CheckBox(this);
+        enabled.setText("Enable watch and play limit");
+        enabled.setChecked(preferences.watchLimit());
+        form.addView(enabled);
         EditText soft = minutesField(form, "Time to stop (minutes)", preferences.soft());
         EditText hard = minutesField(form, "Screen lock at (total minutes)", preferences.hard());
+        soft.setEnabled(enabled.isChecked());
+        hard.setEnabled(enabled.isChecked());
+        enabled.setOnCheckedChangeListener((button, checked) -> {
+            soft.setEnabled(checked);
+            hard.setEnabled(checked);
+        });
         CheckBox overlay = new CheckBox(this);
         overlay.setText("Show countdown over tracked apps");
         overlay.setChecked(preferences.overlay());
         form.addView(overlay);
         AlertDialog dialog = settingsDialog("Limits and countdown", form, "Save");
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
-            int first = readMinutes(soft, 1);
-            int last = readMinutes(hard, 1);
+            boolean watchLimit = enabled.isChecked();
+            int first = watchLimit ? readMinutes(soft, 1) : preferences.soft();
+            int last = watchLimit ? readMinutes(hard, 1) : preferences.hard();
             if (first < 0 || last < 0) return;
             if (last < first) { hard.setError("Enter at least " + first + " minutes."); return; }
-            preferences.save(first, last, overlay.isChecked());
+            preferences.save(first, last, overlay.isChecked(), watchLimit);
             TimerService service = TimerService.connected();
             if (service != null) service.settingsChanged();
             render();
