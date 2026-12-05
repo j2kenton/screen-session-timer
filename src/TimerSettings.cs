@@ -60,6 +60,31 @@ internal sealed class TimerDefaults
 
 internal static class TimerSettingsDialog
 {
+    public static DailyLimitSettings DailyLimit(DailyLimitSettings current)
+    {
+        using (var form = Create("Daily limit", "Total game and video time resets at midnight."))
+        {
+            var enabled = new CheckBox { Text = "Enable daily limit", Checked = current.Enabled,
+                Left = 16, Top = 52, Width = 333, Height = 28 };
+            var hours = Number(form, "Hours per day", 93, 0, 24, 2);
+            hours.DecimalPlaces = 2;
+            hours.Minimum = 0.02m;
+            hours.Increment = 0.25m;
+            hours.Value = Math.Round(current.Minutes / 60m, 2);
+            hours.Enabled = enabled.Checked;
+            enabled.CheckedChanged += delegate { hours.Enabled = enabled.Checked; };
+            form.Controls.Add(enabled);
+            DailyLimitSettings result = null;
+            AddButtons(form, delegate {
+                int minutes = enabled.Checked ? (int)Math.Round(hours.Value * 60m) : current.Minutes;
+                result = new DailyLimitSettings(enabled.Checked, minutes);
+                form.DialogResult = DialogResult.OK;
+            });
+            form.ShowDialog();
+            return result;
+        }
+    }
+
     public static BedtimeSchedule Bedtime(BedtimeSchedule current)
     {
         using (var form = Create("Bedtime schedule", "Use the same local hours each day."))
@@ -218,6 +243,42 @@ internal static class TimerSettingsDialog
     }
 }
 
+internal sealed class DailyLimitSettings
+{
+    public readonly bool Enabled;
+    public readonly int Minutes;
+
+    public DailyLimitSettings(bool enabled, int minutes)
+    {
+        Enabled = enabled;
+        Minutes = minutes;
+    }
+
+    public static DailyLimitSettings Load(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                string[] lines = File.ReadAllLines(path);
+                bool enabled;
+                int minutes;
+                if (lines.Length == 2 && Boolean.TryParse(lines[0], out enabled)
+                    && Int32.TryParse(lines[1], out minutes) && minutes >= 1 && minutes <= 1440)
+                    return new DailyLimitSettings(enabled, minutes);
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        return new DailyLimitSettings(false, DailyUsage.DefaultMinutes);
+    }
+
+    public void Save(string path)
+    {
+        if (path != null) DailyUsage.Write(path, new[] { Enabled.ToString(), Minutes.ToString(CultureInfo.InvariantCulture) });
+    }
+}
+
 internal sealed class BedtimeSchedule
 {
     public bool Enabled { get; private set; }
@@ -301,11 +362,12 @@ internal sealed class BedtimeGrace
                 string[] lines = File.ReadAllLines(path);
                 int savedWindow;
                 long savedDeadline;
-                if (lines.Length == 2 && Int32.TryParse(lines[0], out savedWindow)
-                    && Int64.TryParse(lines[1], out savedDeadline) && savedDeadline > 0)
+                if ((lines.Length == 2 || lines.Length == 3) && Int32.TryParse(lines[0], out savedWindow)
+                    && Int64.TryParse(lines[1], out savedDeadline) && savedDeadline > 0 && savedDeadline <= DateTime.MaxValue.Ticks)
                 {
                     window = savedWindow;
-                    deadline = savedDeadline;
+                    deadline = lines.Length == 2
+                        ? Math.Min(DateTime.MaxValue.Ticks, savedDeadline + TimeSpan.FromMinutes(5).Ticks) : savedDeadline;
                 }
             }
         }
@@ -319,18 +381,19 @@ internal sealed class BedtimeGrace
     {
         if (Started(key)) return;
         window = key;
-        deadline = utcNow.AddMinutes(5).Ticks;
+        deadline = utcNow.AddSeconds(DailyUsage.GraceSeconds).Ticks;
         if (path == null) return;
         Directory.CreateDirectory(Path.GetDirectoryName(path));
         string pending = path + ".tmp";
-        File.WriteAllLines(pending, new[] { window.ToString(CultureInfo.InvariantCulture), deadline.ToString(CultureInfo.InvariantCulture) });
+        File.WriteAllLines(pending, new[] { window.ToString(CultureInfo.InvariantCulture),
+            deadline.ToString(CultureInfo.InvariantCulture), "10-minute grace" });
         if (File.Exists(path)) File.Replace(pending, path, null);
         else File.Move(pending, path);
     }
 
     public int SecondsRemaining(DateTime utcNow)
     {
-        return (int)Math.Min(300, Math.Ceiling(Math.Max(0, deadline - utcNow.Ticks) / (double)TimeSpan.TicksPerSecond));
+        return (int)Math.Min(DailyUsage.GraceSeconds, Math.Ceiling(Math.Max(0, deadline - utcNow.Ticks) / (double)TimeSpan.TicksPerSecond));
     }
 }
 

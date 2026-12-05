@@ -11,13 +11,16 @@ A screen-time timer with a shared countdown for games and video, optional spoken
 
 *The timer overlays in staged game and video scenes.*
 
-## Watch limit and bedtime
+## Session limit, bedtime, and daily limit
 
 - **Watch and play limit** applies the shared time budget. Switch it on or off in **Default limits** in the Windows tray or **Parent controls → Limits and countdown** on Android.
-- **Bedtime schedule** uses the device’s local time, including overnight hours such as 10 p.m. to 7 a.m. Switch it on or off in the Windows tray or Android **Parent controls**. When bedtime starts before the watch cutoff, the timer shows how long until bedtime and labels the reminders accordingly. During bedtime, the first tracked game or video starts a separate five-minute countdown. If tracked activity stops before the deadline, the device stays awake. Returning to a tracked app later that night uses whatever time remains. If the deadline has passed, the device sleeps or locks when tracked activity resumes.
-- **Disable timer** pauses both limits for the chosen number of hours. **Disable until I turn it back on** pauses both until you select **Enable timer now**. The pause survives a restart. When it ends, the watch limit starts a fresh turn and that night’s bedtime deadline still applies.
+- **Bedtime schedule** uses the device’s local time, including overnight hours such as 10 p.m. to 7 a.m. The first tracked game or video after bedtime starts a ten-minute grace period. If tracked activity stops, the device stays awake. Returning later that night uses the same deadline.
+- **Daily limit** adds up time across tracked games and videos on this device, including across separate sessions and restarts. Set **Hours per day** or switch it off. It starts off, and the total resets at local midnight. Reaching the budget starts a ten-minute grace period. Taking a break or starting a new session keeps the daily total and its deadline.
+- **Disable timer** pauses all three limits for the chosen number of hours. **Disable until I turn it back on** pauses them until you select **Enable timer now**. When the pause ends, the session gets a fresh turn and that day’s total and any existing deadlines still apply.
 
-Windows prompts for the parent PIN. On Android, set a device screen lock to protect these settings. Switch to Home or an untracked app to stop counting on Android.
+The overlay and reminders identify the next limit or cutoff, whichever is due first. Bedtime and daily cutoffs only sleep or lock the device during tracked activity. Switch to Home or an untracked app to stop counting on Android.
+
+Open **Bedtime schedule** or **Daily limit** in the Windows tray or in Android **Parent controls**. Windows prompts for the parent PIN. On Android, set a device screen lock to protect these settings. The daily total is stored locally in the Windows account or Android profile running the app.
 
 ## Windows
 
@@ -49,7 +52,7 @@ Run setup under the Windows account that will use the timer. If you move the ext
 
 If your folder doesn't have the updater yet, exit the timer from the tray, download the [latest Windows ZIP](https://github.com/j2kenton/screen-session-timer/releases/latest/download/Screen-Session-Timer-Windows-x64.zip), and extract it into the same folder, replacing the existing app files. That adds the updater for next time.
 
-Your PIN, default limits, overlay position, and sound preferences are saved under `%LOCALAPPDATA%\RobloxTimerMvp`, separate from the app files. They carry over when you reopen the timer under the same Windows account. Restarting the app starts a fresh countdown, so update between turns.
+Your PIN, limits, daily total, overlay position, and sound preferences are saved under `%LOCALAPPDATA%\RobloxTimerMvp`, separate from the app files. They carry over when you reopen the timer under the same Windows account. Restarting the app starts a fresh session countdown, so update between turns.
 
 ### Use the timer
 

@@ -17,6 +17,7 @@ $iconTool = Join-Path $output 'make-tray-icon.exe'
 $icon = Join-Path $output 'ScreenSessionTimer.ico'
 $timerSource = Join-Path $PSScriptRoot 'src\ScreenSessionTimer.cs'
 $settingsSource = Join-Path $PSScriptRoot 'src\TimerSettings.cs'
+$dailyUsageSource = Join-Path $PSScriptRoot 'src\DailyUsage.cs'
 $overlaySource = Join-Path $PSScriptRoot 'src\OverlayControls.cs'
 $iconSource = Join-Path $PSScriptRoot 'tools\TrayIconBuilder.cs'
 $testSource = Join-Path $PSScriptRoot 'tests\OverlayUiTest.cs'
@@ -56,7 +57,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Tray icon generation failed.' }
 
 Invoke-Compiler @(
     '/target:winexe', '/optimize+', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', "/r:$speech",
-    "/win32icon:$icon", "/resource:$icon,ScreenSessionTimer.Tray.ico", "/out:$application", $timerSource, $settingsSource, $overlaySource, $chromeSource
+    "/win32icon:$icon", "/resource:$icon,ScreenSessionTimer.Tray.ico", "/out:$application", $timerSource, $settingsSource, $dailyUsageSource, $overlaySource, $chromeSource
 )
 Invoke-Compiler @('/target:exe','/optimize+', "/win32icon:$icon", "/out:$updater",
     ('/resource:' + (Join-Path $PSScriptRoot 'tools\RunUpdate.ps1') + ',ScreenSessionTimer.RunUpdate.ps1'),
@@ -81,7 +82,7 @@ if ($Test) {
     if ($process.ExitCode -ne 0) { throw 'The application self-test failed.' }
 
     $uiTest = Join-Path $output 'overlay-ui-test.exe'
-    Invoke-Compiler @('/target:exe', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', "/out:$uiTest", $overlaySource, $settingsSource, $testSource)
+    Invoke-Compiler @('/target:exe', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', "/out:$uiTest", $overlaySource, $settingsSource, $dailyUsageSource, $testSource)
     & $uiTest (Join-Path $output 'overlay.png') (Join-Path $output 'overlay-warning.png') $output
     if ($LASTEXITCODE -ne 0) { throw 'The overlay UI test failed.' }
 

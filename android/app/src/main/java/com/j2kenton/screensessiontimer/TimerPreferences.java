@@ -18,6 +18,22 @@ final class TimerPreferences {
     boolean spoken() { return preferences.getBoolean("speak_reminders", false); }
     boolean overlay() { return preferences.getBoolean("countdown_overlay", true); }
     long disabledUntil() { return preferences.getLong("tracking_disabled_until", 0); }
+    boolean dailyEnabled() { return preferences.getBoolean("daily_enabled", false); }
+    int dailyMinutes() { return preferences.getInt("daily_minutes", DailyUsage.DEFAULT_MINUTES); }
+
+    void setDailyLimit(boolean enabled, int minutes) {
+        preferences.edit().putBoolean("daily_enabled", enabled).putInt("daily_minutes", minutes).apply();
+    }
+
+    DailyUsage dailyUsage() {
+        return new DailyUsage(preferences.getLong("daily_day", Long.MIN_VALUE), preferences.getLong("daily_used", 0),
+                preferences.getLong("daily_deadline", 0));
+    }
+
+    void saveDailyUsage(DailyUsage usage) {
+        preferences.edit().putLong("daily_day", usage.day).putLong("daily_used", usage.used)
+                .putLong("daily_deadline", usage.deadline).apply();
+    }
 
     BedtimeSchedule bedtime() {
         return new BedtimeSchedule(preferences.getBoolean("bedtime_enabled", false),
@@ -30,11 +46,15 @@ final class TimerPreferences {
     }
 
     long bedtimeDeadline(int window) {
-        return preferences.getInt("bedtime_window", 0) == window ? preferences.getLong("bedtime_deadline", 0) : 0;
+        if (preferences.getInt("bedtime_window", 0) != window) return 0;
+        long deadline = preferences.getLong("bedtime_deadline", 0);
+        return deadline > 0 && !preferences.getBoolean("bedtime_ten_minutes", false)
+                ? deadline + 5 * TimerSession.MINUTE_MS : deadline;
     }
 
     void startBedtimeGrace(int window, long deadline) {
-        preferences.edit().putInt("bedtime_window", window).putLong("bedtime_deadline", deadline).apply();
+        preferences.edit().putInt("bedtime_window", window).putLong("bedtime_deadline", deadline)
+                .putBoolean("bedtime_ten_minutes", true).apply();
     }
 
     static boolean isDisabled(long until, long now) { return until == UNTIL_ENABLED || until > now; }

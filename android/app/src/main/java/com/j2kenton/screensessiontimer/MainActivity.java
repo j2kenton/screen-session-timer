@@ -142,7 +142,8 @@ public final class MainActivity extends Activity {
         if (!hasUsageAccess) message = "Allow usage access so the timer can detect which app is open.";
         else if (!connected) message = "Enable Screen Session Timer in Accessibility settings to allow screen lock.";
         else if (!canNotify && !armed) message = "Allow notifications to get the cutoff warning.";
-        else if (!watchLimit) message = preferences.bedtime().enabled ? "Bedtime schedule is on." : "Bedtime schedule is off.";
+        else if (!watchLimit) message = preferences.dailyEnabled() ? "Daily limit is on."
+                : preferences.bedtime().enabled ? "Bedtime schedule is on." : "Bedtime schedule is off.";
         else if (overdue) message = "Time’s up. Countdown to screen lock.";
         else message = service.status();
         setText(status, message);
@@ -177,18 +178,19 @@ public final class MainActivity extends Activity {
         boolean armed = service != null && service.isArmed();
         boolean disabled = TimerPreferences.isDisabled(preferences.disabledUntil(), System.currentTimeMillis());
         String[] choices;
-        if (disabled) choices = new String[] { "Enable timer now", "Bedtime schedule", "Limits and countdown", "Choose additional apps" };
+        if (disabled) choices = new String[] { "Enable timer now", "Bedtime schedule", "Daily limit", "Limits and countdown", "Choose additional apps" };
         else if (!preferences.watchLimit()) choices = new String[] {
-                "Disable timer", "Bedtime schedule", "Limits and countdown", "Choose additional apps" };
-        else if (armed) choices = new String[] { "Disable timer", "Bedtime schedule", "Limits and countdown", "Choose additional apps",
+                "Disable timer", "Bedtime schedule", "Daily limit", "Limits and countdown", "Choose additional apps" };
+        else if (armed) choices = new String[] { "Disable timer", "Bedtime schedule", "Daily limit", "Limits and countdown", "Choose additional apps",
                 "Set time remaining", "Start new turn", "End session", "Run one-minute test" };
-        else choices = new String[] { "Disable timer", "Bedtime schedule", "Limits and countdown", "Choose additional apps",
+        else choices = new String[] { "Disable timer", "Bedtime schedule", "Daily limit", "Limits and countdown", "Choose additional apps",
                 "Start new turn", "Run one-minute test" };
         new AlertDialog.Builder(this).setTitle("Parent controls").setItems(choices, (dialog, which) -> {
             switch (choices[which]) {
                 case "Disable timer": if (requireScreenLock()) editTrackingDisable(); break;
                 case "Enable timer now": if (requireScreenLock()) setTrackingDisabledUntil(0); break;
                 case "Bedtime schedule": editBedtime(); break;
+                case "Daily limit": editDailyLimit(); break;
                 case "Limits and countdown": editDefaults(); break;
                 case "Choose additional apps": chooseApps(); break;
                 case "Set time remaining": editRemaining(service); break;
@@ -238,6 +240,44 @@ public final class MainActivity extends Activity {
                     : new BedtimeSchedule(false, saved.start, saved.end));
             TimerService service = TimerService.connected();
             if (service != null) service.settingsChanged();
+            render();
+            dialog.dismiss();
+        });
+    }
+
+    private void editDailyLimit() {
+        if (!requireScreenLock()) return;
+        LinearLayout form = settingsForm();
+        CheckBox enabled = new CheckBox(this);
+        enabled.setText("Enable daily limit");
+        enabled.setChecked(preferences.dailyEnabled());
+        form.addView(enabled);
+        EditText hours = minutesField(form, "Hours per day", 0);
+        java.text.NumberFormat format = java.text.NumberFormat.getNumberInstance();
+        format.setMaximumFractionDigits(2);
+        format.setGroupingUsed(false);
+        hours.setText(format.format(preferences.dailyMinutes() / 60.0));
+        hours.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        hours.setEnabled(enabled.isChecked());
+        enabled.setOnCheckedChangeListener((button, checked) -> hours.setEnabled(checked));
+        addText(form, "Total game and video time resets at midnight.", 15, MUTED, false);
+        AlertDialog dialog = settingsDialog("Daily limit", form, "Save");
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            int minutes = preferences.dailyMinutes();
+            if (enabled.isChecked()) {
+                String input = hours.getText().toString().trim();
+                java.text.ParsePosition position = new java.text.ParsePosition(0);
+                Number value = format.parse(input, position);
+                double quantity = value == null ? 0 : value.doubleValue();
+                minutes = (int)Math.round(quantity * 60);
+                if (position.getIndex() != input.length() || minutes < 1 || quantity > 24) {
+                    hours.setError("Enter between 0.02 and 24 hours.");
+                    return;
+                }
+            }
+            preferences.setDailyLimit(enabled.isChecked(), minutes);
+            TimerService service = TimerService.connected();
+            if (service != null) service.dailySettingsChanged();
             render();
             dialog.dismiss();
         });

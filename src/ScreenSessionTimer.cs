@@ -64,6 +64,7 @@ internal sealed class SessionTimer
     public double Elapsed { get; private set; }
     public bool TimeUp { get { return Elapsed >= stopAt; } }
     public int SecondsRemaining { get { return (int)Math.Ceiling(Math.Max(0, stopAt - Elapsed)); } }
+    public double UntilTimeUp { get { return Math.Max(0, stopAt - Elapsed); } }
     public double SecondsUntilSleep { get { return Math.Max(0, limit - Elapsed); } }
     public bool Finished { get; private set; }
     public bool SleepRequested { get; private set; }
@@ -459,12 +460,13 @@ internal sealed class TimerApp : ApplicationContext
     private readonly TrackingDisable trackingDisable;
     private readonly string bedtimePath;
     private readonly BedtimeGrace bedtimeGrace;
+    private readonly string dailyLimitPath;
+    private readonly DailyUsage dailyUsage;
+    private readonly Dictionary<LimitKind, LimitNotice> limitWarnings = new Dictionary<LimitKind, LimitNotice>();
     private BedtimeSchedule bedtime;
-    private bool bedtimeRunning;
-    private bool showingUpcomingBedtime;
-    private DateTime bedtimeNoticeStart;
-    private int bedtimeNoticeLevel;
-    private double bedtimeRetryAt;
+    private DailyLimitSettings dailyLimit;
+    private LimitNotice displayedLimit;
+    private double cutoffRetryAt;
     private readonly bool preview, replay, realSleepTest;
     private PlayerState state, robloxState, candidate;
     private string chromeSite = "";
@@ -497,10 +499,14 @@ internal sealed class TimerApp : ApplicationContext
         bedtimePath = settingsFolder == null ? null : Path.Combine(settingsFolder, "bedtime.settings");
         bedtime = BedtimeSchedule.Load(bedtimePath);
         bedtimeGrace = new BedtimeGrace(settingsFolder == null ? null : Path.Combine(settingsFolder, "bedtime-grace.settings"));
+        dailyLimitPath = settingsFolder == null ? null : Path.Combine(settingsFolder, "daily-limit.settings");
+        dailyLimit = DailyLimitSettings.Load(dailyLimitPath);
+        dailyUsage = new DailyUsage(settingsFolder == null ? null : Path.Combine(settingsFolder, "daily-usage.settings"));
         preferences = new OverlayPreferences(preferencesPath);
         overlay = new TimerOverlay(preferences.Corner);
         overlay.HideRequested += delegate {
-            if (session.Countdown > 0 || session.Finished) return;
+            if (displayedLimit != null ? displayedLimit.Grace && displayedLimit.Remaining <= 10
+                : session.Countdown > 0 || session.Finished) return;
             visibility.HideUntilWarning();
             overlay.Hide();
             if (preferences.Sounds != AlertSounds.Off) sounds.Click();
@@ -543,8 +549,9 @@ internal sealed class TimerApp : ApplicationContext
             bool disabled = trackingDisable.IsDisabled(DateTime.UtcNow);
             bool limitActive = !disabled && defaults.Enabled;
             bool active = limitActive && !nextTurn.Waiting;
-            hideOverlay.Enabled = active;
-            showOverlay.Enabled = active && visibility.Hidden(clock.Elapsed.TotalSeconds);
+            bool overlayActive = active || (!disabled && (bedtime.Enabled || dailyLimit.Enabled));
+            hideOverlay.Enabled = overlayActive;
+            showOverlay.Enabled = overlayActive && visibility.Hidden(clock.Elapsed.TotalSeconds);
             endTurn.Enabled = active;
             remaining.Enabled = limitActive;
             newTurn.Enabled = limitActive;
@@ -561,6 +568,7 @@ internal sealed class TimerApp : ApplicationContext
         menu.Items.Add(remaining);
         menu.Items.Add("Default limits…", null, delegate { EditDefaults(); });
         menu.Items.Add("Bedtime schedule…", null, delegate { EditBedtime(); });
+        menu.Items.Add("Daily limit…", null, delegate { EditDailyLimit(); });
         menu.Items.Add(newTurn);
         menu.Items.Add(endTurn);
         if (!preview)
@@ -600,7 +608,7 @@ internal sealed class TimerApp : ApplicationContext
 
     private void EndTurn()
     {
-        if (!defaults.Enabled || bedtimeRunning || nextTurn.Waiting || !Authorize("Enter the parent PIN to end this turn.")) return;
+        if (!defaults.Enabled || nextTurn.Waiting || !Authorize("Enter the parent PIN to end this turn.")) return;
         nextTurn.End(state);
         ResetTurn(false);
         overlay.Hide();
@@ -638,9 +646,9 @@ internal sealed class TimerApp : ApplicationContext
         wasDisabled = disabled;
         state = robloxState = candidate = PlayerState.Closed;
         chromeSite = "";
-        bedtimeRunning = false;
-        showingUpcomingBedtime = false;
-        bedtimeRetryAt = 0;
+        displayedLimit = null;
+        cutoffRetryAt = 0;
+        UpdateDaily(false, DateTimeOffset.Now, clock.Elapsed.TotalSeconds);
         nextTurn.StartNow();
         ResetTurn(false);
         overlay.Hide();
@@ -682,7 +690,7 @@ internal sealed class TimerApp : ApplicationContext
             {
                 nextTurn.StartNow();
                 ResetTurn(false);
-                if (!bedtimeRunning) overlay.Hide();
+                if (displayedLimit == null) overlay.Hide();
             }
             Log(defaults.Enabled ? "Default limits set to " + defaults.StartingMinutes + "/" + defaults.SleepAfterMinutes + " minutes"
                 : "Watch and play limit disabled");
@@ -702,6 +710,24 @@ internal sealed class TimerApp : ApplicationContext
             if (choice == null) return;
             choice.Save(bedtimePath);
             bedtime = choice;
+        }
+        catch (IOException error) { MessageBox.Show(error.Message, AppInfo.Name); }
+        catch (UnauthorizedAccessException error) { MessageBox.Show(error.Message, AppInfo.Name); }
+        finally { editingTime = false; }
+    }
+
+    private void EditDailyLimit()
+    {
+        if (!Authorize("Enter the parent PIN to change the daily limit.")) return;
+        editingTime = true;
+        try
+        {
+            var choice = TimerSettingsDialog.DailyLimit(dailyLimit);
+            if (choice == null) return;
+            choice.Save(dailyLimitPath);
+            dailyLimit = choice;
+            limitWarnings.Remove(LimitKind.Daily);
+            UpdateDaily(false, DateTimeOffset.Now, clock.Elapsed.TotalSeconds);
         }
         catch (IOException error) { MessageBox.Show(error.Message, AppInfo.Name); }
         catch (UnauthorizedAccessException error) { MessageBox.Show(error.Message, AppInfo.Name); }
@@ -825,26 +851,39 @@ internal sealed class TimerApp : ApplicationContext
         }
         bool chromePlaying = site != "";
         state = chromePlaying ? PlayerState.Playing : robloxState;
-        DateTime localNow = DateTime.Now;
-        if (CheckBedtime(window, now, localNow)) return;
+        var wall = DateTimeOffset.Now;
+        bool active = state == PlayerState.Playing;
+        var daily = UpdateDaily(active, wall, now);
+        var bedtimeNotice = GetBedtimeNotice(active, wall);
         bool trackingWatchLimit = defaults.Enabled && nextTurn.CanTrack(state);
         if (trackingWatchLimit)
         {
             if (state == PlayerState.Playing) lastActivityWasChrome = chromePlaying;
             session.Update(state, now, robloxState, chromePlaying);
         }
-        if (ShowUpcomingBedtime(window, now, localNow, trackingWatchLimit ? session.SecondsUntilSleep : 600)) return;
+        if (trackingWatchLimit && session.SleepRequested)
+        {
+            sleepAt = now + 0.25;
+            sleepStatus = preview && !realSleepTest ? "Test complete · Sleep simulated" : "Computer is going to sleep";
+        }
+        if (!active) { cutoffRetryAt = 0; sleepAt = -1; }
+        var watch = active && trackingWatchLimit && (!session.Finished || sleepAt >= 0)
+            ? new LimitNotice(LimitKind.Session, 0, session.UntilTimeUp, session.SecondsUntilSleep) : null;
+        if (watch == null && daily == null && bedtimeNotice != null && !bedtimeNotice.Grace && bedtimeNotice.Remaining > 600)
+            bedtimeNotice = null;
+        var selected = LimitNotice.Earlier(LimitNotice.Earlier(watch, bedtimeNotice), daily);
+        if (selected != null && selected.Kind != LimitKind.Session)
+        {
+            ShowOtherLimit(window, now, selected);
+            return;
+        }
+        if (displayedLimit != null) overlay.Hide();
+        displayedLimit = null;
         if (!trackingWatchLimit) return;
 
         string elapsed = FormatClock((int)session.Elapsed);
         if (!String.IsNullOrEmpty(session.Event)) Log(session.Event + " at " + elapsed);
         if (!session.Finished) sleepStatus = null;
-
-        if (session.SleepRequested)
-        {
-            sleepAt = now + 0.25;
-            sleepStatus = preview && !realSleepTest ? "Test complete · Sleep simulated" : "Computer is going to sleep";
-        }
 
         string warning = sleepStatus ?? session.Message;
         bool alert = !String.IsNullOrEmpty(warning);
@@ -894,81 +933,80 @@ internal sealed class TimerApp : ApplicationContext
         }
     }
 
-    private bool ShowUpcomingBedtime(IntPtr window, double now, DateTime localNow, double latest)
+    private LimitNotice UpdateDaily(bool active, DateTimeOffset wall, double now)
     {
-        DateTime? start = state == PlayerState.Playing ? bedtime.UpcomingStart(localNow) : null;
-        if (!start.HasValue || (start.Value - localNow).TotalSeconds > latest)
+        try { return dailyUsage.Update(active && dailyLimit.Enabled, wall, now, dailyLimit.Enabled ? dailyLimit.Minutes : 0); }
+        catch (IOException error) { Log("Could not save daily usage: " + error.Message); }
+        catch (UnauthorizedAccessException error) { Log("Could not save daily usage: " + error.Message); }
+        return null;
+    }
+
+    private LimitNotice GetBedtimeNotice(bool active, DateTimeOffset wall)
+    {
+        if (!active) return null;
+        int period = bedtime.Window(wall.DateTime);
+        if (period == 0)
         {
-            if (showingUpcomingBedtime) overlay.Hide();
-            showingUpcomingBedtime = false;
-            return false;
+            var start = bedtime.UpcomingStart(wall.DateTime);
+            return start.HasValue ? new LimitNotice(LimitKind.Bedtime, bedtime.Window(start.Value),
+                (start.Value - wall.DateTime).TotalSeconds, 0) : null;
         }
 
-        int seconds = (int)Math.Ceiling((start.Value - localNow).TotalSeconds);
-        if (bedtimeNoticeStart != start.Value)
+        try { bedtimeGrace.Start(period, wall.UtcDateTime); }
+        catch (IOException error) { Log("Could not save bedtime deadline: " + error.Message); }
+        catch (UnauthorizedAccessException error) { Log("Could not save bedtime deadline: " + error.Message); }
+        return new LimitNotice(LimitKind.Bedtime, period, 0, bedtimeGrace.SecondsRemaining(wall.UtcDateTime));
+    }
+
+    private void ShowOtherLimit(IntPtr window, double now, LimitNotice limit)
+    {
+        displayedLimit = limit;
+        bool bedtimeLimit = limit.Kind == LimitKind.Bedtime;
+        string name = bedtimeLimit ? "Bedtime" : "Daily limit";
+        string heading = limit.Grace ? bedtimeLimit ? "It’s bedtime" : "Daily limit reached"
+            : name + "  " + FormatClock((int)Math.Ceiling(limit.Remaining));
+        bool critical = limit.Grace && limit.Remaining <= 10;
+        string message = limit.Grace ? limit.Remaining == 0 ? "Computer is going to sleep"
+            : "Computer will sleep in " + FormatClock((int)Math.Ceiling(limit.Remaining))
+            : bedtimeLimit ? "Until bedtime starts" : "Game and video time left today";
+
+        LimitNotice previous;
+        int stage = limit.WarningStage;
+        bool warn = stage > 0 && (!limitWarnings.TryGetValue(limit.Kind, out previous)
+            || previous.Window != limit.Window || previous.WarningStage < stage);
+        if (visibility.Show(now, warn || critical, warn || critical))
         {
-            bedtimeNoticeStart = start.Value;
-            bedtimeNoticeLevel = 0;
-        }
-        int level = seconds <= 300 ? 2 : seconds <= 600 ? 1 : 0;
-        bool warn = level > bedtimeNoticeLevel;
-        showingUpcomingBedtime = true;
-        if (visibility.Show(now, warn, warn))
-        {
-            overlay.Display(window, "Bedtime  " + FormatClock(seconds), "Until bedtime starts", warn);
-            if (warn) overlay.Pulse();
+            overlay.Display(window, heading, message, warn || limit.Grace, !critical);
+            if (warn || (limit.Grace && now >= nextOverduePulse))
+            {
+                overlay.Pulse();
+                nextOverduePulse = now + 3;
+            }
         }
         else overlay.Hide();
+
         if (warn)
         {
-            bedtimeNoticeLevel = level;
-            string warning = "Bedtime starts in " + ((seconds + 59) / 60) + (seconds <= 60 ? " minute." : " minutes.");
-            if (!preferences.SpeakReminders || !SpeakReminder(warning))
-                sounds.Alert(preferences.Sounds, level == 2 ? Reminder.FiveMinutesLeft : Reminder.TenMinutesLeft);
+            limitWarnings[limit.Kind] = limit;
+            int minutes = (int)Math.Ceiling(limit.Remaining / 60);
+            string duration = minutes + (minutes == 1 ? " minute" : " minutes");
+            string reason = bedtimeLimit ? "It’s bedtime." : "The daily limit has been reached.";
+            string warning = !limit.Grace ? name + (bedtimeLimit ? " starts in " : " will be reached in ") + duration + "."
+                : reason + (limit.Remaining == 0 ? " The computer will go to sleep now."
+                    : limit.Remaining <= 10 ? " The computer will go to sleep in ten seconds."
+                    : " The computer will sleep in " + duration + " if you keep playing or watching.");
+            Reminder sound = stage == 1 ? Reminder.TenMinutesLeft : stage == 2 ? Reminder.FiveMinutesLeft
+                : stage == 3 ? Reminder.TimeUp : stage == 4 ? Reminder.FiveMinutesOver
+                : stage == 5 ? Reminder.OneMinuteLeft : Reminder.FinalCountdown;
+            if (!preferences.SpeakReminders || !SpeakReminder(warning)) sounds.Alert(preferences.Sounds, sound);
             Log(warning);
         }
-        return true;
+        if (limit.Grace && limit.Remaining == 0 && now >= cutoffRetryAt && !editingTime)
+        {
+            RequestSleep(name);
+            cutoffRetryAt = clock.Elapsed.TotalSeconds + 10;
+        }
     }
-
-    private bool CheckBedtime(IntPtr window, double now, DateTime localNow)
-    {
-        int period = bedtime.Window(localNow);
-        if (period == 0 || state != PlayerState.Playing)
-        {
-            if (bedtimeRunning) overlay.Hide();
-            bedtimeRunning = false;
-            bedtimeRetryAt = 0;
-            return false;
-        }
-
-        showingUpcomingBedtime = false;
-        if (defaults.Enabled) session.Update(PlayerState.Home, now, PlayerState.Home, false);
-        sleepAt = -1;
-        DateTime utcNow = DateTime.UtcNow;
-        bool firstWarning = !bedtimeGrace.Started(period);
-        if (firstWarning)
-        {
-            try { bedtimeGrace.Start(period, utcNow); }
-            catch (IOException error) { Log("Could not save bedtime deadline: " + error.Message); }
-            catch (UnauthorizedAccessException error) { Log("Could not save bedtime deadline: " + error.Message); }
-            Log("Bedtime: five-minute warning displayed");
-            if (!preferences.SpeakReminders || !SpeakReminder("It's bedtime. The computer will sleep in five minutes while you keep playing or watching."))
-                sounds.Alert(preferences.Sounds, Reminder.TimeUp);
-        }
-        bedtimeRunning = true;
-        int remaining = bedtimeGrace.SecondsRemaining(utcNow);
-        string text = remaining > 0 ? "Computer will sleep in " + FormatClock(remaining) : "Computer is going to sleep";
-        overlay.Display(window, "It’s bedtime", text, true, false);
-        if (firstWarning) overlay.Pulse();
-        if (remaining == 0 && now >= bedtimeRetryAt && !editingTime)
-        {
-            Log("Bedtime cutoff reached while tracked activity was running");
-            RequestSleep("Bedtime");
-            bedtimeRetryAt = clock.Elapsed.TotalSeconds + 10;
-        }
-        return true;
-    }
-
     private string RequestSleep(string status)
     {
         if (preview && !realSleepTest)
@@ -1000,6 +1038,7 @@ internal sealed class TimerApp : ApplicationContext
     protected override void ExitThreadCore()
     {
         polling.Stop();
+        UpdateDaily(false, DateTimeOffset.Now, clock.Elapsed.TotalSeconds);
         polling.Dispose();
         requestUpdate.Dispose();
         declineUpdate.Dispose();

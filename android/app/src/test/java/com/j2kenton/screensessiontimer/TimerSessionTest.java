@@ -8,6 +8,33 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public final class TimerSessionTest {
+    @Test public void dailyUsagePersistsGraceAndRollsOverAtMidnight() {
+        LocalDateTime evening = LocalDateTime.of(2025, 1, 1, 22, 0);
+        long initialWall = 10_000_000;
+        DailyUsage usage = new DailyUsage(evening.toLocalDate().toEpochDay(), 59_000, 0);
+        assertEquals(1_000, usage.update(true, evening, initialWall, 10_000, 1).remaining);
+        LimitNotice reached = usage.update(true, evening.plusSeconds(1), initialWall + 1_000, 11_000, 1);
+        assertTrue(reached.grace);
+        assertEquals(600_000, reached.remaining);
+        assertTrue(usage.shouldSave());
+        assertEquals(null, usage.update(false, evening.plusSeconds(2), initialWall + 2_000, 12_000, 1));
+        usage = new DailyUsage(usage.day, usage.used, usage.deadline);
+        LimitNotice resumed = usage.update(true, evening.plusSeconds(361), initialWall + 361_000, 13_000, 1);
+        assertEquals(240_000, resumed.remaining);
+        LimitNotice expired = usage.update(true, evening.plusMinutes(12), initialWall + 720_000, 14_000, 1);
+        LimitNotice bedtime = new LimitNotice(LimitNotice.Kind.BEDTIME, 1, 0, 20_000);
+        LimitNotice session = new LimitNotice(LimitNotice.Kind.SESSION, 1, 30_000, 500_000);
+        assertEquals(LimitNotice.Kind.DAILY, LimitNotice.earlier(LimitNotice.earlier(session, bedtime), expired).kind);
+        assertEquals(LimitNotice.Kind.BEDTIME, LimitNotice.earlier(session, bedtime).kind);
+        assertEquals(LimitNotice.Kind.SESSION, LimitNotice.earlier(session, reached).kind);
+        LocalDateTime midnight = evening.toLocalDate().plusDays(1).atStartOfDay();
+        assertTrue(usage.update(true, midnight.minusNanos(500_000_000), initialWall + 7_199_500, 19_000, 1).grace);
+        LimitNotice next = usage.update(true, midnight.plusNanos(500_000_000), initialWall + 7_200_500, 20_000, 1);
+        assertFalse(next.grace);
+        assertEquals(500, usage.used);
+        assertEquals(59_500, next.remaining);
+    }
+
     @Test public void bedtimeUsesTheStartDateAcrossMidnight() {
         LocalDateTime night = LocalDateTime.of(2025, 1, 1, 22, 0);
         BedtimeSchedule schedule = new BedtimeSchedule(true, 22 * 60, 7 * 60);

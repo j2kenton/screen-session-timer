@@ -66,7 +66,8 @@ internal static class OverlayUiTest
             TestTimingDialogs(args[2]);
             TestTrackingDisable(args[2]);
             TestBedtime(args[2]);
-            Console.WriteLine("PASSED: overlay controls, parent timing dialogs, timer disable modes, and bedtime windows and grace.");
+            TestDailyLimit(args[2]);
+            Console.WriteLine("PASSED: overlay controls, parent timing dialogs, timer disable modes, bedtime and daily grace, and limit priority.");
             return 0;
         }
         catch (Exception error) { Console.Error.WriteLine(error); return 1; }
@@ -122,6 +123,19 @@ internal static class OverlayUiTest
             if (failure != null) throw failure;
             Check(off != null && !off.Enabled && off.StartingMinutes == 35 && off.SleepAfterMinutes == 42,
                 "Disabling the watch limit should preserve its configured times.");
+            steps.Enqueue(form => {
+                Check(form.Text == "Daily limit", "Expected the daily limit dialog.");
+                var toggle = form.Controls.OfType<CheckBox>().Single();
+                var hours = form.Controls.OfType<NumericUpDown>().Single();
+                Check(!toggle.Checked && !hours.Enabled, "The daily limit is independently off by default.");
+                toggle.Checked = true;
+                hours.Value = 1.5m;
+            });
+            automation.Start();
+            var daily = TimerSettingsDialog.DailyLimit(new DailyLimitSettings(false, 120));
+            if (failure != null) throw failure;
+            Check(daily != null && daily.Enabled && daily.Minutes == 90,
+                "The daily limit should accept fractional hours.");
         }
     }
 
@@ -159,20 +173,64 @@ internal static class OverlayUiTest
                 "Disabling bedtime should leave the watch limit usable.");
             var grace = new BedtimeGrace(gracePath);
             grace.Start(key, firstUse);
-            Check(grace.SecondsRemaining(firstUse) == 300, "First use starts five minutes of bedtime grace.");
+            Check(grace.SecondsRemaining(firstUse) == 600, "First use starts ten minutes of bedtime grace.");
             grace = new BedtimeGrace(gracePath);
             grace.Start(key, firstUse.AddMinutes(3));
-            Check(grace.SecondsRemaining(firstUse.AddMinutes(3)) == 120
-                && grace.SecondsRemaining(firstUse.AddMinutes(5)) == 0,
+            Check(grace.SecondsRemaining(firstUse.AddMinutes(3)) == 420
+                && grace.SecondsRemaining(firstUse.AddMinutes(10)) == 0,
                 "Resuming after midnight or restarting the app cannot renew the grace period.");
             grace.Start(nextKey, firstUse.AddDays(1));
-            Check(grace.SecondsRemaining(firstUse.AddDays(1)) == 300, "The next night gets five fresh minutes.");
+            Check(grace.SecondsRemaining(firstUse.AddDays(1)) == 600, "The next night gets ten fresh minutes.");
+            File.WriteAllLines(gracePath, new[] { "20250101", firstUse.AddMinutes(5).Ticks.ToString() });
+            Check(new BedtimeGrace(gracePath).SecondsRemaining(firstUse.AddMinutes(6)) == 240,
+                "An existing bedtime deadline should get the new total grace without restarting it.");
         }
         finally
         {
             File.Delete(schedulePath);
             File.Delete(gracePath);
             File.Delete(limitsPath);
+        }
+    }
+
+    private static void TestDailyLimit(string directory)
+    {
+        var usagePath = Path.Combine(directory, Guid.NewGuid() + ".usage");
+        var settingsPath = Path.Combine(directory, Guid.NewGuid() + ".daily");
+        var wall = new DateTimeOffset(2025, 1, 1, 22, 0, 0, TimeSpan.Zero);
+        try
+        {
+            Check(!DailyLimitSettings.Load(settingsPath).Enabled, "Daily limit is off by default.");
+            new DailyLimitSettings(false, 75).Save(settingsPath);
+            Check(!DailyLimitSettings.Load(settingsPath).Enabled && DailyLimitSettings.Load(settingsPath).Minutes == 75,
+                "Disabling the daily cap should preserve its value.");
+            File.WriteAllLines(usagePath, new[] { "20250101", "59000", "0" });
+            var usage = new DailyUsage(usagePath);
+            Check(usage.Update(true, wall, 10, 1).Remaining == 1, "Persisted usage contributes to the daily total.");
+            var reached = usage.Update(true, wall.AddSeconds(1), 11, 1);
+            Check(reached.Grace && reached.Remaining == 600, "Crossing the total starts ten minutes of grace.");
+            Check(usage.Update(false, wall.AddSeconds(2), 12, 1) == null, "Idle activity should never produce a daily cutoff.");
+            usage = new DailyUsage(usagePath);
+            Check(usage.Update(true, wall.AddMinutes(6).AddSeconds(1), 13, 1).Remaining == 240,
+                "Reopening after several minutes preserves the same grace deadline.");
+            var expired = usage.Update(true, wall.AddMinutes(12), 14, 1);
+            var bedtime = new LimitNotice(LimitKind.Bedtime, 1, 0, 20);
+            var session = new LimitNotice(LimitKind.Session, 1, 30, 500);
+            Check(LimitNotice.Earlier(LimitNotice.Earlier(session, bedtime), expired).Kind == LimitKind.Daily,
+                "An expired daily cutoff wins over both other timers.");
+            Check(LimitNotice.Earlier(session, bedtime).Kind == LimitKind.Bedtime
+                && LimitNotice.Earlier(session, reached).Kind == LimitKind.Session, "The next threshold or cutoff takes priority.");
+            var nextDay = wall.Date.AddDays(1);
+            var before = new DateTimeOffset(nextDay.AddMilliseconds(-500), TimeSpan.Zero);
+            Check(usage.Update(true, before, 19, 1).Grace, "The old budget applies before midnight.");
+            var reset = usage.Update(true, before.AddSeconds(1), 20, 1);
+            Check(!reset.Grace && usage.SecondsUsed == 0.5 && reset.Remaining == 59.5,
+                "Only usage after midnight counts toward the new day.");
+        }
+        finally
+        {
+            File.Delete(usagePath);
+            File.Delete(settingsPath);
         }
     }
 
