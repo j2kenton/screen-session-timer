@@ -1,32 +1,58 @@
 package com.j2kenton.screensessiontimer;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
 import android.content.Context;
+import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.util.Log;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.WindowManager;
 import android.widget.TextView;
 
 final class CountdownOverlay {
     private final Context context;
     private final WindowManager windows;
+    private final TimerPreferences preferences;
+    private final int margin;
+    private final int touchSlop;
+    private final int swipeThreshold;
+    private OverlayCorner corner;
     private TextView label;
     private GradientDrawable background;
+    private WindowManager.LayoutParams params;
+    private ValueAnimator movement;
+    private float downX;
+    private float downY;
+    private boolean swiping;
+    private boolean ignoreTouch;
     private boolean attachFailed;
 
-    CountdownOverlay(Context context) {
+    CountdownOverlay(Context context, TimerPreferences preferences) {
         this.context = context;
+        this.preferences = preferences;
         windows = context.getSystemService(WindowManager.class);
+        corner = preferences.overlayCorner();
+        margin = dp(10);
+        touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
+        swipeThreshold = Math.max(touchSlop, dp(14));
     }
 
     void show(String text, boolean overdue) {
         if (attachFailed) return;
         if (label == null && !attach()) return;
-        if (!text.contentEquals(label.getText())) label.setText(text);
+        if (!text.contentEquals(label.getText())) {
+            label.setText(text);
+            label.setContentDescription(text + ". Tap for parent controls.");
+        }
         background.setColor(overdue ? Color.rgb(100, 52, 25) : Color.rgb(19, 52, 50));
     }
 
@@ -36,18 +62,18 @@ final class CountdownOverlay {
         view.setTextColor(Color.WHITE);
         view.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         view.setPadding(dp(12), dp(7), dp(12), dp(7));
-        view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        view.setOnClickListener(clicked -> context.startActivity(new Intent(context, MainActivity.OverlayControls.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP)));
+        view.setOnTouchListener(this::handleTouch);
         background = new GradientDrawable();
         background.setCornerRadius(dp(12));
         view.setBackground(background);
-        WindowManager.LayoutParams params = new WindowManager.LayoutParams(
+        params = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
                 PixelFormat.TRANSLUCENT);
-        params.gravity = Gravity.TOP | Gravity.END;
-        params.x = dp(10);
-        params.y = dp(10);
+        anchor();
         params.setTitle("Screen Session Timer countdown");
         try {
             windows.addView(view, params);
@@ -60,7 +86,81 @@ final class CountdownOverlay {
         }
     }
 
+    private boolean handleTouch(View view, MotionEvent event) {
+        float dx = event.getRawX() - downX;
+        float dy = event.getRawY() - downY;
+        float distance = Math.max(Math.abs(dx), Math.abs(dy));
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                downX = event.getRawX();
+                downY = event.getRawY();
+                swiping = false;
+                ignoreTouch = movement != null;
+                break;
+            case MotionEvent.ACTION_MOVE:
+                swiping |= distance > touchSlop;
+                break;
+            case MotionEvent.ACTION_UP:
+                if (ignoreTouch) break;
+                if (distance >= swipeThreshold) {
+                    Rect frame = new Rect();
+                    view.getWindowVisibleDisplayFrame(frame);
+                    float insetX = frame.width() / 3f;
+                    float insetY = frame.height() / 3f;
+                    boolean center = event.getRawX() > frame.left + insetX && event.getRawX() < frame.right - insetX
+                            && event.getRawY() > frame.top + insetY && event.getRawY() < frame.bottom - insetY;
+                    move(corner.swipe(dx, dy, center), frame);
+                } else if (!swiping && distance <= touchSlop
+                        && event.getEventTime() - event.getDownTime() <= ViewConfiguration.getLongPressTimeout()) {
+                    view.performClick();
+                }
+                break;
+            case MotionEvent.ACTION_POINTER_DOWN:
+            case MotionEvent.ACTION_CANCEL:
+                ignoreTouch = true;
+                break;
+            default: break;
+        }
+        return true;
+    }
+
+    private void move(OverlayCorner destination, Rect frame) {
+        if (corner == destination) return;
+        int horizontal = corner.right == destination.right ? 0 : Math.max(0, frame.width() - label.getWidth() - 2 * margin);
+        int vertical = corner.bottom == destination.bottom ? 0 : Math.max(0, frame.height() - label.getHeight() - 2 * margin);
+        corner = destination;
+        preferences.setOverlayCorner(corner);
+        movement = ValueAnimator.ofFloat(0, 1);
+        movement.setDuration(180);
+        movement.addUpdateListener(animation -> {
+            float progress = (float)animation.getAnimatedValue();
+            params.x = margin + Math.round(horizontal * progress);
+            params.y = margin + Math.round(vertical * progress);
+            windows.updateViewLayout(label, params);
+        });
+        movement.addListener(new AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(Animator animation) {
+                if (movement != animation) return;
+                movement = null;
+                anchor();
+                windows.updateViewLayout(label, params);
+            }
+        });
+        movement.start();
+    }
+
+    private void anchor() {
+        params.gravity = (corner.bottom ? Gravity.BOTTOM : Gravity.TOP) | (corner.right ? Gravity.RIGHT : Gravity.LEFT);
+        params.x = margin;
+        params.y = margin;
+    }
+
     void hide() {
+        if (movement != null) {
+            ValueAnimator animation = movement;
+            movement = null;
+            animation.cancel();
+        }
         if (label != null) {
             windows.removeViewImmediate(label);
             label = null;

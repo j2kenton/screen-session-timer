@@ -123,7 +123,9 @@ Choose **Disable timer** under **Parent controls** to suspend tracking. While di
 
 Android asks for the phone’s screen-lock credential when opening **Parent controls**. You’ll need a screen lock to change the limits, bedtime schedule, or timer pause. In **Limits and countdown**, set the time to stop and the total time before screen lock. The new limits apply when starting the next turn. Use **Set time remaining** during a session to change the current turn and keep its grace period before lock. **Start new turn** starts over with your defaults.
 
-Turn on **Speak reminders** on the main screen to read warnings aloud using an installed English text-to-speech voice. Speech is off initially. The small countdown stays visible over tracked apps by default. Use **Show countdown over tracked apps** to hide it, or open the notification shade to check time. Use **Choose additional apps** for games Android does not identify automatically.
+Turn on **Speak reminders** on the main screen to read warnings aloud using an installed English text-to-speech voice. Speech is off initially. Use **Choose additional apps** for games Android does not identify automatically.
+
+Swipe the small countdown left, right, up, down, or diagonally to move it to another corner. A drag into the middle sends it to the opposite corner. The timer remembers its position. Tap the countdown for **Parent controls**, and use Back to return to the game or video. To hide the overlay, turn off **Show countdown over tracked apps** under **Limits and countdown**. The timer stays available in the notification shade.
 
 ### If Android blocks Accessibility setup
 

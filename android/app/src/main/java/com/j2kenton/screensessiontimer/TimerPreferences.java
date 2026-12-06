@@ -17,6 +17,14 @@ final class TimerPreferences {
     boolean watchLimit() { return preferences.getBoolean("watch_limit_enabled", true); }
     boolean spoken() { return preferences.getBoolean("speak_reminders", false); }
     boolean overlay() { return preferences.getBoolean("countdown_overlay", true); }
+    OverlayCorner overlayCorner() {
+        try { return OverlayCorner.valueOf(preferences.getString("overlay_corner", OverlayCorner.TOP_RIGHT.name())); }
+        catch (IllegalArgumentException invalid) { return OverlayCorner.TOP_RIGHT; }
+    }
+
+    void setOverlayCorner(OverlayCorner corner) {
+        preferences.edit().putString("overlay_corner", corner.name()).apply();
+    }
     long disabledUntil() { return preferences.getLong("tracking_disabled_until", 0); }
     boolean dailyEnabled() { return preferences.getBoolean("daily_enabled", false); }
     int dailyMinutes() { return preferences.getInt("daily_minutes", DailyUsage.DEFAULT_MINUTES); }

@@ -32,7 +32,9 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
-public final class MainActivity extends Activity {
+public class MainActivity extends Activity {
+    public static final class OverlayControls extends MainActivity { }
+
     private static final int INK = Color.rgb(24, 48, 47);
     private static final int MUTED = Color.rgb(65, 90, 87);
     private static final int TEAL = Color.rgb(23, 88, 85);
@@ -105,6 +107,7 @@ public final class MainActivity extends Activity {
             if (service != null) service.settingsChanged();
         });
         add(page, voice, 12);
+        if (state == null && this instanceof OverlayControls) authenticateParent();
     }
 
     @Override protected void onResume() {
@@ -170,7 +173,9 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == CONFIRM_PARENT && resultCode == RESULT_OK) showParentControls();
+        if (requestCode != CONFIRM_PARENT) return;
+        if (resultCode == RESULT_OK) showParentControls();
+        else if (this instanceof OverlayControls) finish();
     }
 
     private void showParentControls() {
@@ -185,7 +190,7 @@ public final class MainActivity extends Activity {
                 "Set time remaining", "Start new turn", "End session", "Run one-minute test" };
         else choices = new String[] { "Disable timer", "Bedtime schedule", "Daily limit", "Limits and countdown", "Choose additional apps",
                 "Start new turn", "Run one-minute test" };
-        new AlertDialog.Builder(this).setTitle("Parent controls").setItems(choices, (dialog, which) -> {
+        AlertDialog.Builder menu = new AlertDialog.Builder(this).setTitle("Parent controls").setItems(choices, (dialog, which) -> {
             switch (choices[which]) {
                 case "Disable timer": if (requireScreenLock()) editTrackingDisable(); break;
                 case "Enable timer now": if (requireScreenLock()) setTrackingDisabledUntil(0); break;
@@ -199,7 +204,11 @@ public final class MainActivity extends Activity {
                 case "Run one-minute test": startSession(true); break;
                 default: break;
             }
-        }).show();
+        });
+        if (this instanceof OverlayControls)
+            menu.setNegativeButton("Back to game or video", (dialog, which) -> finish())
+                    .setOnCancelListener(dialog -> finish());
+        menu.show();
     }
 
     private boolean requireScreenLock() {

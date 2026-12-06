@@ -69,7 +69,7 @@ public final class TimerService extends AccessibilityService {
         tracked = new TrackedApps(this);
         preferences = new TimerPreferences(this);
         dailyUsage = preferences.dailyUsage();
-        overlay = new CountdownOverlay(this);
+        overlay = new CountdownOverlay(this, preferences);
         spoken = new SpokenReminders(this);
         foreground = new ForegroundApp(this);
         notifications = getSystemService(NotificationManager.class);
