@@ -10,6 +10,7 @@ import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -25,6 +26,7 @@ final class CountdownOverlay {
     private final int margin;
     private final int touchSlop;
     private final int swipeThreshold;
+    private final OverlaySnooze snooze = new OverlaySnooze();
     private OverlayCorner corner;
     private TextView label;
     private GradientDrawable background;
@@ -35,6 +37,7 @@ final class CountdownOverlay {
     private boolean swiping;
     private boolean ignoreTouch;
     private boolean attachFailed;
+    private boolean finalWarning;
 
     CountdownOverlay(Context context, TimerPreferences preferences) {
         this.context = context;
@@ -46,7 +49,9 @@ final class CountdownOverlay {
         swipeThreshold = Math.max(touchSlop, dp(14));
     }
 
-    void show(String text, boolean overdue) {
+    void show(String text, boolean overdue, boolean newWarning, boolean finalWarning) {
+        this.finalWarning = finalWarning;
+        if (snooze.isHidden(SystemClock.elapsedRealtime(), newWarning || finalWarning)) return;
         if (attachFailed) return;
         if (label == null && !attach()) return;
         if (!text.contentEquals(label.getText())) {
@@ -109,7 +114,12 @@ final class CountdownOverlay {
                     float insetY = frame.height() / 3f;
                     boolean center = event.getRawX() > frame.left + insetX && event.getRawX() < frame.right - insetX
                             && event.getRawY() > frame.top + insetY && event.getRawY() < frame.bottom - insetY;
-                    move(corner.swipe(dx, dy, center), frame);
+                    OverlayCorner destination = corner.swipe(dx, dy, center);
+                    if (destination != corner) move(destination, frame);
+                    else if (!finalWarning) {
+                        snooze.start(SystemClock.elapsedRealtime());
+                        hide();
+                    }
                 } else if (!swiping && distance <= touchSlop
                         && event.getEventTime() - event.getDownTime() <= ViewConfiguration.getLongPressTimeout()) {
                     view.performClick();
@@ -125,7 +135,6 @@ final class CountdownOverlay {
     }
 
     private void move(OverlayCorner destination, Rect frame) {
-        if (corner == destination) return;
         int horizontal = corner.right == destination.right ? 0 : Math.max(0, frame.width() - label.getWidth() - 2 * margin);
         int vertical = corner.bottom == destination.bottom ? 0 : Math.max(0, frame.height() - label.getHeight() - 2 * margin);
         corner = destination;

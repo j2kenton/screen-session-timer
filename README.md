@@ -127,6 +127,8 @@ Turn on **Speak reminders** on the main screen to read warnings aloud using an i
 
 Swipe the small countdown left, right, up, down, or diagonally to move it to another corner. A drag into the middle sends it to the opposite corner. The timer remembers its position. Tap the countdown for **Parent controls**, and use Back to return to the game or video. To hide the overlay, turn off **Show countdown over tracked apps** under **Limits and countdown**. The timer stays available in the notification shade.
 
+Swipe the countdown outward toward its screen edge to hide it for five minutes or until the next warning, whichever comes first. Time keeps counting, and the countdown is visible for the final warning.
+
 ### If Android blocks Accessibility setup
 
 Open **App info for restricted settings** from the timer. You can also go to **Settings → Apps → Screen Session Timer**. Tap the **three-dot menu → Allow restricted settings**, confirm if prompted, then return to the timer and tap **Enable screen lock** again. Menu labels can vary by phone. [Android setup help](https://support.google.com/android/answer/12623953)

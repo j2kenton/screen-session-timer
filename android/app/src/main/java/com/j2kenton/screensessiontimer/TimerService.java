@@ -286,7 +286,8 @@ public final class TimerService extends AccessibilityService {
         boolean overdue = remaining == 0;
         if (session.isRunning() && preferences.overlay()) {
             overlay.show(overdue ? "Time’s up · " + TimerSession.format(lockRemaining) + " to lock"
-                    : TimerSession.format(remaining) + " left", overdue);
+                    : TimerSession.format(remaining) + " left", overdue, reminder != null,
+                    lockRemaining <= TimerSession.WARNING_MS);
         } else overlay.hide();
         showCountdown(now, overdue ? lockRemaining : remaining, overdue, Countdown.WATCH_LIMIT);
         schedulePoll(interactive, session.nextUpdateIn(now));
@@ -327,7 +328,8 @@ public final class TimerService extends AccessibilityService {
         showingOtherLimit = true;
         LimitNotice previous = limitWarnings.get(limit.kind);
         int stage = limit.warningStage();
-        if (stage > 0 && (previous == null || previous.window != limit.window || previous.warningStage() < stage)) {
+        boolean newWarning = stage > 0 && (previous == null || previous.window != limit.window || previous.warningStage() < stage);
+        if (newWarning) {
             limitWarnings.put(limit.kind, limit);
             long minutes = (limit.remaining + TimerSession.MINUTE_MS - 1) / TimerSession.MINUTE_MS;
             String duration = minutes + (minutes == 1 ? " minute" : " minutes");
@@ -346,7 +348,7 @@ public final class TimerService extends AccessibilityService {
         if (preferences.overlay()) {
             String title = limit.grace ? name + (displayed > 0 ? " · " + TimerSession.format(displayed) + " to lock" : " · locking")
                     : bedtime ? "Bedtime in " + TimerSession.format(displayed) : "Daily limit · " + TimerSession.format(displayed) + " left";
-            overlay.show(title, limit.grace);
+            overlay.show(title, limit.grace, newWarning, limit.grace && displayed <= TimerSession.WARNING_MS);
         } else overlay.hide();
         showCountdown(now, displayed, limit.grace, kind);
         if (limit.grace && displayed == 0) {
