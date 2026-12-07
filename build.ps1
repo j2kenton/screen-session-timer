@@ -6,8 +6,11 @@ $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path -LiteralPath $compiler)) {
     throw 'The 64-bit .NET Framework C# compiler is required. Build on 64-bit Windows.'
 }
-$speech = Resolve-Path (Join-Path $env:WINDIR 'Microsoft.NET\assembly\GAC_MSIL\System.Speech\*\System.Speech.dll') |
+$speech = Resolve-Path (Join-Path $env:WINDIR 'Microsoft.NET\assembly\GAC_MSIL\System.Speech\*\System.Speech.dll') -ErrorAction SilentlyContinue |
     Select-Object -First 1 -ExpandProperty Path
+if (-not $speech) {
+    throw 'The .NET Framework System.Speech assembly is required to build the Windows app. Use the Windows download if you only need to run it.'
+}
 
 $output = Join-Path $PSScriptRoot 'bin'
 New-Item -ItemType Directory -Path $output -Force | Out-Null
@@ -65,6 +68,12 @@ Invoke-Compiler @('/target:exe','/optimize+', "/win32icon:$icon", "/out:$updater
 if ($rebuildBridge) {
     Invoke-Compiler ($bridgeFlags + @("/out:$bridge", $bridgeSource, $chromeSource))
     [IO.File]::WriteAllText($bridgeStamp, $bridgeFingerprint)
+}
+
+foreach ($executable in @($application, $updater, $bridge)) {
+    if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
+        throw "The build did not produce $executable."
+    }
 }
 
 $chrome = Join-Path $PSScriptRoot 'chrome'

@@ -24,14 +24,14 @@ Open **Bedtime schedule** or **Daily limit** in the Windows tray or in Android *
 
 ## Windows
 
-[**Download for Windows (x64)**](https://github.com/j2kenton/screen-session-timer/releases/latest/download/Screen-Session-Timer-Windows-x64.zip)
+[**Download the ready-to-run Windows ZIP (x64)**](https://github.com/j2kenton/screen-session-timer/releases/latest/download/Screen-Session-Timer-Windows-x64.zip)
 
-The ZIP includes **Update Screen Session Timer.exe** for future updates. You can also [build from a Git clone](#build-and-update-from-a-local-clone).
+The release ZIP contains **Screen Session Timer.exe** and **Update Screen Session Timer.exe**. Extract it to use the app straight away. A Git clone or GitHub **Source code** download contains source files. Use the [build instructions](#build-and-update-from-a-local-clone) for either.
 
 ### Install on Windows
 
-1. Download the Windows ZIP above and **extract the entire archive** to a folder you plan to keep.
-2. Open **Screen Session Timer.exe** from that folder and set a parent PIN. Look for the blue stopwatch in the Windows tray, including under the **^** overflow menu.
+1. Download the Windows ZIP above and choose **Extract All**. Put the files in a folder you plan to keep.
+2. Open **Screen Session Timer.exe** from the top level of the extracted folder and set a parent PIN. **Update Screen Session Timer.exe** is next to it. If Explorer hides file extensions, both appear as **Application** files. Look for the blue stopwatch in the Windows tray, including under the **^** overflow menu.
 3. For Roblox, use the blue **Roblox - Windows** app from the Microsoft Store. Join an experience and look for **Loading**, followed by the countdown after the 30-second grace period. [Roblox’s guide](https://en.help.roblox.com/hc/en-us/articles/40842585714196-Get-the-New-and-Improved-Roblox-App-in-the-Microsoft-Store)
 
 The download is an unsigned Windows build. The source build instructions are below. To launch the timer at sign-in, select **Start with Windows** in its tray menu. On a PC that already has an earlier build running, exit that build from the tray before opening the new one.
@@ -77,25 +77,22 @@ Roblox detection uses the game process’s local network activity and can vary a
 
 ### Build and update from a local clone
 
-In Windows PowerShell with Git installed, clone the repo to a folder you plan to keep and build it once.
+Clone the repo to a folder you plan to keep.
 
 ```powershell
 git clone https://github.com/j2kenton/screen-session-timer.git
 cd screen-session-timer
-.\build.ps1
-& '.\bin\Screen Session Timer.exe'
 ```
+
+Open the clone in Explorer and double-click **Build Windows.cmd**, next to **README.md**. This uses the compiler included with .NET Framework on 64-bit Windows. When the build succeeds, open **bin** in the clone. Run **Screen Session Timer.exe**. **Update Screen Session Timer.exe** is in the same folder. The **bin** folder is generated locally after `git clone` or `git pull` when you run the build.
+
+If the build fails, the window stays open with the error. The [ready-to-run Windows ZIP](https://github.com/j2kenton/screen-session-timer/releases/latest/download/Screen-Session-Timer-Windows-x64.zip) avoids the build step.
 
 For Chrome playback, run `.\install-chrome.ps1` to register the bridge and print the extension folder path. In `chrome://extensions`, enable **Developer mode** and **Load unpacked** from that path, then refresh any open video tabs. If Chrome previously loaded the extension from a ZIP folder, remove that copy before loading the one from the clone. If you used **Start with Windows** before, select it again in the cloned build’s tray menu so Windows launches that copy at sign-in.
 
 For future updates, double-click **Update Screen Session Timer.exe** in the clone's `bin` folder. It closes the running copy with your approval, uses `update.ps1` to fast-forward and rebuild the checkout, and reopens the timer. Commit or stash any local edits before using it.
 
-If your clone predates the updater executable, exit the timer from the tray and run these commands once from the repo root.
-
-```powershell
-git pull --ff-only
-.\update.ps1
-```
+If the clone has no updater executable yet, exit any running copy from the tray, run `git pull --ff-only` in the clone, and run **Build Windows.cmd** again.
 
 If the updater asks you to reload the Chrome extension, use **Reload** on its existing card at `chrome://extensions` and refresh open video tabs. The ZIP and the clone both keep your settings under the same Windows account. [Chrome’s extension reload guide](https://developer.chrome.com/docs/extensions/get-started/tutorial/hello-world#reload-the-extension)
 
