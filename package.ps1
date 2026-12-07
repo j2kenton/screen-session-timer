@@ -26,9 +26,21 @@ $setupSource = Join-Path $PSScriptRoot 'tools\ChromeSetup.cs'
 if ($LASTEXITCODE -ne 0) { throw 'The portable Chrome setup failed to compile.' }
 
 $zip = Join-Path $output 'Screen Session Timer - Windows x64.zip'
-Compress-Archive -LiteralPath @(
-    (Join-Path $portable 'Screen Session Timer.exe'), (Join-Path $portable 'Update Screen Session Timer.exe'),
-    $setup, (Join-Path $portable 'Start here.txt'),
-    (Join-Path $portable 'LICENSE'), $chromeFolder, $bridgeFolder
-) -DestinationPath $zip -Force
+$files = @(
+    'Screen Session Timer.exe', 'Update Screen Session Timer.exe', 'Set Up Chrome.exe', 'Start here.txt', 'LICENSE',
+    'chrome/manifest.json', 'chrome/playback.js', 'chrome/content.js', 'chrome/worker.js', 'bin/ChromeTimerBridge.exe'
+)
+Add-Type -AssemblyName System.IO.Compression,System.IO.Compression.FileSystem
+$pending = Join-Path $output ('.windows-package-' + [Guid]::NewGuid().ToString('N') + '.tmp')
+try {
+    $archive = [IO.Compression.ZipFile]::Open($pending, [IO.Compression.ZipArchiveMode]::Create)
+    try {
+        foreach ($file in $files) {
+            [IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                $archive, (Join-Path $portable $file), $file, [IO.Compression.CompressionLevel]::Optimal) | Out-Null
+        }
+    } finally { $archive.Dispose() }
+    if ([IO.File]::Exists($zip)) { [IO.File]::Replace($pending, $zip, [NullString]::Value) }
+    else { [IO.File]::Move($pending, $zip) }
+} finally { [IO.File]::Delete($pending) }
 Write-Output $zip

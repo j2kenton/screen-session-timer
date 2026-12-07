@@ -1,9 +1,13 @@
+param([switch]$BuildFromSource)
+
 $ErrorActionPreference = 'Stop'
 $appName = 'Screen Session Timer.exe'
 $updaterName = 'Update Screen Session Timer.exe'
 $assetName = 'Screen-Session-Timer-Windows-x64.zip'
 $repository = 'j2kenton/screen-session-timer'
-$scratch = $PSScriptRoot
+$scratch = if ($BuildFromSource) {
+    Join-Path ([IO.Path]::GetTempPath()) ('ScreenSessionTimer-' + [Guid]::NewGuid().ToString('N'))
+} else { $PSScriptRoot }
 
 function Copy-UpdateFile([string]$Source, [string]$Target) {
     $parent = [IO.Path]::GetDirectoryName($Target)
@@ -37,11 +41,11 @@ function Restore-CurrentFiles([string]$Folder, [string[]]$Files) {
     }
 }
 
-function Get-RunningTimer([string]$Application) {
+function Get-RunningTimer([string]$Application, [switch]$ThisCopyOnly) {
     $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
     $copies = @(Get-Process -Name 'Screen Session Timer' -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session })
     $matching = @($copies | Where-Object { $_.Path -eq $Application })
-    if ($copies.Count -ne $matching.Count) {
+    if (!$ThisCopyOnly -and $copies.Count -ne $matching.Count) {
         throw 'A timer from a different folder is open. Use the updater in that folder or exit that copy first.'
     }
     return $matching
@@ -60,7 +64,7 @@ function Stop-TimerForUpdate([Diagnostics.Process]$Process) {
         Write-Host 'Enter the parent PIN in the timer window to approve the update.'
         $null = $request.Set()
         while (!$Process.HasExited) {
-            if ($denied.WaitOne(250)) { throw 'The timer stayed open. The update was cancelled.' }
+            if ($denied.WaitOne(250)) { throw [OperationCanceledException]::new('The timer stayed open. The update was cancelled.') }
         }
     } finally {
         if ($request) { $request.Dispose() }
@@ -132,15 +136,45 @@ function Install-PublishedFiles([string]$Folder, [string[]]$Files) {
     }
 }
 
-function Update-Clone([string]$Root, [string]$Folder) {
+function Update-Clone([string]$Root, [string]$Folder, [switch]$BuildOnly) {
     $files = @($appName, $updaterName, 'ChromeTimerBridge.exe', 'chrome-bridge-build.txt', 'chrome-extension-build.txt')
     Save-CurrentFiles $Folder $files
-    try { & (Join-Path $Root 'update.ps1') -NoStart }
+    try {
+        if ($BuildOnly) { & (Join-Path $Root 'build.ps1') }
+        else { & (Join-Path $Root 'update.ps1') -NoStart }
+    }
     catch {
         $backup = Join-Path $scratch 'backup'
         $changed = @($files | Where-Object { Test-Changed (Join-Path $backup $_) (Join-Path $Folder $_) })
         Restore-CurrentFiles $Folder $changed
         throw
+    }
+}
+
+function Invoke-SourceBuild([string]$Root) {
+    $folder = Join-Path $Root 'bin'
+    $application = Join-Path $folder $appName
+    $running = @(Get-RunningTimer $application -ThisCopyOnly)
+    if ($running.Count -gt 1) { throw 'More than one timer is open from this folder. Exit all but one, then try again.' }
+    if (!$running.Count) {
+        & (Join-Path $Root 'build.ps1')
+        return
+    }
+
+    try { Stop-TimerForUpdate $running[0] }
+    catch [OperationCanceledException] {
+        throw [OperationCanceledException]::new('Build cancelled. Screen Session Timer is still running.')
+    }
+    try { Update-Clone $Root $folder -BuildOnly }
+    finally {
+        if ([IO.File]::Exists($application)) {
+            try {
+                Start-Process -FilePath $application -WorkingDirectory $folder -WindowStyle Normal
+                Write-Host 'Screen Session Timer restarted.'
+            } catch {
+                Write-Warning ('The timer could not be restarted. Open Screen Session Timer.exe from bin. ' + $_.Exception.Message)
+            }
+        }
     }
 }
 
@@ -200,16 +234,23 @@ function Invoke-Update {
 $guard = $null
 $ownsGuard = $false
 try {
-    $launcher = Get-Process -Id ([int]$env:SST_UPDATE_LAUNCHER_PID) -ErrorAction SilentlyContinue
-    if ($launcher) { $launcher.WaitForExit() }
+    if (!$BuildFromSource) {
+        $launcher = Get-Process -Id ([int]$env:SST_UPDATE_LAUNCHER_PID) -ErrorAction SilentlyContinue
+        if ($launcher) { $launcher.WaitForExit() }
+    }
     $guard = [Threading.Mutex]::new($false, 'Local\ScreenSessionTimer.Updater')
     try { $ownsGuard = $guard.WaitOne(0) }
     catch [Threading.AbandonedMutexException] { $ownsGuard = $true }
     if (!$ownsGuard) { throw 'An update is already running.' }
-    Invoke-Update
+    if ($BuildFromSource) { Invoke-SourceBuild (Split-Path $PSScriptRoot -Parent) }
+    else { Invoke-Update }
 } catch {
+    if ($BuildFromSource -and $_.Exception -is [OperationCanceledException]) {
+        Write-Host $_.Exception.Message
+        exit 2
+    }
     Write-Host $_.Exception.Message -ForegroundColor Red
-    if (![Console]::IsInputRedirected) { $null = Read-Host 'Press Enter to close' }
+    if (!$BuildFromSource -and ![Console]::IsInputRedirected) { $null = Read-Host 'Press Enter to close' }
     exit 1
 } finally {
     if ($ownsGuard) { $guard.ReleaseMutex() }

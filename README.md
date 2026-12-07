@@ -60,10 +60,16 @@ Your PIN, limits, daily total, overlay position, and sound preferences are saved
 | --- | --- |
 | Change the current turn | **Set time remaining** in the tray. This keeps the current gap between Time’s up and sleep. |
 | Change future turns | **Default limits** in the tray. The starting settings are **60 minutes** to Time’s up and **70 minutes** to sleep. Set them equal for a strict cutoff. |
+| Set overnight hours | **Bedtime schedule** in the tray. Enter local start and end times in 24-hour format. |
+| Set a shared daily budget | **Daily limit** in the tray. Enter hours per day. The total resets at local midnight. |
 | Hear warnings | Select **Sounds → Speak reminders** in the tray. Windows reads each reminder aloud using the installed system voice. |
 | Disable the timer | Select **Disable timer** in the tray and enter the parent PIN. Select **Enable timer now** to turn it back on early. |
 | Move or hide the overlay | Use an edge arrow to move it. Use **−** to hide it until the next warning, or use the tray’s five-minute hide. **Show overlay now** brings it back. The timer keeps counting while hidden. |
 | Hand off to another child | Use **×** and enter the parent PIN. The timer waits for the next activity and starts a fresh turn. **Exit** in the tray closes the program. |
+
+![Windows Bedtime schedule dialog with a 22:00 start and 07:00 end](docs/windows-bedtime-settings.png)
+
+![Windows Daily limit dialog enabled and set to 1.5 hours per day](docs/windows-daily-limit-settings.png)
 
 After Time’s up, the visible overlay gives a gentle border pulse every few seconds. Minimize it to hide it until the next reminder.
 
@@ -92,7 +98,7 @@ For Chrome playback, run `.\install-chrome.ps1` to register the bridge and print
 
 For future updates, double-click **Update Screen Session Timer.exe** in the clone's `bin` folder. It closes the running copy with your approval, uses `update.ps1` to fast-forward and rebuild the checkout, and reopens the timer. Commit or stash any local edits before using it.
 
-If the clone has no updater executable yet, exit any running copy from the tray, run `git pull --ff-only` in the clone, and run **Build Windows.cmd** again.
+If the clone has no updater executable yet, run `git pull --ff-only` in the clone and run **Build Windows.cmd**. When this copy of the timer is already running, the build asks for the parent PIN in the timer window. It rebuilds and reopens the timer after approval. For older copies that cannot receive the prompt, use **Exit** in the tray and run the build again.
 
 If the updater asks you to reload the Chrome extension, use **Reload** on its existing card at `chrome://extensions` and refresh open video tabs. The ZIP and the clone both keep your settings under the same Windows account. [Chrome’s extension reload guide](https://developer.chrome.com/docs/extensions/get-started/tutorial/hello-world#reload-the-extension)
 

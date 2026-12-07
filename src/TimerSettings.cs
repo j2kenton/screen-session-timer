@@ -60,13 +60,16 @@ internal sealed class TimerDefaults
 
 internal static class TimerSettingsDialog
 {
+    private const int DialogWidth = 420;
+    private const int ContentWidth = DialogWidth - 32;
+
     public static DailyLimitSettings DailyLimit(DailyLimitSettings current)
     {
         using (var form = Create("Daily limit", "Total game and video time resets at midnight."))
         {
             var enabled = new CheckBox { Text = "Enable daily limit", Checked = current.Enabled,
-                Left = 16, Top = 52, Width = 333, Height = 28 };
-            var hours = Number(form, "Hours per day", 93, 0, 24, 2);
+                Left = 16, Top = 62, Width = ContentWidth, Height = 30 };
+            var hours = Number(form, "Hours per day", 107, 0, 24, 2);
             hours.DecimalPlaces = 2;
             hours.Minimum = 0.02m;
             hours.Increment = 0.25m;
@@ -87,26 +90,29 @@ internal static class TimerSettingsDialog
 
     public static BedtimeSchedule Bedtime(BedtimeSchedule current)
     {
-        using (var form = Create("Bedtime schedule", "Use the same local hours each day."))
+        using (var form = Create("Bedtime schedule", "Use local time in 24-hour format, such as 22:00."))
         {
             var enabled = new CheckBox { Text = "Enable bedtime schedule", Checked = current.Enabled,
-                Left = 16, Top = 49, Width = 333, Height = 28 };
-            var start = Time(form, "Start", 83, current.Start);
-            var end = Time(form, "End", 116, current.End);
+                Left = 16, Top = 62, Width = ContentWidth, Height = 30 };
+            var start = Time(form, "Start", 101, current.Start);
+            var end = Time(form, "End", 140, current.End);
             start.Enabled = end.Enabled = enabled.Checked;
             enabled.CheckedChanged += delegate { start.Enabled = end.Enabled = enabled.Checked; };
             form.Controls.Add(enabled);
             BedtimeSchedule result = null;
             AddButtons(form, delegate {
-                int startAt = (int)start.Value.TimeOfDay.TotalMinutes;
-                int endAt = (int)end.Value.TimeOfDay.TotalMinutes;
+                int startAt = current.Start, endAt = current.End;
+                if (enabled.Checked && (!ReadTime(start, out startAt) || !ReadTime(end, out endAt)))
+                {
+                    MessageBox.Show(form, "Enter each time in 24-hour format, such as 22:00 or 07:30.");
+                    return;
+                }
                 if (enabled.Checked && startAt == endAt)
                 {
                     MessageBox.Show(form, "Choose different start and end times.");
                     return;
                 }
-                result = enabled.Checked ? new BedtimeSchedule(true, startAt, endAt)
-                    : new BedtimeSchedule(false, current.Start, current.End);
+                result = new BedtimeSchedule(enabled.Checked, startAt, endAt);
                 form.DialogResult = DialogResult.OK;
             });
             form.ShowDialog();
@@ -119,11 +125,11 @@ internal static class TimerSettingsDialog
         using (var form = Create("Disable timer", "Disable for"))
         {
             var hours = new TextBox { Text = "1", TextAlign = HorizontalAlignment.Center, Left = 64,
-                Top = 57, Width = 62, AccessibleName = "Hours" };
-            var minus = new Button { Text = "−", Left = 16, Top = 55, Width = 40, Height = 28, AccessibleName = "Decrease hours" };
-            var plus = new Button { Text = "+", Left = 134, Top = 55, Width = 40, Height = 28, AccessibleName = "Increase hours" };
-            var unit = new Label { Text = "hours", Left = 184, Top = 59, Width = 120, Height = 24 };
-            var indefinitely = new Button { Text = "Disable until I turn it back on", Left = 16, Top = 101, Width = 333, Height = 31 };
+                Top = 66, Width = 62, AccessibleName = "Hours" };
+            var minus = new Button { Text = "−", Left = 16, Top = 62, Width = 40, Height = 32, AccessibleName = "Decrease hours" };
+            var plus = new Button { Text = "+", Left = 134, Top = 62, Width = 40, Height = 32, AccessibleName = "Increase hours" };
+            var unit = new Label { Text = "hours", Left = 184, Top = 68, Width = 120, Height = 27 };
+            var indefinitely = new Button { Text = "Disable until I turn it back on", Left = 16, Top = 116, Width = ContentWidth, Height = 34 };
             int? choice = null;
             Action<int> adjust = delegate(int change) {
                 int value;
@@ -154,8 +160,8 @@ internal static class TimerSettingsDialog
     {
         using (var form = Create("Set time remaining", "Applies immediately. The current turn keeps its time between Time’s up and sleep."))
         {
-            var minutes = Number(form, "Minutes remaining", 70, 0, TimerDefaults.MaxMinutes, seconds / 60);
-            var part = Number(form, "Seconds remaining", 108, 0, 59, seconds % 60);
+            var minutes = Number(form, "Minutes remaining", 78, 0, TimerDefaults.MaxMinutes, seconds / 60);
+            var part = Number(form, "Seconds remaining", 119, 0, 59, seconds % 60);
             int? result = null;
             AddButtons(form, delegate {
                 int total = (int)minutes.Value * 60 + (int)part.Value;
@@ -176,12 +182,12 @@ internal static class TimerSettingsDialog
     {
         using (var form = Create("Default limits", "These limits apply when a new turn starts. Enter both times in minutes."))
         {
-            form.ClientSize = new Size(365, 230);
+            form.ClientSize = new Size(DialogWidth, 264);
             var enabled = new CheckBox { Text = "Enable watch and play limit", Checked = defaults.Enabled,
-                Left = 16, Top = 55, Width = 333, Height = 28 };
+                Left = 16, Top = 62, Width = ContentWidth, Height = 30 };
             form.Controls.Add(enabled);
-            var starting = Number(form, "Time’s up after", 91, 1, TimerDefaults.MaxMinutes, defaults.StartingMinutes);
-            var sleep = Number(form, "Sleep after (total)", 129, 1, TimerDefaults.MaxMinutes, defaults.SleepAfterMinutes);
+            var starting = Number(form, "Time’s up after", 103, 1, TimerDefaults.MaxMinutes, defaults.StartingMinutes);
+            var sleep = Number(form, "Sleep after (total)", 145, 1, TimerDefaults.MaxMinutes, defaults.SleepAfterMinutes);
             starting.Enabled = sleep.Enabled = enabled.Checked;
             enabled.CheckedChanged += delegate { starting.Enabled = sleep.Enabled = enabled.Checked; };
             TimerDefaults result = null;
@@ -194,7 +200,7 @@ internal static class TimerSettingsDialog
                 result = enabled.Checked ? new TimerDefaults((int)starting.Value, (int)sleep.Value)
                     : new TimerDefaults(defaults.StartingMinutes, defaults.SleepAfterMinutes, false);
                 form.DialogResult = DialogResult.OK;
-            }, top: 183);
+            }, top: 210);
             form.ShowDialog();
             return result;
         }
@@ -203,39 +209,49 @@ internal static class TimerSettingsDialog
     private static Form Create(string title, string description)
     {
         var form = new Form {
-            Text = title, ClientSize = new Size(365, 200), FormBorderStyle = FormBorderStyle.FixedDialog,
+            Text = title, ClientSize = new Size(DialogWidth, 236), FormBorderStyle = FormBorderStyle.FixedDialog,
             StartPosition = FormStartPosition.CenterScreen, TopMost = true, MaximizeBox = false,
             MinimizeBox = false, Font = new Font("Segoe UI", 10)
         };
-        form.Controls.Add(new Label { Text = description, Left = 16, Top = 14, Width = 333, Height = 44 });
+        form.Controls.Add(new Label { Text = description, Left = 16, Top = 14, Width = ContentWidth, Height = 44 });
         return form;
     }
 
     private static NumericUpDown Number(Form form, string label, int top, int min, int max, int value)
     {
-        form.Controls.Add(new Label { Text = label, Left = 16, Top = top + 4, Width = 205, Height = 25 });
+        form.Controls.Add(new Label { Text = label, Left = 16, Top = top + 4, Width = 222, Height = 30 });
         var input = new NumericUpDown {
-            AccessibleName = label, Left = 238, Top = top, Width = 111, Height = 28,
+            AccessibleName = label, Left = 253, Top = top, Width = 151,
             Minimum = min, Maximum = max, Value = value
         };
         form.Controls.Add(input);
         return input;
     }
 
-    private static DateTimePicker Time(Form form, string label, int top, int minutes)
+    private static TextBox Time(Form form, string label, int top, int minutes)
     {
-        form.Controls.Add(new Label { Text = label, Left = 16, Top = top + 4, Width = 205, Height = 25 });
-        var picker = new DateTimePicker { AccessibleName = label, Left = 215, Top = top, Width = 134,
-            Format = DateTimePickerFormat.Custom, CustomFormat = CultureInfo.CurrentCulture.DateTimeFormat.ShortTimePattern,
-            ShowUpDown = true, Value = DateTime.Today.AddMinutes(minutes) };
-        form.Controls.Add(picker);
-        return picker;
+        form.Controls.Add(new Label { Text = label, Left = 16, Top = top + 4, Width = 222, Height = 30 });
+        var input = new TextBox { AccessibleName = label, Left = 253, Top = top, Width = 151, MaxLength = 5,
+            Text = String.Format(CultureInfo.InvariantCulture, "{0:00}:{1:00}", minutes / 60, minutes % 60),
+            TextAlign = HorizontalAlignment.Center };
+        form.Controls.Add(input);
+        return input;
     }
 
-    private static void AddButtons(Form form, Action apply, string label = "Apply", int top = 153)
+    private static bool ReadTime(TextBox input, out int minutes)
     {
-        var cancel = new Button { Text = "Cancel", Left = 259, Top = top, Width = 90, Height = 29, DialogResult = DialogResult.Cancel };
-        var submit = new Button { Text = label, Left = 161, Top = top, Width = 90, Height = 29 };
+        DateTime time;
+        bool valid = DateTime.TryParseExact(input.Text.Trim(), new[] { "HH':'mm", "H':'mm" }, CultureInfo.InvariantCulture,
+            DateTimeStyles.NoCurrentDateDefault, out time);
+        minutes = time.Hour * 60 + time.Minute;
+        if (!valid) { input.Focus(); input.SelectAll(); }
+        return valid;
+    }
+
+    private static void AddButtons(Form form, Action apply, string label = "Apply", int top = 182)
+    {
+        var cancel = new Button { Text = "Cancel", Left = 304, Top = top, Width = 100, Height = 34, DialogResult = DialogResult.Cancel };
+        var submit = new Button { Text = label, Left = 194, Top = top, Width = 100, Height = 34 };
         submit.Click += delegate { apply(); };
         form.Controls.AddRange(new Control[] { submit, cancel });
         form.AcceptButton = submit;

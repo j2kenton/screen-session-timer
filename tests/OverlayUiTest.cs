@@ -130,12 +130,40 @@ internal static class OverlayUiTest
                 Check(!toggle.Checked && !hours.Enabled, "The daily limit is independently off by default.");
                 toggle.Checked = true;
                 hours.Value = 1.5m;
+                Save(form, Path.Combine(previewDirectory, "daily-limit.png"));
             });
             automation.Start();
             var daily = TimerSettingsDialog.DailyLimit(new DailyLimitSettings(false, 120));
             if (failure != null) throw failure;
             Check(daily != null && daily.Enabled && daily.Minutes == 90,
                 "The daily limit should accept fractional hours.");
+            steps.Enqueue(form => {
+                Check(form.Text == "Bedtime schedule", "Expected the bedtime dialog.");
+                var originalFont = form.Font;
+                using (var largeFont = new Font(originalFont.FontFamily, 12.5f))
+                {
+                    form.Font = largeFont;
+                    Application.DoEvents();
+                    var start = form.Controls.OfType<TextBox>().Single(input => input.AccessibleName == "Start");
+                    var end = form.Controls.OfType<TextBox>().Single(input => input.AccessibleName == "End");
+                    Check(start.Text == "22:00" && end.Text == "07:00", "Both complete 24-hour times should be visible.");
+                    foreach (var field in new[] { start, end })
+                    {
+                        Check(form.ClientRectangle.Contains(field.Bounds)
+                            && TextRenderer.MeasureText(field.Text, field.Font).Width + 16 < field.ClientSize.Width,
+                            "The bedtime fields should fit all digits at a larger text size.");
+                    }
+                    Save(form, Path.Combine(previewDirectory, "bedtime-larger-text.png"));
+                    start.Text = "23:15";
+                    end.Text = "6:30";
+                    form.Font = originalFont;
+                }
+            });
+            automation.Start();
+            var bedtime = TimerSettingsDialog.Bedtime(new BedtimeSchedule(true, 22 * 60, 7 * 60));
+            if (failure != null) throw failure;
+            Check(bedtime != null && bedtime.Start == 23 * 60 + 15 && bedtime.End == 6 * 60 + 30,
+                "Both bedtime values should save, including a single-digit hour.");
         }
     }
 

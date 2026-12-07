@@ -407,22 +407,22 @@ internal sealed class ParentPin
         using (var form = new Form())
         {
             form.Text = title;
-            form.ClientSize = new Size(350, confirm ? 165 : 126);
+            form.ClientSize = new Size(420, confirm ? 190 : 148);
             form.FormBorderStyle = FormBorderStyle.FixedDialog;
             form.StartPosition = FormStartPosition.CenterScreen;
             form.MinimizeBox = false;
             form.MaximizeBox = false;
             form.TopMost = true;
             form.Font = new Font("Segoe UI", 10);
-            form.Controls.Add(new Label { Text = instruction, Left = 16, Top = 14, Width = 318, Height = 24 });
-            var first = new TextBox { Left = 16, Top = 44, Width = 318, MaxLength = 12, UseSystemPasswordChar = true };
+            form.Controls.Add(new Label { Text = instruction, Left = 16, Top = 14, Width = 388, Height = 42 });
+            var first = new TextBox { Left = 16, Top = 59, Width = 388, MaxLength = 12, UseSystemPasswordChar = true };
             var second = new TextBox {
-                Left = 16, Top = 81, Width = 318, MaxLength = 12, UseSystemPasswordChar = true,
+                Left = 16, Top = 98, Width = 388, MaxLength = 12, UseSystemPasswordChar = true,
                 Visible = confirm, AccessibleName = "Confirm parent PIN"
             };
             first.AccessibleName = "Parent PIN";
-            var cancel = new Button { Text = "Cancel", Left = 244, Top = confirm ? 121 : 82, Width = 90, DialogResult = DialogResult.Cancel };
-            var submit = new Button { Text = confirm ? "Set PIN" : "Continue", Left = 146, Top = cancel.Top, Width = 90 };
+            var cancel = new Button { Text = "Cancel", Left = 304, Top = confirm ? 139 : 98, Width = 100, Height = 34, DialogResult = DialogResult.Cancel };
+            var submit = new Button { Text = confirm ? "Set PIN" : "Continue", Left = 194, Top = cancel.Top, Width = 100, Height = 34 };
             submit.Click += delegate {
                 if (!System.Text.RegularExpressions.Regex.IsMatch(first.Text, @"^[0-9]{4,12}$"))
                     MessageBox.Show(form, "Enter a PIN with 4 to 12 digits.");
