@@ -81,6 +81,8 @@ A five-minute break resets the session. Roblox and Chrome share the countdown, a
 
 The cutoff requests sleep for the whole PC. The test suite simulates sleep, so verify the sleep and wake behavior on the PC where you plan to use it. Configure Windows to require sign-in after waking if you want an adult to unlock it. The parent PIN protects the timer’s own controls. [Microsoft’s wake sign-in guide](https://support.microsoft.com/en-us/windows/security/securing-your-device)
 
+After a session cutoff, a confirmed Windows wake and unlock starts a fresh turn automatically. If Windows cannot confirm both, the turn stays expired. The overlay points to **Start new turn** in the tray and requests sleep again if tracked activity is still running after the one-minute reminder. The daily budget and bedtime deadline still apply.
+
 Roblox detection uses the game process’s local network activity and can vary across builds and experiences. The Chrome extension reports the service name and playback state to the desktop app. The app stores its PIN hash, preferences, and activity log under `%LOCALAPPDATA%\RobloxTimerMvp` on the PC.
 
 ### Build and update from a local clone

@@ -42,6 +42,120 @@ internal sealed class NextTurn
     }
 }
 
+internal sealed class SessionCutoff
+{
+    private const double RetrySeconds = 60;
+    private double sleepAt, noticeUntil;
+    private bool attempted, accepted, resumed, unlocked;
+
+    public bool Pending { get; private set; }
+    public bool CanRestart { get { return Pending && accepted && resumed && unlocked; } }
+    public bool SleepFailed { get { return attempted && !accepted; } }
+
+    public void Start(double now)
+    {
+        Pending = true;
+        attempted = accepted = resumed = unlocked = false;
+        sleepAt = now + 0.25;
+        noticeUntil = now + 10;
+    }
+
+    public void Clear() { Pending = false; }
+    public double UntilSleep(double now) { return Math.Max(0, sleepAt - now); }
+    public bool ShowNotice(double now) { return now < noticeUntil; }
+
+    public bool ShouldSleep(double now, bool active, bool locked)
+    {
+        return Pending && !CanRestart && active && !locked && now >= sleepAt;
+    }
+
+    public void BeginSleep()
+    {
+        attempted = true;
+        accepted = resumed = unlocked = false;
+    }
+
+    public void CompleteSleep(double now, bool success)
+    {
+        accepted = success;
+        sleepAt = now + RetrySeconds;
+        noticeUntil = now + 10;
+    }
+
+    public void Resume(double now)
+    {
+        if (!Pending || !attempted || resumed) return;
+        resumed = true;
+        sleepAt = Math.Max(sleepAt, now + RetrySeconds);
+        noticeUntil = now + 10;
+    }
+
+    public void Unlock(double now)
+    {
+        if (!Pending) return;
+        if (attempted && !unlocked)
+        {
+            unlocked = true;
+            sleepAt = Math.Max(sleepAt, now + RetrySeconds);
+        }
+        noticeUntil = now + 10;
+    }
+}
+
+internal sealed class WindowsSessionEvents : NativeWindow, IDisposable
+{
+    private const int PowerBroadcast = 0x0218, SessionChange = 0x02B1;
+    private const int ResumeAutomatic = 0x12, ResumeFromSuspend = 0x07;
+    private const int SessionLock = 0x07, SessionUnlock = 0x08;
+    private readonly Action resumed;
+    private readonly Action<bool> lockChanged;
+    private readonly bool sessionNotification;
+    private readonly IntPtr powerNotification;
+
+    public WindowsSessionEvents(Action resumed, Action<bool> lockChanged, Action<string> log)
+    {
+        this.resumed = resumed;
+        this.lockChanged = lockChanged;
+        CreateHandle(new CreateParams { Caption = "Screen Session Timer system events" });
+        sessionNotification = WTSRegisterSessionNotification(Handle, 0);
+        if (!sessionNotification) log("Could not register for Windows session unlock notifications.");
+        try { powerNotification = RegisterSuspendResumeNotification(Handle, 0); }
+        catch (EntryPointNotFoundException) { }
+    }
+
+    protected override void WndProc(ref Message message)
+    {
+        if (message.Msg == PowerBroadcast && (message.WParam.ToInt32() == ResumeAutomatic || message.WParam.ToInt32() == ResumeFromSuspend))
+        {
+            resumed();
+            message.Result = new IntPtr(1);
+            return;
+        }
+        if (message.Msg == SessionChange && (message.WParam.ToInt32() == SessionLock || message.WParam.ToInt32() == SessionUnlock))
+            lockChanged(message.WParam.ToInt32() == SessionLock);
+        base.WndProc(ref message);
+    }
+
+    public void Dispose()
+    {
+        if (powerNotification != IntPtr.Zero) UnregisterSuspendResumeNotification(powerNotification);
+        if (sessionNotification) WTSUnRegisterSessionNotification(Handle);
+        DestroyHandle();
+    }
+
+    [DllImport("wtsapi32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool WTSRegisterSessionNotification(IntPtr window, int flags);
+    [DllImport("wtsapi32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool WTSUnRegisterSessionNotification(IntPtr window);
+    [DllImport("user32.dll")]
+    private static extern IntPtr RegisterSuspendResumeNotification(IntPtr window, int flags);
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool UnregisterSuspendResumeNotification(IntPtr notification);
+}
+
 internal sealed class SessionTimer
 {
     private sealed class Warning
@@ -454,6 +568,8 @@ internal sealed class TimerApp : ApplicationContext
     private readonly Bitmap parentLockIcon = CreateParentLockIcon();
     private readonly ContextMenuStrip menu = new ContextMenuStrip();
     private readonly SessionTimer session;
+    private readonly SessionCutoff sessionCutoff = new SessionCutoff();
+    private readonly WindowsSessionEvents windowsEvents;
     private readonly ParentPin pin;
     private readonly string logPath;
     private readonly string chromeDirectory;
@@ -472,8 +588,7 @@ internal sealed class TimerApp : ApplicationContext
     private PlayerState state, robloxState, candidate;
     private string chromeSite = "";
     private bool lastActivityWasChrome;
-    private string sleepStatus;
-    private double sleepAt = -1;
+    private bool screenLocked;
     private double nextOverduePulse;
     private TimerDefaults defaults;
     private bool editingTime;
@@ -529,7 +644,7 @@ internal sealed class TimerApp : ApplicationContext
         menu.ShowCheckMargin = true;
         var hideOverlay = new ToolStripMenuItem("Hide overlay for 5 minutes", null, delegate {
             visibility.HideForFiveMinutes(clock.Elapsed.TotalSeconds);
-            if (String.IsNullOrEmpty(session.Message) && sleepStatus == null) overlay.Hide();
+            if (String.IsNullOrEmpty(session.Message) && !sessionCutoff.Pending) overlay.Hide();
             if (preferences.Sounds != AlertSounds.Off) sounds.Click();
             if (preview) Log("Overlay hidden for 5 minutes");
         });
@@ -592,6 +707,13 @@ internal sealed class TimerApp : ApplicationContext
             AddParentMenuItems(changePin, startup);
         }
         AddParentMenuItems(new ToolStripMenuItem("Exit", null, delegate { if (Authorize()) ExitThread(); }));
+        windowsEvents = new WindowsSessionEvents(
+            delegate { sessionCutoff.Resume(clock.Elapsed.TotalSeconds); },
+            delegate(bool locked) {
+                screenLocked = locked;
+                if (locked) overlay.Hide();
+                else sessionCutoff.Unlock(clock.Elapsed.TotalSeconds);
+            }, Log);
         tray.Visible = true;
         polling.Tick += delegate { Tick(); };
         polling.Start();
@@ -644,8 +766,7 @@ internal sealed class TimerApp : ApplicationContext
         session.Reset(clock.Elapsed.TotalSeconds, alreadyPlaying, alreadyPlaying && robloxState == PlayerState.Playing);
         lastActivityWasChrome = alreadyPlaying && chromeSite != "";
         visibility.ShowNow();
-        sleepStatus = null;
-        sleepAt = -1;
+        sessionCutoff.Clear();
     }
 
     private void ChangeTrackingDisable()
@@ -690,8 +811,7 @@ internal sealed class TimerApp : ApplicationContext
             if (!remaining.HasValue) return;
             if (speech != null) speech.SpeakAsyncCancelAll();
             session.SetRemaining(clock.Elapsed.TotalSeconds, remaining.Value);
-            sleepStatus = null;
-            sleepAt = -1;
+            sessionCutoff.Clear();
             Log("Parent set remaining time to " + FormatClock(remaining.Value));
         }
         finally { editingTime = false; }
@@ -872,26 +992,33 @@ internal sealed class TimerApp : ApplicationContext
             chromeSite = site;
             Log(site == "" ? "Chrome playback stopped" : "Chrome playback: " + ChromePlayback.DisplayName(site));
         }
-        bool chromePlaying = site != "";
-        state = chromePlaying ? PlayerState.Playing : robloxState;
+        bool chromePlaying = site != "" && !screenLocked;
+        state = screenLocked ? PlayerState.Closed : chromePlaying ? PlayerState.Playing : robloxState;
+        if (sessionCutoff.CanRestart)
+        {
+            nextTurn.StartNow();
+            ResetTurn(state == PlayerState.Playing);
+            Log("Windows woke and was unlocked after the session cutoff. Started a new turn.");
+        }
         var wall = DateTimeOffset.Now;
         bool active = state == PlayerState.Playing;
         var daily = UpdateDaily(active, wall, now);
         var bedtimeNotice = GetBedtimeNotice(active, wall);
         bool trackingWatchLimit = defaults.Enabled && nextTurn.CanTrack(state);
-        if (trackingWatchLimit)
+        if (trackingWatchLimit && !sessionCutoff.Pending)
         {
             if (state == PlayerState.Playing) lastActivityWasChrome = chromePlaying;
-            session.Update(state, now, robloxState, chromePlaying);
+            session.Update(state, now, screenLocked ? PlayerState.Closed : robloxState, chromePlaying);
+            if (session.SleepRequested)
+            {
+                sessionCutoff.Start(now);
+                Log("Session sleep cutoff reached");
+            }
         }
-        if (trackingWatchLimit && session.SleepRequested)
-        {
-            sleepAt = now + 0.25;
-            sleepStatus = preview && !realSleepTest ? "Test complete · Sleep simulated" : "Computer is going to sleep";
-        }
-        if (!active) { cutoffRetryAt = 0; sleepAt = -1; }
-        var watch = active && trackingWatchLimit && (!session.Finished || sleepAt >= 0)
-            ? new LimitNotice(LimitKind.Session, 0, session.UntilTimeUp, session.SecondsUntilSleep) : null;
+        if (!active) cutoffRetryAt = 0;
+        var watch = active && trackingWatchLimit
+            ? new LimitNotice(LimitKind.Session, 0, session.UntilTimeUp,
+                sessionCutoff.Pending ? sessionCutoff.UntilSleep(now) : session.SecondsUntilSleep) : null;
         if (watch == null && daily == null && bedtimeNotice != null && !bedtimeNotice.Grace && bedtimeNotice.Remaining > 600)
             bedtimeNotice = null;
         var selected = LimitNotice.Earlier(LimitNotice.Earlier(watch, bedtimeNotice), daily);
@@ -903,12 +1030,15 @@ internal sealed class TimerApp : ApplicationContext
         if (displayedLimit != null) overlay.Hide();
         displayedLimit = null;
         if (!trackingWatchLimit) return;
+        if (sessionCutoff.Pending)
+        {
+            ShowSessionCutoff(window, now, active);
+            return;
+        }
 
         string elapsed = FormatClock((int)session.Elapsed);
         if (!String.IsNullOrEmpty(session.Event)) Log(session.Event + " at " + elapsed);
-        if (!session.Finished) sleepStatus = null;
-
-        string warning = sleepStatus ?? session.Message;
+        string warning = session.Message;
         bool alert = !String.IsNullOrEmpty(warning);
         bool critical = session.Countdown > 0 || session.Finished;
         bool overdue = session.TimeUp && !session.Finished && state == PlayerState.Playing;
@@ -949,10 +1079,26 @@ internal sealed class TimerApp : ApplicationContext
             if (preview) Log("Visual alert: " + session.Alert + (spoken ? " with speech" : TimerSounds.ShouldPlay(preferences.Sounds, session.Alert) ? " with sound" : ""));
         }
 
-        if (sleepAt >= 0 && now >= sleepAt && !editingTime)
+    }
+
+    private void ShowSessionCutoff(IntPtr window, double now, bool active)
+    {
+        if (screenLocked || (!active && !sessionCutoff.ShowNotice(now)))
         {
-            sleepAt = -1;
-            sleepStatus = RequestSleep("Time is up");
+            overlay.Hide();
+            return;
+        }
+        int remaining = (int)Math.Ceiling(sessionCutoff.UntilSleep(now));
+        string message = active && remaining > 0 ? "Parent: Start new turn · Sleep in " + remaining + "s"
+            : "Parent: Start new turn from the tray";
+        if (sessionCutoff.SleepFailed)
+            message = preview && !realSleepTest ? "Test complete · Sleep simulated" : "Sleep failed. Parent: Start new turn";
+        overlay.Display(window, "Time’s up", message, true, false);
+        if (!editingTime && sessionCutoff.ShouldSleep(now, active, screenLocked))
+        {
+            sessionCutoff.BeginSleep();
+            bool accepted = RequestSleep();
+            sessionCutoff.CompleteSleep(clock.Elapsed.TotalSeconds, accepted);
         }
     }
 
@@ -1026,28 +1172,28 @@ internal sealed class TimerApp : ApplicationContext
         }
         if (limit.Grace && limit.Remaining == 0 && now >= cutoffRetryAt && !editingTime)
         {
-            RequestSleep(name);
+            RequestSleep();
             cutoffRetryAt = clock.Elapsed.TotalSeconds + 10;
         }
     }
-    private string RequestSleep(string status)
+    private bool RequestSleep()
     {
         if (preview && !realSleepTest)
         {
             Log("Sleep simulated");
-            return "Test complete · Sleep simulated";
+            return false;
         }
         try
         {
             Log("Calling Windows sleep");
             WindowsSleep.Suspend();
             Log("Windows accepted the sleep request");
-            return status;
+            return true;
         }
         catch (Win32Exception error)
         {
             Log("Sleep failed: " + error.Message);
-            return "Sleep failed. Check Windows power settings.";
+            return false;
         }
     }
 
@@ -1063,6 +1209,7 @@ internal sealed class TimerApp : ApplicationContext
         polling.Stop();
         UpdateDaily(false, DateTimeOffset.Now, clock.Elapsed.TotalSeconds);
         polling.Dispose();
+        windowsEvents.Dispose();
         requestUpdate.Dispose();
         declineUpdate.Dispose();
         tray.Visible = false;
@@ -1183,6 +1330,41 @@ internal static class Program
             "Each alert should fire once in order");
         Assert(timer.Finished && timer.Elapsed == 4200 && firstCountdown == 10 && sleeps == 1,
             "The 10-second countdown must end in one sleep request at 70 minutes");
+        var cutoff = new SessionCutoff();
+        cutoff.Start(4200);
+        cutoff.Resume(4200);
+        cutoff.Unlock(4200);
+        Assert(!cutoff.CanRestart && !cutoff.ShouldSleep(4200.1, true, false), "Earlier Windows events cannot renew an expired turn");
+        Assert(cutoff.ShouldSleep(4201, true, false) && !cutoff.ShouldSleep(4201, false, false),
+            "The app requests sleep only when a tracked activity is still running");
+        cutoff.BeginSleep();
+        cutoff.CompleteSleep(4201, true);
+        cutoff.Resume(4250);
+        cutoff.Resume(4251);
+        Assert(!cutoff.CanRestart && !cutoff.ShouldSleep(4309, true, false)
+            && cutoff.ShouldSleep(4310, true, false) && !cutoff.ShouldSleep(4310, true, true),
+            "A wake alone does not renew the turn, and an unlocked desktop gets a one-minute reminder window");
+        cutoff.Unlock(4265);
+        Assert(cutoff.CanRestart && !cutoff.ShouldSleep(4310, true, false), "An unlock after waking can start a new turn");
+        timer.Reset(4265, true);
+        timer.Update(PlayerState.Playing, 4266);
+        Assert(!timer.Finished && timer.SecondsRemaining == 3599, "Playback after a confirmed wake counts against a fresh session");
+        cutoff.Clear();
+        Assert(!cutoff.Pending && !cutoff.CanRestart, "A parent reset or fresh turn clears the cutoff state");
+        cutoff.Start(5000);
+        cutoff.BeginSleep();
+        cutoff.Unlock(5002);
+        Assert(!cutoff.CanRestart && !cutoff.ShouldSleep(5061, true, false),
+            "An unlock alone does not renew the turn and gives time to read the fallback notice");
+        cutoff.Resume(5003);
+        Assert(!cutoff.CanRestart, "Events can arrive before Windows returns from the sleep request");
+        cutoff.CompleteSleep(5003, false);
+        Assert(cutoff.SleepFailed && !cutoff.CanRestart && cutoff.ShowNotice(5006), "A failed sleep keeps the turn expired");
+        cutoff.BeginSleep();
+        cutoff.Unlock(5064);
+        cutoff.Resume(5065);
+        cutoff.CompleteSleep(5065, true);
+        Assert(cutoff.CanRestart, "Wake and unlock can be delivered in either order during a successful attempt");
         string pinPath = log + ".test-pin";
         try
         {
