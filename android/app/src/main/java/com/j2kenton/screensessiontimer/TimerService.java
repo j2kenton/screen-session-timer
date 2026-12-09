@@ -6,6 +6,7 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.graphics.drawable.Icon;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -22,6 +23,16 @@ import java.time.temporal.ChronoUnit;
 import java.util.EnumMap;
 
 public final class TimerService extends AccessibilityService {
+    public static final class RestoreOverlayReceiver extends BroadcastReceiver {
+        @Override public void onReceive(Context context, Intent intent) {
+            TimerService service = connected();
+            if (service != null && service.preferences.overlay()) {
+                service.overlay.restore();
+                service.refresh();
+            }
+        }
+    }
+
     private static final String STATUS_CHANNEL = "timer_status";
     private static final String WARNING_CHANNEL = "timer_warnings";
     private static final String SPOKEN_WARNING_CHANNEL = "spoken_timer_warnings";
@@ -59,6 +70,7 @@ public final class TimerService extends AccessibilityService {
     private long notifiedDeadline = -1;
     private long notifiedRemaining = -1;
     private Countdown notifiedCountdown;
+    private boolean notifiedCanRestore;
 
     static TimerService connected() {
         return connected;
@@ -378,12 +390,21 @@ public final class TimerService extends AccessibilityService {
         boolean counting = kind != Countdown.WATCH_LIMIT || session.isRunning();
         long deadline = counting ? now + remaining : -1;
         long pausedRemaining = counting ? -1 : remaining;
-        if (deadline == notifiedDeadline && pausedRemaining == notifiedRemaining && kind == notifiedCountdown) return;
+        boolean canRestore = preferences.overlay() && overlay.isSnoozed(now);
+        if (deadline == notifiedDeadline && pausedRemaining == notifiedRemaining && kind == notifiedCountdown
+                && canRestore == notifiedCanRestore) return;
         notifiedDeadline = deadline;
         notifiedRemaining = pausedRemaining;
         notifiedCountdown = kind;
+        notifiedCanRestore = canRestore;
 
         Notification.Builder notification = notification(STATUS_CHANNEL).setOngoing(true).setOnlyAlertOnce(true);
+        if (canRestore) {
+            Intent restore = new Intent(this, RestoreOverlayReceiver.class);
+            PendingIntent action = PendingIntent.getBroadcast(this, 0, restore, PendingIntent.FLAG_IMMUTABLE);
+            notification.addAction(new Notification.Action.Builder(
+                    Icon.createWithResource(this, R.drawable.ic_timer), "Show overlay now", action).build());
+        }
         if (counting) {
             String title;
             switch (kind) {

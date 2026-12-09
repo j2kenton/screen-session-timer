@@ -8,8 +8,11 @@ final class OverlaySnooze {
         until = now + DURATION_MS;
     }
 
-    boolean isHidden(long now, boolean warning) {
-        if (warning) until = 0;
+    void restore() {
+        until = 0;
+    }
+
+    boolean isHidden(long now) {
         return now < until;
     }
 }

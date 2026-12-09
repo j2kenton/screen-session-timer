@@ -28,6 +28,8 @@
             android:taskAffinity="com.j2kenton.screensessiontimer.overlay"
             android:excludeFromRecents="true" />
 
+        <receiver android:name=".TimerService$RestoreOverlayReceiver" android:exported="false" />
+
         <service android:name=".TimerService" android:exported="true"
             android:label="@string/app_name" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>

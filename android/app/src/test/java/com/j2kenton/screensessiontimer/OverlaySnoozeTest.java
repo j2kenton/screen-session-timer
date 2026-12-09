@@ -9,14 +9,16 @@ public final class OverlaySnoozeTest {
     @Test public void countdownReturnsAfterFiveMinutes() {
         OverlaySnooze snooze = new OverlaySnooze();
         snooze.start(1_000);
-        assertTrue(snooze.isHidden(300_999, false));
-        assertFalse(snooze.isHidden(301_000, false));
+        assertTrue(snooze.isHidden(300_999));
+        assertFalse(snooze.isHidden(301_000));
     }
 
-    @Test public void warningEndsSnoozeForSubsequentUpdates() {
+    @Test public void restoringEndsSnoozeUntilAnotherSwipe() {
         OverlaySnooze snooze = new OverlaySnooze();
         snooze.start(1_000);
-        assertFalse(snooze.isHidden(2_000, true));
-        assertFalse(snooze.isHidden(3_000, false));
+        snooze.restore();
+        assertFalse(snooze.isHidden(2_000));
+        snooze.start(3_000);
+        assertTrue(snooze.isHidden(4_000));
     }
 }

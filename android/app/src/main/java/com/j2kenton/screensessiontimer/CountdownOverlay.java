@@ -51,7 +51,8 @@ final class CountdownOverlay {
 
     void show(String text, boolean overdue, boolean newWarning, boolean finalWarning) {
         this.finalWarning = finalWarning;
-        if (snooze.isHidden(SystemClock.elapsedRealtime(), newWarning || finalWarning)) return;
+        if (newWarning || finalWarning) restore();
+        if (isSnoozed(SystemClock.elapsedRealtime())) return;
         if (attachFailed) return;
         if (label == null && !attach()) return;
         if (!text.contentEquals(label.getText())) {
@@ -59,6 +60,14 @@ final class CountdownOverlay {
             label.setContentDescription(text + ". Tap for parent controls.");
         }
         background.setColor(overdue ? Color.rgb(100, 52, 25) : Color.rgb(19, 52, 50));
+    }
+
+    boolean isSnoozed(long now) {
+        return snooze.isHidden(now);
+    }
+
+    void restore() {
+        snooze.restore();
     }
 
     private boolean attach() {

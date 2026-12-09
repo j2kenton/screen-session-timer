@@ -130,7 +130,7 @@ Turn on **Speak reminders** on the main screen to read warnings aloud using an i
 
 Swipe the small countdown left, right, up, down, or diagonally to move it to another corner. A drag into the middle sends it to the opposite corner. The timer remembers its position. Tap the countdown for **Parent controls**, and use Back to return to the game or video. To hide the overlay, turn off **Show countdown over tracked apps** under **Limits and countdown**. The timer stays available in the notification shade.
 
-Swipe the countdown outward toward its screen edge to hide it for five minutes or until the next warning, whichever comes first. Time keeps counting, and the countdown is visible for the final warning.
+Swipe the countdown outward toward its screen edge to hide it for five minutes or until the next warning, whichever comes first. To bring it back early, swipe down and tap **Show overlay now** on the countdown notification. Expand the notification if needed. Time keeps counting while the overlay is hidden.
 
 ### If Android blocks Accessibility setup
 
