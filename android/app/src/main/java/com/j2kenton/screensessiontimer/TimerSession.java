@@ -78,6 +78,12 @@ final class TimerSession {
         if (pausedAt != NOT_SET) pausedAt = now;
     }
 
+    void applyLimits(int softMinutes, int hardMinutes, long now) {
+        defaultSoft = softMinutes * MINUTE_MS;
+        defaultHard = hardMinutes * MINUTE_MS;
+        schedule(defaultSoft, defaultHard, elapsed(now), false);
+    }
+
     long remaining(long now) { return Math.max(0, soft - elapsed(now)); }
     long lockRemaining(long now) { return Math.max(0, hard - elapsed(now)); }
     boolean breakFinished(long now) { return pausedAt != NOT_SET && now - pausedAt >= BREAK_MS; }

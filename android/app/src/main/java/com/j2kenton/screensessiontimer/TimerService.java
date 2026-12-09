@@ -42,11 +42,12 @@ public final class TimerService extends AccessibilityService {
     private static final long SCREEN_OFF_POLL_MS = 12_000;
     private static TimerService connected;
 
-    private enum Countdown { WATCH_LIMIT, BEDTIME_START, BEDTIME_LOCK, DAILY_REMAINING, DAILY_LOCK }
+    private enum Countdown { WATCH_LIMIT, SESSION_CUTOFF, BEDTIME_START, BEDTIME_LOCK, DAILY_REMAINING, DAILY_LOCK }
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable updateTimer = this::refresh;
     private final TimerSession session = new TimerSession();
+    private final SessionCutoff sessionCutoff = new SessionCutoff();
     private final BroadcastReceiver display = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             refresh();
@@ -62,8 +63,7 @@ public final class TimerService extends AccessibilityService {
     private PowerManager power;
     private KeyguardManager keyguard;
     private ForegroundApp foreground;
-    private String result;
-    private boolean waitForExit;
+    private boolean cutoffWarningShown;
     private final EnumMap<LimitNotice.Kind, LimitNotice> limitWarnings = new EnumMap<>(LimitNotice.Kind.class);
     private boolean showingOtherLimit;
     private long cutoffRetryAt;
@@ -157,10 +157,22 @@ public final class TimerService extends AccessibilityService {
         settingsChanged();
     }
 
+    void sessionLimitsChanged() {
+        if (session.isArmed()) {
+            long now = SystemClock.elapsedRealtime();
+            spoken.stop();
+            session.applyLimits(preferences.soft(), preferences.hard(), now);
+            if (session.lockRemaining(now) > 0) sessionCutoff.clear();
+        }
+        settingsChanged();
+    }
+
     void setRemaining(int minutes) {
         if (!session.isArmed()) return;
         spoken.stop();
-        session.setRemaining(minutes, SystemClock.elapsedRealtime());
+        long now = SystemClock.elapsedRealtime();
+        session.setRemaining(minutes, now);
+        if (session.lockRemaining(now) > 0) sessionCutoff.clear();
         refresh();
     }
 
@@ -170,14 +182,18 @@ public final class TimerService extends AccessibilityService {
     }
 
     private void resetForNextApp() {
-        result = null;
-        waitForExit = false;
         foreground.reset(0);
         clearSession();
     }
 
     private void clearSession() {
         session.stop();
+        sessionCutoff.clear();
+        cutoffWarningShown = false;
+        clearCountdown();
+    }
+
+    private void clearCountdown() {
         spoken.stop();
         overlay.hide();
         notifications.cancel(STATUS_NOTIFICATION);
@@ -188,9 +204,10 @@ public final class TimerService extends AccessibilityService {
     }
 
     boolean isArmed() { return session.isArmed(); }
+    boolean sessionExpired() { return sessionCutoff.pending(); }
 
     String status() {
-        if (result != null) return result;
+        if (sessionExpired()) return "Time’s up. Use Parent controls to start a new turn.";
         if (!session.isArmed()) return "Starts automatically in tracked apps";
         if (session.isRunning() && remaining() == 0) return "Time’s up. Time to stop.";
         if (session.isRunning()) return "Counting tracked app time";
@@ -198,11 +215,14 @@ public final class TimerService extends AccessibilityService {
     }
 
     long remaining() {
-        if (result == null && !session.isArmed()) return preferences.soft() * TimerSession.MINUTE_MS;
-        return result == null ? session.remaining(SystemClock.elapsedRealtime()) : 0;
+        if (!session.isArmed()) return preferences.soft() * TimerSession.MINUTE_MS;
+        return session.remaining(SystemClock.elapsedRealtime());
     }
 
-    long timeToLock() { return session.lockRemaining(SystemClock.elapsedRealtime()); }
+    long timeToLock() {
+        long now = SystemClock.elapsedRealtime();
+        return sessionExpired() ? sessionCutoff.remaining(now) : session.lockRemaining(now);
+    }
 
     private boolean setupComplete() {
         return ForegroundApp.hasAccess(this) && notifications.areNotificationsEnabled();
@@ -219,8 +239,6 @@ public final class TimerService extends AccessibilityService {
             updateDaily(false, localNow, wallTime, now);
             if (session.isArmed() || showingOtherLimit) clearSession();
             cutoffRetryAt = 0;
-            waitForExit = false;
-            result = null;
             if (disabledUntil != TimerPreferences.UNTIL_ENABLED) {
                 handler.postDelayed(updateTimer, Math.min(disabledUntil - wallTime, SCREEN_OFF_POLL_MS));
             }
@@ -230,7 +248,8 @@ public final class TimerService extends AccessibilityService {
         boolean visible = interactive && !keyguard.isKeyguardLocked();
         if (!setupComplete()) {
             updateDaily(false, localNow, wallTime, now);
-            if (session.isArmed() || showingOtherLimit) clearSession();
+            if (sessionExpired()) clearCountdown();
+            else if (session.isArmed() || showingOtherLimit) clearSession();
             cutoffRetryAt = 0;
             foreground.reset(0);
             schedulePoll(interactive, -1);
@@ -240,8 +259,9 @@ public final class TimerService extends AccessibilityService {
         boolean watchLimit = preferences.watchLimit();
         if (!watchLimit) {
             if (session.isArmed()) clearSession();
-            waitForExit = false;
-            result = null;
+        }
+        if (sessionExpired() && sessionCutoff.observe(now, visible, keyguard.isDeviceSecure(), keyguard.isDeviceLocked())) {
+            clearSession();
         }
         String app = visible ? foreground.read() : null;
         boolean active = tracked.contains(app);
@@ -251,17 +271,16 @@ public final class TimerService extends AccessibilityService {
             if (visible && app != null) cutoffRetryAt = 0;
             else if (!visible && cutoffRetryAt > 0) cutoffRetryAt = -1;
         }
-        if (waitForExit && app != null && !active) {
-            result = null;
-            waitForExit = false;
+        if (!sessionExpired()) {
+            if (session.breakFinished(now)) clearSession();
+            if (watchLimit && !session.isArmed() && active) beginSession(false);
+            session.update(active, now);
         }
-
-        if (session.breakFinished(now)) clearSession();
-        if (watchLimit && !session.isArmed() && active && !waitForExit) beginSession(false);
-        session.update(active, now);
         long remaining = session.remaining(now);
         long lockRemaining = session.lockRemaining(now);
-        LimitNotice watch = session.isRunning() ? new LimitNotice(LimitNotice.Kind.SESSION, 0, remaining, lockRemaining) : null;
+        LimitNotice watch = active && sessionExpired()
+                ? new LimitNotice(LimitNotice.Kind.SESSION, 0, 0, sessionCutoff.remaining(now))
+                : session.isRunning() ? new LimitNotice(LimitNotice.Kind.SESSION, 0, remaining, lockRemaining) : null;
         if (watch == null && daily == null && bedtime != null && !bedtime.grace
                 && bedtime.remaining > 10 * TimerSession.MINUTE_MS) bedtime = null;
         LimitNotice selected = LimitNotice.earlier(LimitNotice.earlier(watch, bedtime), daily);
@@ -283,12 +302,12 @@ public final class TimerService extends AccessibilityService {
         }
 
         if (session.isRunning() && lockRemaining == 0) {
-            clearSession();
-            waitForExit = true;
-            result = performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
-                    ? "Session ended. Screen lock requested."
-                    : "Session ended. Android did not accept the lock request.";
-            schedulePoll(interactive, -1);
+            session.update(false, now);
+            cutoffWarningShown = false;
+            sessionCutoff.start(now);
+        }
+        if (sessionExpired()) {
+            showSessionCutoff(now, interactive, active);
             return;
         }
 
@@ -303,6 +322,25 @@ public final class TimerService extends AccessibilityService {
         } else overlay.hide();
         showCountdown(now, overdue ? lockRemaining : remaining, overdue, Countdown.WATCH_LIMIT);
         schedulePoll(interactive, session.nextUpdateIn(now));
+    }
+
+    private void showSessionCutoff(long now, boolean interactive, boolean active) {
+        long remaining = active ? sessionCutoff.remaining(now) : 0;
+        boolean reminder = active && remaining > 0 && !cutoffWarningShown;
+        if (reminder) {
+            cutoffWarningShown = true;
+            postReminder("Time’s up. Use Parent controls to start a new turn. The phone will lock if you keep watching or playing.");
+        }
+        if (active && preferences.overlay()) {
+            overlay.show("Time’s up · " + TimerSession.format(remaining) + " to lock", true,
+                    reminder, remaining <= TimerSession.WARNING_MS);
+        } else overlay.hide();
+        showCountdown(now, remaining, true, Countdown.SESSION_CUTOFF);
+        if (active && remaining == 0) {
+            sessionCutoff.lockRequested(now, performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN));
+            cutoffWarningShown = false;
+        }
+        schedulePoll(interactive, remaining > 0 ? remaining : -1);
     }
 
     private LimitNotice updateDaily(boolean active, LocalDateTime local, long wall, long now) {
@@ -387,7 +425,8 @@ public final class TimerService extends AccessibilityService {
     }
 
     private void showCountdown(long now, long remaining, boolean overdue, Countdown kind) {
-        boolean counting = kind != Countdown.WATCH_LIMIT || session.isRunning();
+        boolean counting = kind == Countdown.WATCH_LIMIT ? session.isRunning()
+                : kind != Countdown.SESSION_CUTOFF || remaining > 0;
         long deadline = counting ? now + remaining : -1;
         long pausedRemaining = counting ? -1 : remaining;
         boolean canRestore = preferences.overlay() && overlay.isSnoozed(now);
@@ -408,18 +447,22 @@ public final class TimerService extends AccessibilityService {
         if (counting) {
             String title;
             switch (kind) {
+                case SESSION_CUTOFF: title = "Session ended · time until lock"; break;
                 case BEDTIME_START: title = "Time until bedtime"; break;
                 case BEDTIME_LOCK: title = "Bedtime · time until lock"; break;
                 case DAILY_REMAINING: title = "Daily screen time remaining"; break;
                 case DAILY_LOCK: title = "Daily limit · time until lock"; break;
                 default: title = overdue ? "Session limit · time until lock" : "Screen time remaining";
             }
-            String description = kind == Countdown.BEDTIME_START ? "A ten-minute grace period starts at bedtime."
+            String description = kind == Countdown.SESSION_CUTOFF ? "Use Parent controls to start a new turn."
+                    : kind == Countdown.BEDTIME_START ? "A ten-minute grace period starts at bedtime."
                     : kind == Countdown.DAILY_REMAINING ? "Shared game and video time left today."
                     : overdue ? "Your phone locks at zero." : "Time until it’s time to stop.";
             notification.setContentTitle(title).setContentText(description)
                     .setWhen(System.currentTimeMillis() + remaining).setShowWhen(true)
                     .setUsesChronometer(true).setChronometerCountDown(true);
+        } else if (kind == Countdown.SESSION_CUTOFF) {
+            notification.setContentTitle("Session ended").setContentText("Use Parent controls to start a new turn.");
         } else {
             notification.setContentTitle("Screen time paused")
                     .setContentText(TimerSession.format(remaining) + (overdue ? " until lock" : " remaining"));

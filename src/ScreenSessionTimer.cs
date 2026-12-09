@@ -205,6 +205,13 @@ internal sealed class SessionTimer
         defaultHard = hard;
     }
 
+    public void ApplyLimits(double soft, double hard)
+    {
+        SetDefaults(soft, hard);
+        SetSchedule(soft, hard);
+        if (!Finished || Elapsed < hard) ClearAlerts();
+    }
+
     public void SetRemaining(double now, int seconds)
     {
         if (seconds < 0) throw new ArgumentOutOfRangeException("seconds");
@@ -318,7 +325,7 @@ internal sealed class SessionTimer
             inExperience = true;
             breakStart = null;
             Loading = !Finished && !chromePlaying && inRoblox && now < graceEnd;
-            if (!Finished && lastState == PlayerState.Playing)
+            if (!Finished && Elapsed < limit && lastState == PlayerState.Playing)
             {
                 // A sleeping PC or a stalled UI cannot add a large block of play time.
                 double counted = now - Math.Max(previous, chromePlaying ? previous : graceEnd);
@@ -827,13 +834,22 @@ internal sealed class TimerApp : ApplicationContext
             if (newDefaults == null) return;
             newDefaults.Save(defaultsPath);
             bool enabledChanged = defaults.Enabled != newDefaults.Enabled;
+            bool limitsChanged = defaults.StartingMinutes != newDefaults.StartingMinutes
+                || defaults.SleepAfterMinutes != newDefaults.SleepAfterMinutes;
             defaults = newDefaults;
-            session.SetDefaults(defaults.StartingMinutes * 60, defaults.SleepAfterMinutes * 60);
             if (enabledChanged)
             {
+                session.SetDefaults(defaults.StartingMinutes * 60, defaults.SleepAfterMinutes * 60);
                 nextTurn.StartNow();
                 ResetTurn(false);
                 if (displayedLimit == null) overlay.Hide();
+            }
+            else if (limitsChanged)
+            {
+                session.ApplyLimits(defaults.StartingMinutes * 60, defaults.SleepAfterMinutes * 60);
+                if (!session.Finished) sessionCutoff.Clear();
+                if (speech != null) speech.SpeakAsyncCancelAll();
+                visibility.ShowNow();
             }
             Log(defaults.Enabled ? "Default limits set to " + defaults.StartingMinutes + "/" + defaults.SleepAfterMinutes + " minutes"
                 : "Watch and play limit disabled");
@@ -1468,6 +1484,29 @@ internal static class Program
         Assert(strict.Alert == Reminder.FinalCountdown && strict.Countdown == 10, "A strict limit still has a final countdown");
         for (int tick = 51; tick <= 60; tick++) strict.Update(PlayerState.Playing, tick);
         Assert(strict.SleepRequested, "A strict limit can sleep at the soft deadline");
+        var changed = new SessionTimer(0, 300, 3600, 4200);
+        changed.Reset(0, true);
+        for (int tick = 1; tick <= 60; tick++) changed.Update(PlayerState.Playing, tick);
+        changed.ApplyLimits(1800, 2400);
+        Assert(changed.Elapsed == 60 && changed.SecondsRemaining == 1740 && changed.SecondsUntilSleep == 2340,
+            "New limits take effect immediately and keep the used minute");
+        changed.Update(PlayerState.Home, 61);
+        changed.ApplyLimits(60, 60);
+        Assert(changed.TimeUp && changed.SecondsUntilSleep == 0 && changed.Elapsed == 60,
+            "Lowering the hard limit while paused keeps the elapsed turn expired");
+        changed.Update(PlayerState.Playing, 62);
+        Assert(changed.SleepRequested, "The lower hard limit should enforce on the next active tick");
+        changed.ApplyLimits(120, 180);
+        Assert(!changed.Finished && changed.Elapsed == 60 && changed.SecondsRemaining == 60,
+            "Raising the hard limit makes room without giving back time already used");
+
+        var overHardLimit = new SessionTimer(0, 300, 3600, 4200);
+        overHardLimit.Reset(0, true);
+        for (int tick = 1; tick <= 120; tick++) overHardLimit.Update(PlayerState.Playing, tick);
+        overHardLimit.ApplyLimits(60, 60);
+        overHardLimit.Update(PlayerState.Playing, 121);
+        Assert(overHardLimit.SleepRequested && overHardLimit.Elapsed == 120,
+            "Shortening the cutoff cannot discard used time above the new limit");
 
         string limitsPath = log + ".test-limits";
         try

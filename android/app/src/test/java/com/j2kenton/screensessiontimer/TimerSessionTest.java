@@ -8,6 +8,39 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public final class TimerSessionTest {
+    @Test public void editedLimitsApplyWhilePlayingAndPaused() {
+        TimerSession session = new TimerSession();
+        session.arm(60, 70);
+        session.update(true, 1_000);
+        session.applyLimits(30, 40, 61_000);
+        assertEquals(29 * TimerSession.MINUTE_MS, session.remaining(61_000));
+        assertEquals(39 * TimerSession.MINUTE_MS, session.lockRemaining(61_000));
+        session.update(false, 121_000);
+        session.applyLimits(1, 1, 250_000);
+        assertEquals(0, session.lockRemaining(250_000));
+        session.applyLimits(3, 4, 251_000);
+        assertEquals(TimerSession.MINUTE_MS, session.remaining(251_000));
+        assertEquals(2 * TimerSession.MINUTE_MS, session.lockRemaining(251_000));
+    }
+
+    @Test public void onlyAnAcceptedSecureLockFollowedByUnlockRenewsTheTurn() {
+        SessionCutoff cutoff = new SessionCutoff();
+        cutoff.start(1_000);
+        cutoff.lockRequested(1_000, false);
+        assertFalse(cutoff.observe(2_000, false, true, true));
+        assertFalse(cutoff.observe(3_000, true, true, false));
+        assertEquals(TimerSession.MINUTE_MS, cutoff.remaining(3_000));
+        cutoff.lockRequested(63_000, true);
+        assertFalse(cutoff.observe(64_000, false, false, false));
+        assertFalse(cutoff.observe(65_000, true, false, false));
+        cutoff.lockRequested(125_000, true);
+        assertFalse(cutoff.observe(126_000, true, true, false));
+        assertFalse(cutoff.observe(127_000, false, true, true));
+        assertTrue(cutoff.observe(128_000, true, true, false));
+        cutoff.clear();
+        assertFalse(cutoff.observe(129_000, true, true, false));
+    }
+
     @Test public void dailyUsagePersistsGraceAndRollsOverAtMidnight() {
         LocalDateTime evening = LocalDateTime.of(2025, 1, 1, 22, 0);
         long initialWall = 10_000_000;

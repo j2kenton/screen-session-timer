@@ -61,7 +61,7 @@ The tray groups overlay and sound controls above a divider. Items below it carry
 | To do this | Use this control |
 | --- | --- |
 | Change the current turn | **Set time remaining** in the tray. This keeps the current gap between Time’s up and sleep. |
-| Change future turns | **Default limits** in the tray. The starting settings are **60 minutes** to Time’s up and **70 minutes** to sleep. Set them equal for a strict cutoff. |
+| Change session limits | **Default limits** in the tray. Changes apply immediately and count time already used. The starting settings are **60 minutes** to Time’s up and **70 minutes** to sleep. Set them equal for a strict cutoff. |
 | Set overnight hours | **Bedtime schedule** in the tray. Enter local start and end times in 24-hour format. |
 | Set a shared daily budget | **Daily limit** in the tray. Enter hours per day. The total resets at local midnight. |
 | Hear warnings | Select **Sounds → Speak reminders** in the tray. Windows reads each reminder aloud using the installed system voice. |
@@ -122,7 +122,7 @@ The Android preview runs on Android 9 or newer.
 4. Tap **Allow timer notifications** so you can check the countdown in the notification shade and receive warnings.
 5. Open a game, YouTube, YouTube Kids, Netflix, or Disney+. The countdown starts automatically once the permissions are enabled. The defaults are 60 minutes to stop and 70 minutes to screen lock. To check the cutoff quickly, select **Parent controls → Run one-minute test**.
 6. Switch to Home or another untracked app, then return. The shared countdown should pause and resume within about a second. A five-minute break clears the time used.
-7. Expect a warning with about ten seconds left until lock. After unlocking, go to Home or an untracked app before opening a tracked app again. To reset the current turn earlier, use **Parent controls → End session**. The timer starts a fresh countdown on the next tracked app.
+7. Expect a warning with about ten seconds left until lock. After the session limit locks the phone, a verified device unlock starts a fresh turn automatically. If the app cannot verify the unlock, use **Parent controls → Start new turn**. The phone tries to lock again after a one-minute reminder if tracked activity continues.
 
 ### Parent controls
 
@@ -130,7 +130,7 @@ The Android preview runs on Android 9 or newer.
 
 Choose **Disable timer** under **Parent controls** to suspend tracking. While disabled, use **Enable timer now** to turn it back on early.
 
-Android asks for the phone’s screen-lock credential when opening **Parent controls**. You’ll need a screen lock to change the limits, bedtime schedule, or timer pause. In **Limits and countdown**, set the time to stop and the total time before screen lock. The new limits apply when starting the next turn. Use **Set time remaining** during a session to change the current turn and keep its grace period before lock. **Start new turn** starts over with your defaults.
+Android asks for the phone’s screen-lock credential when opening **Parent controls**. You’ll need a screen lock to change the limits, bedtime schedule, or timer pause. In **Limits and countdown**, set the time to stop and the total time before screen lock. Changes apply immediately, including time already used in the current turn. Use **Set time remaining** to give the current turn a different amount of time. **Start new turn** starts over with your defaults.
 
 Turn on **Speak reminders** on the main screen to read warnings aloud using an installed English text-to-speech voice. Speech is off initially. Use **Choose additional apps** for games Android does not identify automatically.
 

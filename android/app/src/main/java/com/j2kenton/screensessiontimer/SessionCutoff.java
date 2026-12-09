@@ -1,0 +1,44 @@
+package com.j2kenton.screensessiontimer;
+
+final class SessionCutoff {
+    private boolean pending;
+    private boolean lockAccepted;
+    private boolean sawSecureLock;
+    private boolean sawHiddenScreen;
+    private boolean gaveWakeGrace;
+    private long retryAt;
+
+    boolean pending() { return pending; }
+
+    void start(long now) {
+        pending = true;
+        lockAccepted = sawSecureLock = sawHiddenScreen = gaveWakeGrace = false;
+        retryAt = now;
+    }
+
+    void clear() {
+        pending = false;
+    }
+
+    void lockRequested(long now, boolean accepted) {
+        lockAccepted = accepted;
+        sawSecureLock = sawHiddenScreen = gaveWakeGrace = false;
+        retryAt = now + TimerSession.MINUTE_MS;
+    }
+
+    boolean observe(long now, boolean visible, boolean secure, boolean deviceLocked) {
+        if (!pending) return false;
+        if (!visible) sawHiddenScreen = true;
+        if (lockAccepted && secure && deviceLocked) sawSecureLock = true;
+        if (visible && secure && !deviceLocked && sawSecureLock) return true;
+        if (visible && sawHiddenScreen && !gaveWakeGrace) {
+            gaveWakeGrace = true;
+            retryAt = Math.max(retryAt, now + TimerSession.MINUTE_MS);
+        }
+        return false;
+    }
+
+    long remaining(long now) {
+        return Math.max(0, retryAt - now);
+    }
+}

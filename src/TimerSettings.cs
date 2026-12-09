@@ -180,7 +180,7 @@ internal static class TimerSettingsDialog
 
     public static TimerDefaults Defaults(TimerDefaults defaults)
     {
-        using (var form = Create("Default limits", "These limits apply when a new turn starts. Enter both times in minutes."))
+        using (var form = Create("Default limits", "Changes apply now. Time already used still counts. Enter both limits in minutes."))
         {
             form.ClientSize = new Size(DialogWidth, 264);
             var enabled = new CheckBox { Text = "Enable watch and play limit", Checked = defaults.Enabled,

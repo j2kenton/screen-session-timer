@@ -161,7 +161,7 @@ public class MainActivity extends Activity {
         else if (!canNotify && !armed) message = "Allow notifications to get the cutoff warning.";
         else if (!watchLimit) message = preferences.dailyEnabled() ? "Daily limit is on."
                 : preferences.bedtime().enabled ? "Bedtime schedule is on." : "Bedtime schedule is off.";
-        else if (overdue) message = "Time’s up. Countdown to screen lock.";
+        else if (overdue && !service.sessionExpired()) message = "Time’s up. Countdown to screen lock.";
         else message = service.status();
         setText(status, message);
     }
@@ -181,8 +181,13 @@ public class MainActivity extends Activity {
     private void authenticateParent() {
         Intent unlock = getSystemService(KeyguardManager.class)
                 .createConfirmDeviceCredentialIntent("Parent controls", "Unlock to manage Screen Session Timer.");
-        if (unlock == null) showParentControls();
-        else startActivityForResult(unlock, CONFIRM_PARENT);
+        if (unlock != null) {
+            startActivityForResult(unlock, CONFIRM_PARENT);
+            return;
+        }
+        TimerService service = TimerService.connected();
+        if (service != null && service.sessionExpired() && !requireScreenLock()) return;
+        showParentControls();
     }
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
@@ -412,9 +417,13 @@ public class MainActivity extends Activity {
             int last = watchLimit ? readMinutes(hard, 1) : preferences.hard();
             if (first < 0 || last < 0) return;
             if (last < first) { hard.setError("Enter at least " + first + " minutes."); return; }
+            boolean limitsChanged = first != preferences.soft() || last != preferences.hard();
             preferences.save(first, last, overlay.isChecked(), watchLimit);
             TimerService service = TimerService.connected();
-            if (service != null) service.settingsChanged();
+            if (service != null) {
+                if (watchLimit && limitsChanged) service.sessionLimitsChanged();
+                else service.settingsChanged();
+            }
             render();
             dialog.dismiss();
         });
