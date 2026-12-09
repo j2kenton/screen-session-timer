@@ -56,6 +56,8 @@ Your PIN, limits, daily total, overlay position, and sound preferences are saved
 
 ### Use the timer
 
+The tray groups overlay and sound controls above a divider. Items below it carry a padlock and ask for the parent PIN.
+
 | To do this | Use this control |
 | --- | --- |
 | Change the current turn | **Set time remaining** in the tray. This keeps the current gap between Time’s up and sleep. |
@@ -121,6 +123,8 @@ The Android preview runs on Android 9 or newer.
 7. Expect a warning with about ten seconds left until lock. After unlocking, go to Home or an untracked app before opening a tracked app again. To reset the current turn earlier, use **Parent controls → End session**. The timer starts a fresh countdown on the next tracked app.
 
 ### Parent controls
+
+**Speak reminders** is above the divider. **Parent controls** is below it. The padlock closes when Android has a device screen lock configured.
 
 Choose **Disable timer** under **Parent controls** to suspend tracking. While disabled, use **Enable timer now** to turn it back on early.
 

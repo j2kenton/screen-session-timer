@@ -18,6 +18,7 @@ import android.provider.Settings;
 import android.text.InputType;
 import android.text.format.DateFormat;
 import android.text.format.DateUtils;
+import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -53,6 +54,7 @@ public class MainActivity extends Activity {
     private Button setup;
     private Button restrictedSettings;
     private Button notifications;
+    private Button parentControls;
     private TimerPreferences preferences;
 
     @Override protected void onCreate(Bundle state) {
@@ -87,16 +89,6 @@ public class MainActivity extends Activity {
         status = addText(card, "", 16, INK, false);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
 
-        usageAccess = button(page, "Allow usage access", 20,
-                view -> startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)));
-        setup = button(page, "Enable screen lock", 8,
-                view -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
-        restrictedSettings = button(page, "App info for restricted settings", 8, view -> startActivity(
-                new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", getPackageName(), null))));
-        notifications = button(page, "Allow timer notifications", 8, view -> startActivity(
-                new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                        .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName())));
-        button(page, "Parent controls", 20, view -> authenticateParent());
         Switch voice = new Switch(this);
         voice.setText("Speak reminders");
         voice.setMinHeight(dp(48));
@@ -107,11 +99,33 @@ public class MainActivity extends Activity {
             if (service != null) service.settingsChanged();
         });
         add(page, voice, 12);
+        usageAccess = button(page, "Allow usage access", 20,
+                view -> startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)));
+        setup = button(page, "Enable screen lock", 8,
+                view -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+        restrictedSettings = button(page, "App info for restricted settings", 8, view -> startActivity(
+                new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", getPackageName(), null))));
+        notifications = button(page, "Allow timer notifications", 8, view -> startActivity(
+                new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName())));
+        View divider = new View(this);
+        divider.setBackgroundColor(Color.rgb(206, 220, 217));
+        LinearLayout.LayoutParams line = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1));
+        line.topMargin = dp(12);
+        page.addView(divider, line);
+        parentControls = button(page, "Parent controls", 12, view -> authenticateParent());
+        parentControls.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        parentControls.setPaddingRelative(dp(16), 0, dp(16), 0);
+        parentControls.setCompoundDrawablePadding(dp(10));
         if (state == null && this instanceof OverlayControls) authenticateParent();
     }
 
     @Override protected void onResume() {
         super.onResume();
+        boolean secure = getSystemService(KeyguardManager.class).isDeviceSecure();
+        parentControls.setCompoundDrawablesRelativeWithIntrinsicBounds(secure ? R.drawable.ic_lock : R.drawable.ic_lock_open, 0, 0, 0);
+        parentControls.setContentDescription(secure ? "Parent controls, device screen lock required"
+                : "Parent controls, device screen lock not set");
         updateScreen.run();
     }
 

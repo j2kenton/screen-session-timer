@@ -451,6 +451,7 @@ internal sealed class TimerApp : ApplicationContext
     private System.Speech.Synthesis.SpeechSynthesizer speech;
     private readonly NotifyIcon tray = new NotifyIcon();
     private readonly Icon trayIcon = LoadTrayIcon();
+    private readonly Bitmap parentLockIcon = CreateParentLockIcon();
     private readonly ContextMenuStrip menu = new ContextMenuStrip();
     private readonly SessionTimer session;
     private readonly ParentPin pin;
@@ -525,6 +526,7 @@ internal sealed class TimerApp : ApplicationContext
         tray.Icon = trayIcon;
         tray.Text = preview ? AppInfo.Name + " · test" : AppInfo.Name;
         tray.ContextMenuStrip = menu;
+        menu.ShowCheckMargin = true;
         var hideOverlay = new ToolStripMenuItem("Hide overlay for 5 minutes", null, delegate {
             visibility.HideForFiveMinutes(clock.Elapsed.TotalSeconds);
             if (String.IsNullOrEmpty(session.Message) && sleepStatus == null) overlay.Hide();
@@ -560,20 +562,18 @@ internal sealed class TimerApp : ApplicationContext
             disableTimer.Text = disabled ? "Enable timer now…" : "Disable timer…";
         };
         menu.Items.Add(disabledStatus);
-        menu.Items.Add(disableTimer);
         menu.Items.Add(hideOverlay);
         menu.Items.Add(showOverlay);
         menu.Items.Add(CreateSoundsMenu());
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add(remaining);
-        menu.Items.Add("Default limits…", null, delegate { EditDefaults(); });
-        menu.Items.Add("Bedtime schedule…", null, delegate { EditBedtime(); });
-        menu.Items.Add("Daily limit…", null, delegate { EditDailyLimit(); });
-        menu.Items.Add(newTurn);
-        menu.Items.Add(endTurn);
+        AddParentMenuItems(disableTimer, remaining,
+            new ToolStripMenuItem("Default limits…", null, delegate { EditDefaults(); }),
+            new ToolStripMenuItem("Bedtime schedule…", null, delegate { EditBedtime(); }),
+            new ToolStripMenuItem("Daily limit…", null, delegate { EditDailyLimit(); }),
+            newTurn, endTurn);
         if (!preview)
         {
-            menu.Items.Add("Change parent PIN…", null, delegate {
+            var changePin = new ToolStripMenuItem("Change parent PIN…", null, delegate {
                 if (!Authorize()) return;
                 string replacement = ParentPin.Prompt("Change parent PIN", "Enter and confirm a PIN with 4 to 12 digits.", true);
                 if (replacement != null) pin.Save(replacement);
@@ -589,14 +589,37 @@ internal sealed class TimerApp : ApplicationContext
                 }
                 startup.Checked = StartsWithWindows();
             };
-            menu.Items.Add(startup);
+            AddParentMenuItems(changePin, startup);
         }
-        menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("Exit", null, delegate { if (Authorize()) ExitThread(); });
+        AddParentMenuItems(new ToolStripMenuItem("Exit", null, delegate { if (Authorize()) ExitThread(); }));
         tray.Visible = true;
         polling.Tick += delegate { Tick(); };
         polling.Start();
         Log("Timer started" + (preview ? " in preview mode" : ""));
+    }
+
+    private void AddParentMenuItems(params ToolStripMenuItem[] items)
+    {
+        foreach (var item in items)
+        {
+            item.Image = parentLockIcon;
+            item.AccessibleDescription = "Parent PIN required";
+            menu.Items.Add(item);
+        }
+    }
+
+    private static Bitmap CreateParentLockIcon()
+    {
+        var icon = new Bitmap(16, 16);
+        using (var graphics = Graphics.FromImage(icon))
+        using (var outline = new Pen(SystemColors.MenuText, 1.5f))
+        using (var body = new SolidBrush(SystemColors.MenuText))
+        {
+            graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            graphics.DrawArc(outline, 4.5f, 2, 7, 9, 180, 180);
+            graphics.FillRectangle(body, 3, 6, 10, 8);
+        }
+        return icon;
     }
 
     internal static Icon LoadTrayIcon()
@@ -1046,6 +1069,7 @@ internal sealed class TimerApp : ApplicationContext
         tray.Dispose();
         trayIcon.Dispose();
         menu.Dispose();
+        parentLockIcon.Dispose();
         overlay.Dispose();
         sounds.Dispose();
         if (speech != null) speech.Dispose();
