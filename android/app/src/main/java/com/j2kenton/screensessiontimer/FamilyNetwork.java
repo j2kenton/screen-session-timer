@@ -71,6 +71,10 @@ final class FamilyNetwork implements AutoCloseable {
 
         String code() { return base64(networkKey); }
 
+        Link withPassphrase(String passphrase) throws GeneralSecurityException {
+            return new Link(networkKey, deriveKey(networkKey, passphrase), deviceId);
+        }
+
         static Link create(String code, String passphrase) throws GeneralSecurityException {
             byte[] key = code.trim().isEmpty() ? randomBytes(32) : Base64.getDecoder().decode(code.trim());
             if (key.length != 32) throw new IllegalArgumentException("Enter a valid family code.");
@@ -205,21 +209,24 @@ final class FamilyNetwork implements AutoCloseable {
             String challenge = token();
             write(socket.getOutputStream(), "SST1 CHALLENGE " + challenge);
             String[] request = read(socket.getInputStream()).split(" ", -1);
-            if (request.length != 4 || !request[0].equals("SST1") || !request[1].equals("SET")
-                    || !request[2].matches("[0-9]{1,4}")) return;
-            int minutes = Integer.parseInt(request[2]);
+            boolean checking = request.length == 3 && request[0].equals("SST1") && request[1].equals("CHECK");
+            boolean setting = request.length == 4 && request[0].equals("SST1") && request[1].equals("SET")
+                    && request[2].matches("[0-9]{1,4}");
+            if (!checking && !setting) return;
+            int minutes = setting ? Integer.parseInt(request[2]) : 0;
             if (minutes > TimerSession.MAX_MINUTES) return;
-            String result = checkProof(challenge, request[2], request[3]);
-            write(socket.getOutputStream(), result != null ? result : closed ? "UNAVAILABLE" : apply.apply(minutes));
+            String proofInput = "SST1 " + request[1] + " " + challenge + (checking ? "" : " " + request[2]);
+            String result = checkProof(proofInput, request[request.length - 1]);
+            write(socket.getOutputStream(), result != null ? result : closed ? "UNAVAILABLE" : checking ? "VERIFIED" : apply.apply(minutes));
         } catch (IOException | GeneralSecurityException ignored) {
             // A peer can leave or reject a TLS connection before a request is applied.
         } finally { connections.release(); }
     }
 
-    private synchronized String checkProof(String challenge, String value, String proof) throws GeneralSecurityException {
+    private synchronized String checkProof(String input, String proof) throws GeneralSecurityException {
         long now = android.os.SystemClock.elapsedRealtime();
         if (now < nextAttempt) return "WAIT";
-        if (!matches(sign(link.parentKey, "SST1 SET " + challenge + " " + value), proof)) {
+        if (!matches(sign(link.parentKey, input), proof)) {
             nextAttempt = now + 2_000;
             return "DENIED";
         }
@@ -275,7 +282,29 @@ final class FamilyNetwork implements AutoCloseable {
 
     static String set(Link link, Device device, int minutes, String passphrase) throws GeneralSecurityException, IOException {
         byte[] parentKey = deriveKey(link.networkKey, passphrase);
-        if (!MessageDigest.isEqual(parentKey, link.parentKey)) return "DENIED";
+        return request(device, parentKey, "SET", " " + minutes);
+    }
+
+    static String checkNearby(Link link) {
+        String result = "UNAVAILABLE";
+        List<Device> devices;
+        try { devices = find(link); }
+        catch (IOException | GeneralSecurityException unavailable) { return result; }
+        for (Device device : devices) {
+            try {
+                String reply = request(device, link.parentKey, "CHECK", "");
+                if (reply.equals("VERIFIED")) return reply;
+                if (reply.equals("DENIED")) result = reply;
+                else if (reply.equals("WAIT") && !result.equals("DENIED")) result = reply;
+            } catch (IOException | GeneralSecurityException unavailable) {
+                // Older or offline devices cannot confirm the passphrase during setup.
+            }
+        }
+        return result;
+    }
+
+    private static String request(Device device, byte[] parentKey, String operation, String arguments)
+            throws GeneralSecurityException, IOException {
         X509TrustManager pinned = new X509TrustManager() {
             @Override public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
             @Override public void checkClientTrusted(X509Certificate[] chain, String type) throws CertificateException {
@@ -302,8 +331,8 @@ final class FamilyNetwork implements AutoCloseable {
                 String[] fields = read(socket.getInputStream()).split(" ", -1);
                 if (fields.length != 3 || !fields[0].equals("SST1") || !fields[1].equals("CHALLENGE") || fields[2].length() != 44)
                     return "UNAVAILABLE";
-                String value = Integer.toString(minutes);
-                write(socket.getOutputStream(), "SST1 SET " + value + " " + sign(parentKey, "SST1 SET " + fields[2] + " " + value));
+                String proof = sign(parentKey, "SST1 " + operation + " " + fields[2] + arguments);
+                write(socket.getOutputStream(), "SST1 " + operation + arguments + " " + proof);
                 return read(socket.getInputStream());
             }
         }

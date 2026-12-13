@@ -846,6 +846,7 @@ internal sealed class TimerApp : ApplicationContext
     private void ConfigureFamily()
     {
         if (!Authorize("Enter the parent PIN to manage the family network.")) return;
+        bool linked = familyLink != null;
         FamilyLink selected;
         if (FamilyControls.Configure(familyLink, out selected) != DialogResult.OK) return;
         try
@@ -853,7 +854,8 @@ internal sealed class TimerApp : ApplicationContext
             if (selected == null) File.Delete(familyPath);
             else selected.Save(familyPath);
             StartFamily(selected);
-            if (selected != null) MessageBox.Show("This device is linked. Open Family network to copy its code.", "Family network");
+            if (selected != null) MessageBox.Show(linked ? "The family passphrase on this device was updated."
+                : "This device is linked. Open Family network to copy its code.", "Family network");
         }
         catch (Exception error) { MessageBox.Show(error.Message, "Family network"); }
     }

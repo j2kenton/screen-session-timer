@@ -9,39 +9,64 @@ internal static class FamilyControls
     public static DialogResult Configure(FamilyLink current, out FamilyLink selected)
     {
         FamilyLink result = current;
-        using (var form = CreateForm("Family network", 238))
+        using (var form = CreateForm("Family network", 282))
         {
+            TextBox code, passphrase;
+            Button save;
+            var status = Label(form, "", 198);
             if (current != null)
             {
                 Label(form, "This device appears as Windows " + current.DeviceId + ".", 16);
-                Label(form, "Enter this code on another device to link it.", 52);
-                Field(form, 80, current.Code).ReadOnly = true;
-                var leave = Button(form, "Leave family", 16, 179, delegate {
+                code = Field(form, 48, current.Code);
+                code.ReadOnly = true;
+                Label(form, "Set the passphrase this device accepts", 87);
+                passphrase = Passphrase(form, 114);
+                var leave = Button(form, "Leave family", 16, 232, delegate {
                     result = null;
                     form.DialogResult = DialogResult.OK;
                 });
-                var close = Button(form, "Close", 324, 179, delegate { form.DialogResult = DialogResult.Cancel; });
-                form.CancelButton = close;
-                leave.Width = 132;
+                leave.Width = 116;
+                save = Button(form, "Update passphrase", 168, 232, null);
+                save.Width = 146;
             }
             else
             {
                 Label(form, "Family code (leave blank to create a new family)", 16);
-                var code = Field(form, 42, "");
+                code = Field(form, 42, "");
                 Label(form, "Family passphrase (use the same on every device)", 89);
-                var passphrase = Field(form, 115, "");
-                passphrase.UseSystemPasswordChar = true;
-                var link = Button(form, "Link", 218, 179, delegate {
+                passphrase = Passphrase(form, 115);
+                save = Button(form, "Link", 218, 232, null);
+            }
+            form.CancelButton = Button(form, "Close", 324, 232, delegate { form.DialogResult = DialogResult.Cancel; });
+            form.AcceptButton = save;
+            save.Click += delegate {
+                string invitation = code.Text, secret = passphrase.Text;
+                save.Enabled = false;
+                status.Text = "Checking the family passphrase…";
+                ThreadPool.QueueUserWorkItem(delegate {
+                    FamilyLink candidate = null;
+                    string check = "", error = null;
                     try
                     {
-                        result = FamilyLink.Create(code.Text, passphrase.Text);
-                        form.DialogResult = DialogResult.OK;
+                        candidate = current == null ? FamilyLink.Create(invitation, secret) : current.WithPassphrase(secret);
+                        if (current == null && !String.IsNullOrWhiteSpace(invitation)) check = FamilyNetwork.CheckNearby(candidate);
                     }
-                    catch (ArgumentException error) { MessageBox.Show(form, error.Message, "Family network"); }
+                    catch (ArgumentException invalid) { error = invalid.Message; }
+                    catch (Exception) { error = "Could not prepare the family link. Try again."; }
+                    Post(form, delegate {
+                        save.Enabled = true;
+                        status.Text = "";
+                        if (error == null && check == "DENIED") error = "A linked device rejected this passphrase. Check the passphrase set on that device.";
+                        if (error == null && check == "WAIT") error = "Wait a few seconds and try the passphrase again.";
+                        if (error != null) { MessageBox.Show(form, error, "Family network"); return; }
+                        if (check == "UNAVAILABLE" && MessageBox.Show(form,
+                            "No linked device could confirm the passphrase. Save the link anyway?", "Family network",
+                            MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                        result = candidate;
+                        form.DialogResult = DialogResult.OK;
+                    });
                 });
-                form.AcceptButton = link;
-                form.CancelButton = Button(form, "Cancel", 324, 179, delegate { form.DialogResult = DialogResult.Cancel; });
-            }
+            };
             var choice = form.ShowDialog();
             selected = result;
             return choice;
@@ -50,7 +75,7 @@ internal static class FamilyControls
 
     public static void SetRemote(FamilyLink link)
     {
-        using (var form = CreateForm("Set time remaining on another device", 293))
+        using (var form = CreateForm("Set time remaining on another device", 343))
         {
             Label(form, "Family device", 16);
             var devices = new ComboBox { Left = 16, Top = 42, Width = 406, DropDownStyle = ComboBoxStyle.DropDownList };
@@ -59,12 +84,12 @@ internal static class FamilyControls
             var minutes = new NumericUpDown { Left = 16, Top = 110, Width = 110, Minimum = 0, Maximum = 1440, Value = 15 };
             form.Controls.Add(minutes);
             Label(form, "Family passphrase", 148);
-            var passphrase = Field(form, 174, "");
-            passphrase.UseSystemPasswordChar = true;
-            var status = Label(form, "Looking for linked devices…", 211);
-            var set = Button(form, "Apply", 218, 246, null);
+            var passphrase = Passphrase(form, 174);
+            var status = Label(form, "Looking for linked devices…", 233);
+            status.Height = 51;
+            var set = Button(form, "Apply", 218, 295, null);
             set.Enabled = false;
-            form.CancelButton = Button(form, "Close", 324, 246, delegate { form.Close(); });
+            form.CancelButton = Button(form, "Close", 324, 295, delegate { form.Close(); });
             form.AcceptButton = set;
             form.Shown += delegate {
                 ThreadPool.QueueUserWorkItem(delegate {
@@ -111,7 +136,7 @@ internal static class FamilyControls
         {
             case "APPLIED": return "Applied.";
             case "NO_TURN": return "This device has no current turn to edit.";
-            case "DENIED": return "The family passphrase did not match.";
+            case "DENIED": return "The receiving device rejected the passphrase. Check its Family network settings.";
             case "WAIT": return "Too many attempts. Try again shortly.";
             default: return "Device unavailable. No confirmation received.";
         }
@@ -135,6 +160,16 @@ internal static class FamilyControls
     {
         var box = new TextBox { Left = 16, Top = top, Width = 406, Text = text, MaxLength = 128 };
         form.Controls.Add(box);
+        return box;
+    }
+
+    private static TextBox Passphrase(Form form, int top)
+    {
+        var box = Field(form, top, "");
+        box.UseSystemPasswordChar = true;
+        var show = new CheckBox { Left = 16, Top = top + 30, AutoSize = true, Text = "Show passphrase" };
+        show.CheckedChanged += delegate { box.UseSystemPasswordChar = !show.Checked; };
+        form.Controls.Add(show);
         return box;
     }
 

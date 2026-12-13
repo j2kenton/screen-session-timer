@@ -28,6 +28,11 @@ internal sealed class FamilyLink
 
     public string Code { get { return Convert.ToBase64String(NetworkKey); } }
 
+    public FamilyLink WithPassphrase(string passphrase)
+    {
+        return new FamilyLink(NetworkKey, FamilyWire.ParentKey(NetworkKey, passphrase), DeviceId);
+    }
+
     public static FamilyLink Create(string code, string passphrase)
     {
         byte[] networkKey;
@@ -258,23 +263,26 @@ internal sealed class FamilyNetwork : IDisposable
                 string challenge = FamilyWire.Token();
                 FamilyWire.Write(stream, "SST1 CHALLENGE " + challenge);
                 string[] request = FamilyWire.Read(stream).Split(' ');
-                int minutes;
-                if (request.Length != 4 || request[0] != "SST1" || request[1] != "SET"
-                    || !Int32.TryParse(request[2], NumberStyles.None, CultureInfo.InvariantCulture, out minutes)
-                    || minutes < 0 || minutes > 1440) return;
+                int minutes = 0;
+                bool checking = request.Length == 3 && request[0] == "SST1" && request[1] == "CHECK";
+                bool setting = request.Length == 4 && request[0] == "SST1" && request[1] == "SET"
+                    && Int32.TryParse(request[2], NumberStyles.None, CultureInfo.InvariantCulture, out minutes)
+                    && minutes >= 0 && minutes <= 1440;
+                if (!checking && !setting) return;
+                string proofInput = "SST1 " + request[1] + " " + challenge + (checking ? "" : " " + request[2]);
 
                 string result;
                 lock (throttle)
                 {
                     if (clock.ElapsedMilliseconds < nextAttempt) result = "WAIT";
-                    else if (!FamilyWire.Matches(FamilyWire.Sign(link.ParentKey, "SST1 SET " + challenge + " " + request[2]), request[3]))
+                    else if (!FamilyWire.Matches(FamilyWire.Sign(link.ParentKey, proofInput), request[request.Length - 1]))
                     {
                         nextAttempt = clock.ElapsedMilliseconds + 2000;
                         result = "DENIED";
                     }
                     else result = null;
                 }
-                FamilyWire.Write(stream, result ?? (closed ? "UNAVAILABLE" : apply(minutes)));
+                FamilyWire.Write(stream, result ?? (closed ? "UNAVAILABLE" : checking ? "VERIFIED" : apply(minutes)));
             }
         }
         catch (IOException) { }
@@ -351,7 +359,34 @@ internal sealed class FamilyNetwork : IDisposable
     public static string Set(FamilyLink link, FamilyDevice device, int minutes, string passphrase)
     {
         byte[] parentKey = FamilyWire.ParentKey(link.NetworkKey, passphrase);
-        if (!FamilyWire.Matches(Convert.ToBase64String(parentKey), Convert.ToBase64String(link.ParentKey))) return "DENIED";
+        return Request(device, parentKey, "SET", " " + minutes.ToString(CultureInfo.InvariantCulture));
+    }
+
+    public static string CheckNearby(FamilyLink link)
+    {
+        string result = "UNAVAILABLE";
+        List<FamilyDevice> devices;
+        try { devices = Find(link); }
+        catch (SocketException) { return result; }
+        foreach (var device in devices)
+        {
+            try
+            {
+                string reply = Request(device, link.ParentKey, "CHECK", "");
+                if (reply == "VERIFIED") return reply;
+                if (reply == "DENIED") result = reply;
+                else if (reply == "WAIT" && result != "DENIED") result = reply;
+            }
+            catch (AuthenticationException) { }
+            catch (IOException) { }
+            catch (SocketException) { }
+            catch (Win32Exception) { }
+        }
+        return result;
+    }
+
+    private static string Request(FamilyDevice device, byte[] parentKey, string operation, string arguments)
+    {
         using (var client = new TcpClient())
         {
             var connection = client.BeginConnect(device.Address, FamilyWire.TimerPort, null, null);
@@ -366,8 +401,8 @@ internal sealed class FamilyNetwork : IDisposable
                 var fields = FamilyWire.Read(tls).Split(' ');
                 if (fields.Length != 3 || fields[0] != "SST1" || fields[1] != "CHALLENGE" || fields[2].Length != 44)
                     return "UNAVAILABLE";
-                string value = minutes.ToString(CultureInfo.InvariantCulture);
-                FamilyWire.Write(tls, "SST1 SET " + value + " " + FamilyWire.Sign(parentKey, "SST1 SET " + fields[2] + " " + value));
+                string proof = FamilyWire.Sign(parentKey, "SST1 " + operation + " " + fields[2] + arguments);
+                FamilyWire.Write(tls, "SST1 " + operation + arguments + " " + proof);
                 return FamilyWire.Read(tls);
             }
         }

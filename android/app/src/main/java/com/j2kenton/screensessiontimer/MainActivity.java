@@ -243,24 +243,32 @@ public class MainActivity extends Activity {
     private void editFamily() {
         FamilyNetwork.Link link = FamilyNetwork.Link.load(this);
         if (link != null) {
-            new AlertDialog.Builder(this).setTitle("Family network")
-                    .setMessage("This device appears as Android " + link.deviceId + ".\n\nCopy the family code to link another device.")
-                    .setPositiveButton("Copy family code", (dialog, which) -> getSystemService(ClipboardManager.class)
-                            .setPrimaryClip(ClipData.newPlainText("Screen Session Timer family code", link.code())))
-                    .setNeutralButton("Leave family", (dialog, which) -> {
-                        if (FamilyNetwork.Link.remove(this)) refreshFamilyService();
+            String[] actions = {"Copy family code", "Update passphrase on this device", "Leave family"};
+            new AlertDialog.Builder(this).setTitle("Family network · Android " + link.deviceId)
+                    .setItems(actions, (dialog, which) -> {
+                        if (which == 0) getSystemService(ClipboardManager.class)
+                                .setPrimaryClip(ClipData.newPlainText("Screen Session Timer family code", link.code()));
+                        else if (which == 1) editFamilyPassphrase(link);
+                        else if (FamilyNetwork.Link.remove(this)) refreshFamilyService();
                         else familyMessage("The family link could not be removed.");
                     })
                     .setNegativeButton("Close", null).show();
             return;
         }
+        editFamilyPassphrase(null);
+    }
+
+    private void editFamilyPassphrase(FamilyNetwork.Link current) {
         LinearLayout form = settingsForm();
-        addText(form, "Family code (leave blank to create a family)", 16, INK, false);
         EditText code = new EditText(this);
-        code.setSingleLine();
-        form.addView(code);
+        if (current == null) {
+            addText(form, "Family code (leave blank to create a family)", 16, INK, false);
+            code.setSingleLine();
+            form.addView(code);
+        } else addText(form, "This passphrase is checked when another device changes this timer.", 16, INK, false);
         EditText passphrase = familyPassphrase(form);
-        AlertDialog dialog = settingsDialog("Family network", form, "Link");
+        AlertDialog dialog = settingsDialog(current == null ? "Family network" : "Update family passphrase",
+                form, current == null ? "Link" : "Save");
         Button linkButton = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
         linkButton.setOnClickListener(view -> {
             String invite = code.getText().toString();
@@ -269,17 +277,25 @@ public class MainActivity extends Activity {
             linkButton.setEnabled(false);
             new Thread(() -> {
                 try {
-                    FamilyNetwork.Link created = FamilyNetwork.Link.create(invite, secret);
+                    FamilyNetwork.Link created = current == null ? FamilyNetwork.Link.create(invite, secret) : current.withPassphrase(secret);
+                    String check = current == null && !invite.trim().isEmpty() ? FamilyNetwork.checkNearby(created) : "";
                     runOnUiThread(() -> {
                         if (!dialog.isShowing()) return;
-                        if (!created.save(this)) {
-                            linkButton.setEnabled(true);
-                            familyMessage("The family link could not be saved.");
-                            return;
+                        linkButton.setEnabled(true);
+                        switch (check) {
+                            case "DENIED":
+                                passphrase.setError("A linked device rejected this passphrase.");
+                                familyMessage("Check the passphrase in Family network on the linked device.");
+                                break;
+                            case "WAIT": familyMessage("Wait a few seconds and try the passphrase again."); break;
+                            case "UNAVAILABLE":
+                                new AlertDialog.Builder(this).setTitle("Family network")
+                                        .setMessage("No linked device could confirm the passphrase.")
+                                        .setPositiveButton("Save anyway", (confirm, which) -> saveFamilyLink(created, dialog, false))
+                                        .setNegativeButton("Cancel", null).show();
+                                break;
+                            default: saveFamilyLink(created, dialog, current != null); break;
                         }
-                        refreshFamilyService();
-                        dialog.dismiss();
-                        editFamily();
                     });
                 } catch (Exception error) {
                     runOnUiThread(() -> {
@@ -290,6 +306,14 @@ public class MainActivity extends Activity {
                 }
             }, "family-link").start();
         });
+    }
+
+    private void saveFamilyLink(FamilyNetwork.Link link, AlertDialog dialog, boolean updated) {
+        if (!link.save(this)) { familyMessage("The family link could not be saved."); return; }
+        refreshFamilyService();
+        dialog.dismiss();
+        if (updated) familyMessage("The family passphrase on this device was updated.");
+        else editFamily();
     }
 
     private void refreshFamilyService() {
@@ -303,9 +327,17 @@ public class MainActivity extends Activity {
         EditText input = new EditText(this);
         input.setId(View.generateViewId());
         caption.setLabelFor(input.getId());
-        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         input.setSingleLine();
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         form.addView(input);
+        CheckBox show = new CheckBox(this);
+        show.setText("Show passphrase");
+        show.setOnCheckedChangeListener((button, visible) -> {
+            input.setTransformationMethod(visible ? android.text.method.SingleLineTransformationMethod.getInstance()
+                    : android.text.method.PasswordTransformationMethod.getInstance());
+            input.setSelection(input.length());
+        });
+        form.addView(show);
         return input;
     }
 
@@ -357,7 +389,7 @@ public class MainActivity extends Activity {
                     switch (reply) {
                         case "APPLIED": familyMessage("Applied."); break;
                         case "NO_TURN": familyMessage("This device has no current turn to edit."); break;
-                        case "DENIED": familyMessage("The family passphrase did not match."); break;
+                        case "DENIED": familyMessage(device.name + " rejected the passphrase. Check its Family network settings."); break;
                         case "WAIT": familyMessage("Too many attempts. Try again shortly."); break;
                         default: familyMessage("Device unavailable. No confirmation received."); break;
                     }

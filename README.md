@@ -31,6 +31,8 @@ Link Windows PCs and Android phones running Screen Session Timer on your home ne
 3. On each other device, open **Family network** and enter the same code and passphrase. Note each device’s name so you can pick it from the list later.
 4. Choose **Set time remaining on another device**, select the device, then enter the minutes and family passphrase. **Applied** means the receiving timer confirmed the change. The change applies to the current turn. Bedtime and daily limits continue to apply.
 
+When joining, the app checks the passphrase with an available linked device. If the device is offline or runs an older version, the app asks before saving the link without confirmation. If an edit is rejected, open **Family network** on the receiving device and use **Update passphrase** to set what that device accepts. You can keep the same family code and device name.
+
 Both devices need to be reachable on the same local network, with the Windows timer running or Android app detection enabled. If Windows Firewall prompts you, allow access on **Private networks**. Guest Wi-Fi may keep devices from seeing each other. Changes made while a device is unreachable are discarded. Family commands travel directly between devices over an encrypted connection.
 
 Use **Leave family** to unlink a device. If you lose access to a linked device, use a new family code and passphrase to relink the devices you keep.
