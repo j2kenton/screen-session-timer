@@ -492,6 +492,12 @@ internal sealed class ParentPin
 {
     private readonly string file;
 
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr window);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
     public ParentPin(string file) { this.file = file; }
     public bool Exists { get { return File.Exists(file); } }
 
@@ -523,7 +529,7 @@ internal sealed class ParentPin
         using (var derive = new Rfc2898DeriveBytes(pin, salt, 120000)) return derive.GetBytes(32);
     }
 
-    public static string Prompt(string title, string instruction, bool confirm)
+    public static string Prompt(string title, string instruction, bool confirm, bool update = false)
     {
         using (var form = new Form())
         {
@@ -535,7 +541,8 @@ internal sealed class ParentPin
             form.MaximizeBox = false;
             form.TopMost = true;
             form.Font = new Font("Segoe UI", 10);
-            form.Controls.Add(new Label { Text = instruction, Left = 16, Top = 14, Width = 388, Height = 42 });
+            var label = new Label { Text = instruction, Left = 16, Top = 14, Width = 388, Height = 42 };
+            form.Controls.Add(label);
             var first = new TextBox { Left = 16, Top = 59, Width = 388, MaxLength = 12, UseSystemPasswordChar = true };
             var second = new TextBox {
                 Left = 16, Top = 98, Width = 388, MaxLength = 12, UseSystemPasswordChar = true,
@@ -555,8 +562,32 @@ internal sealed class ParentPin
             form.Controls.AddRange(new Control[] { first, second, submit, cancel });
             form.AcceptButton = submit;
             form.CancelButton = cancel;
+            if (update) SetUpUpdateFocus(form, label, first, submit, instruction);
             return form.ShowDialog() == DialogResult.OK ? first.Text : null;
         }
+    }
+
+    private static void SetUpUpdateFocus(Form form, Label label, TextBox pin, Button submit, string instruction)
+    {
+        const string activate = "Click this window to enter your parent PIN.";
+        Action waitForFocus = delegate {
+            pin.Enabled = submit.Enabled = false;
+            label.Text = activate;
+        };
+        Action checkFocus = delegate {
+            if (GetForegroundWindow() != form.Handle) { waitForFocus(); return; }
+            bool gainedFocus = !pin.Enabled;
+            pin.Enabled = submit.Enabled = true;
+            label.Text = instruction;
+            if (gainedFocus) pin.Focus();
+        };
+        waitForFocus();
+        form.Shown += delegate {
+            if (GetForegroundWindow() != form.Handle) SetForegroundWindow(form.Handle);
+            form.BeginInvoke(checkFocus);
+        };
+        form.Activated += delegate { form.BeginInvoke(checkFocus); };
+        form.Deactivate += delegate { waitForFocus(); };
     }
 }
 
@@ -1029,10 +1060,10 @@ internal sealed class TimerApp : ApplicationContext
 
     private static string StartupCommand() { return "\"" + Application.ExecutablePath + "\""; }
 
-    private bool Authorize(string instruction = "Enter the parent PIN.")
+    private bool Authorize(string instruction = "Enter the parent PIN.", bool update = false)
     {
         if (preview) return true;
-        string value = ParentPin.Prompt(AppInfo.Name, instruction, false);
+        string value = ParentPin.Prompt(AppInfo.Name, instruction, false, update);
         if (value == null) return false;
         if (pin.Matches(value)) return true;
         MessageBox.Show("Incorrect parent PIN.", AppInfo.Name);
@@ -1046,7 +1077,7 @@ internal sealed class TimerApp : ApplicationContext
             updatePromptOpen = true;
             try
             {
-                if (Authorize("Enter the parent PIN to close the timer for an update."))
+                if (Authorize("Enter the parent PIN to close the timer for an update.", update: true))
                 {
                     System.Threading.Mutex updater;
                     if (System.Threading.Mutex.TryOpenExisting(@"Local\ScreenSessionTimer.Updater", out updater))

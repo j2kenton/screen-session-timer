@@ -62,6 +62,16 @@ function Stop-TimerForUpdate([Diagnostics.Process]$Process) {
             throw 'This older timer cannot accept update requests. Exit it from the tray once, then run the updater again.'
         }
         Write-Host 'Enter the parent PIN in the timer window to approve the update.'
+        # When Windows permits a handoff, let the timer activate its approval window.
+        try {
+            if (!('ScreenSessionTimer.UpdateFocus' -as [type])) {
+                Add-Type -Namespace ScreenSessionTimer -Name UpdateFocus -MemberDefinition @'
+[DllImport("user32.dll")]
+public static extern bool AllowSetForegroundWindow(int processId);
+'@
+            }
+            $null = [ScreenSessionTimer.UpdateFocus]::AllowSetForegroundWindow($Process.Id)
+        } catch { Write-Verbose 'The timer will request focus from its approval window.' }
         $null = $request.Set()
         while (!$Process.HasExited) {
             if ($denied.WaitOne(250)) { throw [OperationCanceledException]::new('The timer stayed open. The update was cancelled.') }
