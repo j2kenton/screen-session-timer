@@ -592,6 +592,9 @@ internal sealed class TimerApp : ApplicationContext
     private LimitNotice displayedLimit;
     private double cutoffRetryAt;
     private readonly bool preview, replay, realSleepTest;
+    private readonly string familyPath;
+    private FamilyLink familyLink;
+    private FamilyNetwork familyNetwork;
     private PlayerState state, robloxState, candidate;
     private string chromeSite = "";
     private bool lastActivityWasChrome;
@@ -619,6 +622,7 @@ internal sealed class TimerApp : ApplicationContext
         trackingDisable = new TrackingDisable(defaultsPath == null ? null
             : Path.Combine(Path.GetDirectoryName(defaultsPath), "tracking-disabled.settings"));
         string settingsFolder = defaultsPath == null ? null : Path.GetDirectoryName(defaultsPath);
+        familyPath = settingsFolder == null ? null : Path.Combine(settingsFolder, "family-network.settings");
         bedtimePath = settingsFolder == null ? null : Path.Combine(settingsFolder, "bedtime.settings");
         bedtime = BedtimeSchedule.Load(bedtimePath);
         bedtimeGrace = new BedtimeGrace(settingsFolder == null ? null : Path.Combine(settingsFolder, "bedtime-grace.settings"));
@@ -663,6 +667,9 @@ internal sealed class TimerApp : ApplicationContext
         var disabledStatus = new ToolStripMenuItem { Enabled = false };
         var disableTimer = new ToolStripMenuItem("Disable timer…", null, delegate { ChangeTrackingDisable(); });
         var remaining = new ToolStripMenuItem("Set time remaining…", null, delegate { EditRemaining(); });
+        var familyRemaining = new ToolStripMenuItem("Set time remaining on another device…", null, delegate {
+            if (familyLink != null && Authorize()) FamilyControls.SetRemote(familyLink);
+        });
         var newTurn = new ToolStripMenuItem("Start new turn…", null, delegate {
             if (!Authorize()) return;
             nextTurn.StartNow();
@@ -678,6 +685,7 @@ internal sealed class TimerApp : ApplicationContext
             showOverlay.Enabled = overlayActive && visibility.Hidden(clock.Elapsed.TotalSeconds);
             endTurn.Enabled = active;
             remaining.Enabled = limitActive;
+            familyRemaining.Visible = familyLink != null;
             newTurn.Enabled = limitActive;
             disabledStatus.Visible = disabled;
             if (disabled) disabledStatus.Text = trackingDisable.Description();
@@ -693,6 +701,12 @@ internal sealed class TimerApp : ApplicationContext
             new ToolStripMenuItem("Bedtime schedule…", null, delegate { EditBedtime(); }),
             new ToolStripMenuItem("Daily limit…", null, delegate { EditDailyLimit(); }),
             newTurn, endTurn);
+        if (familyPath != null)
+        {
+            AddParentMenuItems(familyRemaining, new ToolStripMenuItem("Family network…", null, delegate { ConfigureFamily(); }));
+            try { StartFamily(FamilyLink.Load(familyPath)); }
+            catch (Exception error) { Log("Family network settings unavailable: " + error.Message); }
+        }
         if (!preview)
         {
             var changePin = new ToolStripMenuItem("Change parent PIN…", null, delegate {
@@ -816,12 +830,66 @@ internal sealed class TimerApp : ApplicationContext
         {
             int? remaining = TimerSettingsDialog.Remaining(session.SecondsRemaining);
             if (!remaining.HasValue) return;
-            if (speech != null) speech.SpeakAsyncCancelAll();
-            session.SetRemaining(clock.Elapsed.TotalSeconds, remaining.Value);
-            sessionCutoff.Clear();
-            Log("Parent set remaining time to " + FormatClock(remaining.Value));
+            SetTurnRemaining(remaining.Value);
         }
         finally { editingTime = false; }
+    }
+
+    private void SetTurnRemaining(int seconds)
+    {
+        if (speech != null) speech.SpeakAsyncCancelAll();
+        session.SetRemaining(clock.Elapsed.TotalSeconds, seconds);
+        sessionCutoff.Clear();
+        Log("Parent set remaining time to " + FormatClock(seconds));
+    }
+
+    private void ConfigureFamily()
+    {
+        if (!Authorize("Enter the parent PIN to manage the family network.")) return;
+        FamilyLink selected;
+        if (FamilyControls.Configure(familyLink, out selected) != DialogResult.OK) return;
+        try
+        {
+            if (selected == null) File.Delete(familyPath);
+            else selected.Save(familyPath);
+            StartFamily(selected);
+            if (selected != null) MessageBox.Show("This device is linked. Open Family network to copy its code.", "Family network");
+        }
+        catch (Exception error) { MessageBox.Show(error.Message, "Family network"); }
+    }
+
+    private void StartFamily(FamilyLink link)
+    {
+        if (familyNetwork != null) familyNetwork.Dispose();
+        familyNetwork = null;
+        familyLink = link;
+        if (link == null) return;
+        var handle = overlay.Handle;
+        familyNetwork = new FamilyNetwork(link, minutes => ApplyFamilyTime(link, minutes), Log);
+    }
+
+    private string ApplyFamilyTime(FamilyLink link, int minutes)
+    {
+        var applied = new System.Threading.Tasks.TaskCompletionSource<string>();
+        try
+        {
+            overlay.BeginInvoke((Action)delegate {
+                if (applied.Task.IsCanceled) return;
+                if (familyLink != link || trackingDisable.IsDisabled(DateTime.UtcNow)
+                    || !defaults.Enabled || nextTurn.Waiting || editingTime || (session.Elapsed == 0 && state != PlayerState.Playing))
+                {
+                    applied.TrySetResult("NO_TURN");
+                    return;
+                }
+                SetTurnRemaining(minutes * 60);
+                visibility.ShowNow();
+                applied.TrySetResult("APPLIED");
+            });
+        }
+        catch (InvalidOperationException) { return "UNAVAILABLE"; }
+        if (applied.Task.Wait(2200)) return applied.Task.Result;
+        applied.TrySetCanceled();
+        return "UNAVAILABLE";
     }
 
     private void EditDefaults()
@@ -1223,6 +1291,8 @@ internal sealed class TimerApp : ApplicationContext
     protected override void ExitThreadCore()
     {
         polling.Stop();
+        familyLink = null;
+        if (familyNetwork != null) familyNetwork.Dispose();
         UpdateDaily(false, DateTimeOffset.Now, clock.Elapsed.TotalSeconds);
         polling.Dispose();
         windowsEvents.Dispose();

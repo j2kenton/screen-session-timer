@@ -21,6 +21,10 @@ import android.view.accessibility.AccessibilityEvent;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.EnumMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 
 public final class TimerService extends AccessibilityService {
     public static final class RestoreOverlayReceiver extends BroadcastReceiver {
@@ -41,6 +45,7 @@ public final class TimerService extends AccessibilityService {
     private static final long FOREGROUND_POLL_MS = 1_000;
     private static final long SCREEN_OFF_POLL_MS = 12_000;
     private static TimerService connected;
+    private static final ExecutorService FAMILY_WORKER = Executors.newSingleThreadExecutor();
 
     private enum Countdown { WATCH_LIMIT, SESSION_CUTOFF, BEDTIME_START, BEDTIME_LOCK, DAILY_REMAINING, DAILY_LOCK }
 
@@ -71,6 +76,8 @@ public final class TimerService extends AccessibilityService {
     private long notifiedRemaining = -1;
     private Countdown notifiedCountdown;
     private boolean notifiedCanRestore;
+    private volatile FamilyNetwork.Link familyLink;
+    private FamilyNetwork familyNetwork;
 
     static TimerService connected() {
         return connected;
@@ -107,6 +114,7 @@ public final class TimerService extends AccessibilityService {
             registerReceiver(display, filter);
         }
         connected = this;
+        familySettingsChanged();
         refresh();
     }
 
@@ -126,6 +134,7 @@ public final class TimerService extends AccessibilityService {
     private void disconnect() {
         if (connected != this) return;
         connected = null;
+        configureFamily(null);
         handler.removeCallbacks(updateTimer);
         if (dailyUsage.isDirty()) preferences.saveDailyUsage(dailyUsage);
         clearSession();
@@ -157,6 +166,46 @@ public final class TimerService extends AccessibilityService {
         settingsChanged();
     }
 
+    void familySettingsChanged() {
+        configureFamily(FamilyNetwork.Link.load(this));
+    }
+
+    private void configureFamily(FamilyNetwork.Link link) {
+        familyLink = link;
+        FAMILY_WORKER.execute(() -> {
+            if (familyLink != link) return;
+            if (familyNetwork != null) familyNetwork.close();
+            familyNetwork = null;
+            if (link == null) return;
+            try {
+                familyNetwork = new FamilyNetwork(link, minutes -> applyFamilyTime(link, minutes));
+            } catch (Exception error) {
+                android.util.Log.w("ScreenSessionTimer", "Family network unavailable", error);
+            }
+        });
+    }
+
+    private String applyFamilyTime(FamilyNetwork.Link link, int minutes) {
+        FutureTask<String> task = new FutureTask<>(() -> {
+            if (connected != this || familyLink != link || !session.isArmed() || !preferences.watchLimit()
+                    || TimerPreferences.isDisabled(preferences.disabledUntil(), System.currentTimeMillis())) return "NO_TURN";
+            updateRemaining(minutes);
+            overlay.restore();
+            handler.post(updateTimer);
+            return "APPLIED";
+        });
+        handler.post(task);
+        try { return task.get(2200, TimeUnit.MILLISECONDS); }
+        catch (InterruptedException stopped) {
+            task.cancel(false);
+            Thread.currentThread().interrupt();
+            return "UNAVAILABLE";
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException unavailable) {
+            task.cancel(false);
+            return "UNAVAILABLE";
+        }
+    }
+
     void sessionLimitsChanged() {
         if (session.isArmed()) {
             long now = SystemClock.elapsedRealtime();
@@ -169,11 +218,15 @@ public final class TimerService extends AccessibilityService {
 
     void setRemaining(int minutes) {
         if (!session.isArmed()) return;
+        updateRemaining(minutes);
+        refresh();
+    }
+
+    private void updateRemaining(int minutes) {
         spoken.stop();
         long now = SystemClock.elapsedRealtime();
         session.setRemaining(minutes, now);
         if (session.lockRemaining(now) > 0) sessionCutoff.clear();
-        refresh();
     }
 
     void stop() {

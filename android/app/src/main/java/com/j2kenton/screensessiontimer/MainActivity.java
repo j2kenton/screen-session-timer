@@ -5,6 +5,8 @@ import android.app.AlertDialog;
 import android.app.KeyguardManager;
 import android.app.NotificationManager;
 import android.app.TimePickerDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.graphics.Color;
@@ -28,6 +30,8 @@ import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
 
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Calendar;
 import java.util.HashSet;
 import java.util.List;
@@ -201,14 +205,18 @@ public class MainActivity extends Activity {
         TimerService service = TimerService.connected();
         boolean armed = service != null && service.isArmed();
         boolean disabled = TimerPreferences.isDisabled(preferences.disabledUntil(), System.currentTimeMillis());
-        String[] choices;
-        if (disabled) choices = new String[] { "Enable timer now", "Bedtime schedule", "Daily limit", "Limits and countdown", "Choose additional apps" };
-        else if (!preferences.watchLimit()) choices = new String[] {
+        String[] localChoices;
+        if (disabled) localChoices = new String[] { "Enable timer now", "Bedtime schedule", "Daily limit", "Limits and countdown", "Choose additional apps" };
+        else if (!preferences.watchLimit()) localChoices = new String[] {
                 "Disable timer", "Bedtime schedule", "Daily limit", "Limits and countdown", "Choose additional apps" };
-        else if (armed) choices = new String[] { "Disable timer", "Bedtime schedule", "Daily limit", "Limits and countdown", "Choose additional apps",
+        else if (armed) localChoices = new String[] { "Disable timer", "Bedtime schedule", "Daily limit", "Limits and countdown", "Choose additional apps",
                 "Set time remaining", "Start new turn", "End session", "Run one-minute test" };
-        else choices = new String[] { "Disable timer", "Bedtime schedule", "Daily limit", "Limits and countdown", "Choose additional apps",
+        else localChoices = new String[] { "Disable timer", "Bedtime schedule", "Daily limit", "Limits and countdown", "Choose additional apps",
                 "Start new turn", "Run one-minute test" };
+        List<String> entries = new ArrayList<>(Arrays.asList(localChoices));
+        entries.add("Family network");
+        if (FamilyNetwork.Link.load(this) != null) entries.add("Set time remaining on another device");
+        String[] choices = entries.toArray(new String[0]);
         AlertDialog.Builder menu = new AlertDialog.Builder(this).setTitle("Parent controls").setItems(choices, (dialog, which) -> {
             switch (choices[which]) {
                 case "Disable timer": if (requireScreenLock()) editTrackingDisable(); break;
@@ -218,6 +226,8 @@ public class MainActivity extends Activity {
                 case "Limits and countdown": editDefaults(); break;
                 case "Choose additional apps": chooseApps(); break;
                 case "Set time remaining": editRemaining(service); break;
+                case "Family network": if (requireScreenLock()) editFamily(); break;
+                case "Set time remaining on another device": if (requireScreenLock()) findFamilyDevices(); break;
                 case "Start new turn": startSession(false); break;
                 case "End session": service.stop(); render(); break;
                 case "Run one-minute test": startSession(true); break;
@@ -228,6 +238,136 @@ public class MainActivity extends Activity {
             menu.setNegativeButton("Back to game or video", (dialog, which) -> finish())
                     .setOnCancelListener(dialog -> finish());
         menu.show();
+    }
+
+    private void editFamily() {
+        FamilyNetwork.Link link = FamilyNetwork.Link.load(this);
+        if (link != null) {
+            new AlertDialog.Builder(this).setTitle("Family network")
+                    .setMessage("This device appears as Android " + link.deviceId + ".\n\nCopy the family code to link another device.")
+                    .setPositiveButton("Copy family code", (dialog, which) -> getSystemService(ClipboardManager.class)
+                            .setPrimaryClip(ClipData.newPlainText("Screen Session Timer family code", link.code())))
+                    .setNeutralButton("Leave family", (dialog, which) -> {
+                        if (FamilyNetwork.Link.remove(this)) refreshFamilyService();
+                        else familyMessage("The family link could not be removed.");
+                    })
+                    .setNegativeButton("Close", null).show();
+            return;
+        }
+        LinearLayout form = settingsForm();
+        addText(form, "Family code (leave blank to create a family)", 16, INK, false);
+        EditText code = new EditText(this);
+        code.setSingleLine();
+        form.addView(code);
+        EditText passphrase = familyPassphrase(form);
+        AlertDialog dialog = settingsDialog("Family network", form, "Link");
+        Button linkButton = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        linkButton.setOnClickListener(view -> {
+            String invite = code.getText().toString();
+            String secret = passphrase.getText().toString();
+            if (secret.length() < 12) { passphrase.setError("Use at least 12 characters."); return; }
+            linkButton.setEnabled(false);
+            new Thread(() -> {
+                try {
+                    FamilyNetwork.Link created = FamilyNetwork.Link.create(invite, secret);
+                    runOnUiThread(() -> {
+                        if (!dialog.isShowing()) return;
+                        if (!created.save(this)) {
+                            linkButton.setEnabled(true);
+                            familyMessage("The family link could not be saved.");
+                            return;
+                        }
+                        refreshFamilyService();
+                        dialog.dismiss();
+                        editFamily();
+                    });
+                } catch (Exception error) {
+                    runOnUiThread(() -> {
+                        if (!dialog.isShowing()) return;
+                        linkButton.setEnabled(true);
+                        familyMessage("Check the family code and passphrase.");
+                    });
+                }
+            }, "family-link").start();
+        });
+    }
+
+    private void refreshFamilyService() {
+        TimerService service = TimerService.connected();
+        if (service != null) service.familySettingsChanged();
+    }
+
+    private EditText familyPassphrase(LinearLayout form) {
+        String label = "Family passphrase";
+        TextView caption = addText(form, label, 16, INK, false);
+        EditText input = new EditText(this);
+        input.setId(View.generateViewId());
+        caption.setLabelFor(input.getId());
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        input.setSingleLine();
+        form.addView(input);
+        return input;
+    }
+
+    private void findFamilyDevices() {
+        FamilyNetwork.Link link = FamilyNetwork.Link.load(this);
+        if (link == null) return;
+        AlertDialog searching = new AlertDialog.Builder(this).setTitle("Family devices")
+                .setMessage("Looking for linked devices…").setNegativeButton("Cancel", null).show();
+        new Thread(() -> {
+            List<FamilyNetwork.Device> devices;
+            try { devices = FamilyNetwork.find(link); }
+            catch (Exception unavailable) { devices = java.util.Collections.emptyList(); }
+            List<FamilyNetwork.Device> found = devices;
+            runOnUiThread(() -> {
+                if (!searching.isShowing() || isFinishing()) return;
+                searching.dismiss();
+                if (found.isEmpty()) { familyMessage("No linked devices found on this network."); return; }
+                String[] names = new String[found.size()];
+                for (int i = 0; i < found.size(); i++) names[i] = found.get(i).name;
+                new AlertDialog.Builder(this).setTitle("Choose a family device")
+                        .setItems(names, (dialog, which) -> editFamilyRemaining(link, found.get(which)))
+                        .setNegativeButton("Cancel", null).show();
+            });
+        }, "family-find").start();
+    }
+
+    private void editFamilyRemaining(FamilyNetwork.Link link, FamilyNetwork.Device device) {
+        LinearLayout form = settingsForm();
+        EditText minutes = minutesField(form, "Minutes left in the current turn", 15);
+        EditText passphrase = familyPassphrase(form);
+        AlertDialog dialog = settingsDialog(device.name, form, "Apply");
+        Button apply = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        apply.setOnClickListener(view -> {
+            int amount = readMinutes(minutes, 0);
+            if (amount < 0) return;
+            String secret = passphrase.getText().toString();
+            if (secret.length() < 12) { passphrase.setError("Use at least 12 characters."); return; }
+            passphrase.setText("");
+            apply.setEnabled(false);
+            new Thread(() -> {
+                String response;
+                try { response = FamilyNetwork.set(link, device, amount, secret); }
+                catch (Exception unavailable) { response = "UNAVAILABLE"; }
+                String reply = response;
+                runOnUiThread(() -> {
+                    if (!dialog.isShowing() || isFinishing()) return;
+                    if (reply.equals("APPLIED")) dialog.dismiss();
+                    else apply.setEnabled(true);
+                    switch (reply) {
+                        case "APPLIED": familyMessage("Applied."); break;
+                        case "NO_TURN": familyMessage("This device has no current turn to edit."); break;
+                        case "DENIED": familyMessage("The family passphrase did not match."); break;
+                        case "WAIT": familyMessage("Too many attempts. Try again shortly."); break;
+                        default: familyMessage("Device unavailable. No confirmation received."); break;
+                    }
+                });
+            }, "family-set").start();
+        });
+    }
+
+    private void familyMessage(String message) {
+        new AlertDialog.Builder(this).setTitle("Family network").setMessage(message).setPositiveButton("OK", null).show();
     }
 
     private boolean requireScreenLock() {

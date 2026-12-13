@@ -25,6 +25,8 @@ $overlaySource = Join-Path $PSScriptRoot 'src\OverlayControls.cs'
 $iconSource = Join-Path $PSScriptRoot 'tools\TrayIconBuilder.cs'
 $testSource = Join-Path $PSScriptRoot 'tests\OverlayUiTest.cs'
 $chromeSource = Join-Path $PSScriptRoot 'src\ChromePlayback.cs'
+$familySource = Join-Path $PSScriptRoot 'src\FamilyNetwork.cs'
+$familyControls = Join-Path $PSScriptRoot 'src\FamilyControls.cs'
 $bridgeSource = Join-Path $PSScriptRoot 'tools\ChromeTimerBridge.cs'
 $bridge = Join-Path $output 'ChromeTimerBridge.exe'
 $bridgeStamp = Join-Path $output 'chrome-bridge-build.txt'
@@ -59,8 +61,8 @@ Invoke-Compiler @('/target:exe', '/r:System.Drawing.dll', "/out:$iconTool", $ico
 if ($LASTEXITCODE -ne 0) { throw 'Tray icon generation failed.' }
 
 Invoke-Compiler @(
-    '/target:winexe', '/optimize+', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', "/r:$speech",
-    "/win32icon:$icon", "/resource:$icon,ScreenSessionTimer.Tray.ico", "/out:$application", $timerSource, $settingsSource, $dailyUsageSource, $overlaySource, $chromeSource
+    '/target:winexe', '/optimize+', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', '/r:System.Security.dll', "/r:$speech",
+    "/win32icon:$icon", "/resource:$icon,ScreenSessionTimer.Tray.ico", "/out:$application", $timerSource, $settingsSource, $dailyUsageSource, $overlaySource, $chromeSource, $familySource, $familyControls
 )
 Invoke-Compiler @('/target:exe','/optimize+', "/win32icon:$icon", "/out:$updater",
     ('/resource:' + (Join-Path $PSScriptRoot 'tools\RunUpdate.ps1') + ',ScreenSessionTimer.RunUpdate.ps1'),

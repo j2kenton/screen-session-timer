@@ -22,6 +22,19 @@ The overlay and reminders identify the next limit or cutoff, whichever is due fi
 
 Open **Bedtime schedule** or **Daily limit** in the Windows tray or in Android **Parent controls**. Windows prompts for the parent PIN. On Android, set a device screen lock to protect these settings. The daily total is stored locally in the Windows account or Android profile running the app.
 
+## Set time remaining from another device
+
+Link Windows PCs and Android phones running Screen Session Timer on your home network. Any linked device can change the time remaining for another device’s current turn after parent approval.
+
+1. Open **Family network** in the Windows tray or Android **Parent controls**. Enter the Windows parent PIN or confirm the Android screen lock.
+2. On the first device, leave the family code blank and choose a family passphrase of at least 12 characters. Copy the generated code from **Family network**.
+3. On each other device, open **Family network** and enter the same code and passphrase. Note each device’s name so you can pick it from the list later.
+4. Choose **Set time remaining on another device**, select the device, then enter the minutes and family passphrase. **Applied** means the receiving timer confirmed the change. The change applies to the current turn. Bedtime and daily limits continue to apply.
+
+Both devices need to be reachable on the same local network, with the Windows timer running or Android app detection enabled. If Windows Firewall prompts you, allow access on **Private networks**. Guest Wi-Fi may keep devices from seeing each other. Changes made while a device is unreachable are discarded. Family commands travel directly between devices over an encrypted connection.
+
+Use **Leave family** to unlink a device. If you lose access to a linked device, use a new family code and passphrase to relink the devices you keep.
+
 ## Windows
 
 [**Download the ready-to-run Windows ZIP (x64)**](https://github.com/j2kenton/screen-session-timer/releases/latest/download/Screen-Session-Timer-Windows-x64.zip)
