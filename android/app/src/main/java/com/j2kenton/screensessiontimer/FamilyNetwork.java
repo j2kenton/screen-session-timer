@@ -18,6 +18,8 @@ import java.net.NetworkInterface;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.security.GeneralSecurityException;
 import java.security.KeyPairGenerator;
 import java.security.KeyStore;
@@ -31,13 +33,16 @@ import java.util.Base64;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Callable;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.function.IntFunction;
+import java.util.function.Supplier;
 
 import javax.crypto.Mac;
 import javax.crypto.SecretKeyFactory;
@@ -62,17 +67,22 @@ final class FamilyNetwork implements AutoCloseable {
         final byte[] networkKey;
         final byte[] parentKey;
         final String deviceId;
+        private final String name;
 
-        private Link(byte[] networkKey, byte[] parentKey, String deviceId) {
+        private Link(byte[] networkKey, byte[] parentKey, String deviceId, String name) {
             this.networkKey = networkKey;
             this.parentKey = parentKey;
             this.deviceId = deviceId;
+            this.name = name;
         }
 
         String code() { return base64(networkKey); }
+        String displayName() { return name.isEmpty() ? "Android " + deviceId : name; }
+
+        Link withName(String name) { return new Link(networkKey, parentKey, deviceId, normalizeName(name)); }
 
         Link withPassphrase(String passphrase) throws GeneralSecurityException {
-            return new Link(networkKey, deriveKey(networkKey, passphrase), deviceId);
+            return new Link(networkKey, deriveKey(networkKey, passphrase), deviceId, name);
         }
 
         static Link create(String code, String passphrase) throws GeneralSecurityException {
@@ -80,7 +90,7 @@ final class FamilyNetwork implements AutoCloseable {
             if (key.length != 32) throw new IllegalArgumentException("Enter a valid family code.");
             byte[] name = randomBytes(3);
             String id = String.format(java.util.Locale.ROOT, "%02X%02X%02X", name[0], name[1], name[2]);
-            return new Link(key, deriveKey(key, passphrase), id);
+            return new Link(key, deriveKey(key, passphrase), id, "");
         }
 
         static Link load(Context context) {
@@ -91,7 +101,8 @@ final class FamilyNetwork implements AutoCloseable {
                 byte[] network = Base64.getDecoder().decode(code);
                 byte[] parent = Base64.getDecoder().decode(settings.getString("verifier", ""));
                 String id = settings.getString("id", "");
-                return network.length == 32 && parent.length == 32 && validId(id) ? new Link(network, parent, id) : null;
+                String name = normalizeName(settings.getString("name", ""));
+                return network.length == 32 && parent.length == 32 && validId(id) ? new Link(network, parent, id, name) : null;
             } catch (IllegalArgumentException malformed) {
                 return null;
             }
@@ -99,7 +110,7 @@ final class FamilyNetwork implements AutoCloseable {
 
         boolean save(Context context) {
             return prefs(context).edit().putString("code", code()).putString("verifier", base64(parentKey))
-                    .putString("id", deviceId).commit();
+                    .putString("id", deviceId).putString("name", name).commit();
         }
 
         static boolean remove(Context context) { return prefs(context).edit().clear().commit(); }
@@ -111,18 +122,70 @@ final class FamilyNetwork implements AutoCloseable {
 
     static final class Device {
         final InetAddress address;
-        final String name;
+        final String identity;
         final String fingerprint;
+        String name;
+        Status status = Status.UNKNOWN;
 
         Device(InetAddress address, String name, String fingerprint) {
             this.address = address;
-            this.name = name;
+            this.identity = this.name = name;
             this.fingerprint = fingerprint;
+        }
+
+        void update(String reply) throws CharacterCodingException {
+            String[] fields = reply.split(" ", -1);
+            if (fields.length != 5 || !fields[0].equals("SST1") || !fields[1].equals("STATUS")) return;
+            Status parsed = Status.parse(fields[2], fields[3]);
+            if (parsed == null) return;
+            String decoded = normalizeName(StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(
+                    Base64.getDecoder().decode(fields[4]))).toString());
+            if (!decoded.isEmpty()) name = decoded;
+            status = parsed;
+        }
+    }
+
+    static final class Status {
+        static final Status UNKNOWN = new Status("UNKNOWN", -1);
+        final String state;
+        final int seconds;
+
+        Status(String state, int seconds) { this.state = state; this.seconds = seconds; }
+
+        boolean active() { return state.equals("ACTIVE"); }
+        boolean canEdit() { return !state.equals("IDLE") && !state.equals("DISABLED"); }
+
+        String label() {
+            switch (state) {
+                case "ACTIVE": return "Active";
+                case "PAUSED": return "Paused";
+                case "IDLE": return "Idle · No current turn";
+                case "DISABLED": return "Disabled";
+                default: return "Status unavailable";
+            }
+        }
+
+        String timeLeft() {
+            if (seconds < 0) return "";
+            if (seconds == 0) return "Time’s up";
+            return (seconds >= 3600 ? String.format(Locale.getDefault(), "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
+                    : TimerSession.format(seconds * 1000L)) + " left";
+        }
+
+        static Status parse(String state, String time) {
+            if (state.equals("ACTIVE") || state.equals("PAUSED")) {
+                if (!time.matches("[0-9]{1,5}")) return null;
+                int seconds = Integer.parseInt(time);
+                return seconds <= 86400 ? new Status(state, seconds) : null;
+            }
+            return time.equals("-1") && (state.equals("IDLE") || state.equals("DISABLED") || state.equals("UNKNOWN"))
+                    ? new Status(state, -1) : null;
         }
     }
 
     private final Link link;
     private final IntFunction<String> apply;
+    private final Supplier<Status> readStatus;
     private final String fingerprint;
     private final SSLServerSocket listener;
     private final DatagramSocket discovery;
@@ -131,9 +194,10 @@ final class FamilyNetwork implements AutoCloseable {
     private volatile boolean closed;
     private long nextAttempt;
 
-    FamilyNetwork(Link link, IntFunction<String> apply) throws IOException, GeneralSecurityException {
+    FamilyNetwork(Link link, IntFunction<String> apply, Supplier<Status> readStatus) throws IOException, GeneralSecurityException {
         this.link = link;
         this.apply = apply;
+        this.readStatus = readStatus;
         KeyStore keys = KeyStore.getInstance("AndroidKeyStore");
         keys.load(null);
         if (!keys.containsAlias(ALIAS)) {
@@ -209,6 +273,13 @@ final class FamilyNetwork implements AutoCloseable {
             String challenge = token();
             write(socket.getOutputStream(), "SST1 CHALLENGE " + challenge);
             String[] request = read(socket.getInputStream()).split(" ", -1);
+            if (request.length == 3 && request[0].equals("SST1") && request[1].equals("STATUS")) {
+                if (closed || !matches(sign(link.networkKey, "SST1 STATUS " + challenge), request[2])) return;
+                Status status = readStatus.get();
+                write(socket.getOutputStream(), "SST1 STATUS " + status.state + " " + status.seconds
+                        + " " + base64(link.displayName().getBytes(StandardCharsets.UTF_8)));
+                return;
+            }
             boolean checking = request.length == 3 && request[0].equals("SST1") && request[1].equals("CHECK");
             boolean setting = request.length == 4 && request[0].equals("SST1") && request[1].equals("SET")
                     && request[2].matches("[0-9]{1,4}");
@@ -260,6 +331,26 @@ final class FamilyNetwork implements AutoCloseable {
         return devices;
     }
 
+    static List<Device> findWithStatus(Link link) throws IOException, GeneralSecurityException, InterruptedException {
+        List<Device> devices = find(link);
+        if (devices.isEmpty()) return devices;
+        ExecutorService pool = Executors.newFixedThreadPool(Math.min(devices.size(), 4));
+        try {
+            List<Callable<Void>> checks = new ArrayList<>();
+            for (Device device : devices) checks.add(() -> {
+                try { device.update(request(device, link.networkKey, "STATUS", "", 1600)); }
+                catch (IOException | GeneralSecurityException | IllegalArgumentException unavailable) {
+                    // Older and unreachable timers remain visible without a status.
+                }
+                return null;
+            });
+            pool.invokeAll(checks);
+        } finally { pool.shutdownNow(); }
+        devices.sort((left, right) -> left.status.active() == right.status.active()
+                ? left.name.compareToIgnoreCase(right.name) : left.status.active() ? -1 : 1);
+        return devices;
+    }
+
     private static void broadcast(DatagramSocket socket, byte[] query) throws IOException {
         Set<InetAddress> destinations = new HashSet<>();
         destinations.add(InetAddress.getByName("255.255.255.255"));
@@ -305,6 +396,11 @@ final class FamilyNetwork implements AutoCloseable {
 
     private static String request(Device device, byte[] parentKey, String operation, String arguments)
             throws GeneralSecurityException, IOException {
+        return request(device, parentKey, operation, arguments, TIMEOUT_MS);
+    }
+
+    private static String request(Device device, byte[] key, String operation, String arguments, int timeout)
+            throws GeneralSecurityException, IOException {
         X509TrustManager pinned = new X509TrustManager() {
             @Override public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
             @Override public void checkClientTrusted(X509Certificate[] chain, String type) throws CertificateException {
@@ -322,16 +418,16 @@ final class FamilyNetwork implements AutoCloseable {
         SSLContext tls = SSLContext.getInstance("TLS");
         tls.init(null, new TrustManager[] {pinned}, null);
         try (Socket transport = new Socket()) {
-            transport.connect(new InetSocketAddress(device.address, TIMER_PORT), TIMEOUT_MS);
+            transport.connect(new InetSocketAddress(device.address, TIMER_PORT), timeout);
             try (SSLSocket socket = (SSLSocket)tls.getSocketFactory().createSocket(
                     transport, device.address.getHostAddress(), TIMER_PORT, true)) {
                 socket.setEnabledProtocols(TLS);
-                socket.setSoTimeout(TIMEOUT_MS);
+                socket.setSoTimeout(timeout);
                 socket.startHandshake();
                 String[] fields = read(socket.getInputStream()).split(" ", -1);
                 if (fields.length != 3 || !fields[0].equals("SST1") || !fields[1].equals("CHALLENGE") || fields[2].length() != 44)
                     return "UNAVAILABLE";
-                String proof = sign(parentKey, "SST1 " + operation + " " + fields[2] + arguments);
+                String proof = sign(key, "SST1 " + operation + " " + fields[2] + arguments);
                 write(socket.getOutputStream(), "SST1 " + operation + arguments + " " + proof);
                 return read(socket.getInputStream());
             }
@@ -361,6 +457,12 @@ final class FamilyNetwork implements AutoCloseable {
     }
 
     private static boolean validId(String id) { return id.matches("[A-F0-9]{6}"); }
+    private static String normalizeName(String name) {
+        name = name.trim();
+        if (name.length() > 48 || !StandardCharsets.UTF_8.newEncoder().canEncode(name) || name.matches("(?s).*[\\p{Cc}\\u2028\\u2029].*"))
+            throw new IllegalArgumentException("Use a single-line name of up to 48 characters.");
+        return name;
+    }
     private static byte[] ascii(String line) { return line.getBytes(StandardCharsets.US_ASCII); }
     private static String base64(byte[] bytes) { return Base64.getEncoder().encodeToString(bytes); }
     private static String token() { return base64(randomBytes(32)); }

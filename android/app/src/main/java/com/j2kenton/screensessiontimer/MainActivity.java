@@ -22,10 +22,13 @@ import android.text.format.DateFormat;
 import android.text.format.DateUtils;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
+import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ListView;
 import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
@@ -35,6 +38,7 @@ import java.util.Arrays;
 import java.util.Calendar;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 public class MainActivity extends Activity {
@@ -243,12 +247,13 @@ public class MainActivity extends Activity {
     private void editFamily() {
         FamilyNetwork.Link link = FamilyNetwork.Link.load(this);
         if (link != null) {
-            String[] actions = {"Copy family code", "Update passphrase on this device", "Leave family"};
-            new AlertDialog.Builder(this).setTitle("Family network · Android " + link.deviceId)
+            String[] actions = {"Rename this device", "Copy family code", "Update passphrase on this device", "Leave family"};
+            new AlertDialog.Builder(this).setTitle(link.displayName())
                     .setItems(actions, (dialog, which) -> {
-                        if (which == 0) getSystemService(ClipboardManager.class)
+                        if (which == 0) renameFamilyDevice(link);
+                        else if (which == 1) getSystemService(ClipboardManager.class)
                                 .setPrimaryClip(ClipData.newPlainText("Screen Session Timer family code", link.code()));
-                        else if (which == 1) editFamilyPassphrase(link);
+                        else if (which == 2) editFamilyPassphrase(link);
                         else if (FamilyNetwork.Link.remove(this)) refreshFamilyService();
                         else familyMessage("The family link could not be removed.");
                     })
@@ -256,6 +261,26 @@ public class MainActivity extends Activity {
             return;
         }
         editFamilyPassphrase(null);
+    }
+
+    private void renameFamilyDevice(FamilyNetwork.Link link) {
+        LinearLayout form = settingsForm();
+        addText(form, "Device name (leave blank to use the default)", 16, INK, false);
+        EditText name = new EditText(this);
+        name.setSingleLine();
+        name.setText(link.displayName());
+        name.setSelectAllOnFocus(true);
+        form.addView(name);
+        AlertDialog dialog = settingsDialog("Rename this device", form, "Rename");
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            try {
+                FamilyNetwork.Link renamed = link.withName(name.getText().toString());
+                if (!renamed.save(this)) { name.setError("The device name could not be saved."); return; }
+                refreshFamilyService();
+                dialog.dismiss();
+                editFamily();
+            } catch (IllegalArgumentException invalid) { name.setError(invalid.getMessage()); }
+        });
     }
 
     private void editFamilyPassphrase(FamilyNetwork.Link current) {
@@ -344,24 +369,72 @@ public class MainActivity extends Activity {
     private void findFamilyDevices() {
         FamilyNetwork.Link link = FamilyNetwork.Link.load(this);
         if (link == null) return;
-        AlertDialog searching = new AlertDialog.Builder(this).setTitle("Family devices")
-                .setMessage("Looking for linked devices…").setNegativeButton("Cancel", null).show();
-        new Thread(() -> {
-            List<FamilyNetwork.Device> devices;
-            try { devices = FamilyNetwork.find(link); }
-            catch (Exception unavailable) { devices = java.util.Collections.emptyList(); }
-            List<FamilyNetwork.Device> found = devices;
-            runOnUiThread(() -> {
-                if (!searching.isShowing() || isFinishing()) return;
-                searching.dismiss();
-                if (found.isEmpty()) { familyMessage("No linked devices found on this network."); return; }
-                String[] names = new String[found.size()];
-                for (int i = 0; i < found.size(); i++) names[i] = found.get(i).name;
-                new AlertDialog.Builder(this).setTitle("Choose a family device")
-                        .setItems(names, (dialog, which) -> editFamilyRemaining(link, found.get(which)))
-                        .setNegativeButton("Cancel", null).show();
-            });
-        }, "family-find").start();
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        TextView count = addText(panel, "Looking for linked devices…", 15, MUTED, false);
+        count.setPadding(dp(24), dp(8), dp(24), dp(8));
+        ListView list = new ListView(this);
+        int listHeight = Math.min(dp(288), getResources().getDisplayMetrics().heightPixels / 3);
+        panel.addView(list, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, listHeight));
+        Set<String> duplicateNames = new HashSet<>();
+        ArrayAdapter<FamilyNetwork.Device> rows = new ArrayAdapter<FamilyNetwork.Device>(this, android.R.layout.simple_list_item_2, android.R.id.text1) {
+            @Override public View getView(int position, View recycled, ViewGroup parent) {
+                View view = super.getView(position, recycled, parent);
+                FamilyNetwork.Device device = getItem(position);
+                TextView title = view.findViewById(android.R.id.text1);
+                boolean duplicate = duplicateNames.contains(device.name.toLowerCase(Locale.ROOT));
+                title.setText(duplicate ? device.name + " (" + device.identity + ")" : device.name);
+                TextView subtitle = view.findViewById(android.R.id.text2);
+                String time = device.status.timeLeft();
+                subtitle.setText(device.status.label() + (time.isEmpty() ? "" : " · " + time));
+                subtitle.setTypeface(null, device.status.active() ? Typeface.BOLD : Typeface.NORMAL);
+                subtitle.setTextColor(device.status.active() ? TEAL : MUTED);
+                return view;
+            }
+
+            @Override public boolean isEnabled(int position) { return getItem(position).status.canEdit(); }
+            @Override public boolean areAllItemsEnabled() { return false; }
+        };
+        list.setAdapter(rows);
+        AlertDialog picker = new AlertDialog.Builder(this).setTitle("Choose a family device").setView(panel)
+                .setNegativeButton("Close", null).show();
+        list.setOnItemClickListener((parent, view, position, id) -> {
+            FamilyNetwork.Device device = rows.getItem(position);
+            if (!device.status.canEdit()) return;
+            picker.dismiss();
+            editFamilyRemaining(link, device);
+        });
+        Runnable scan = new Runnable() {
+            @Override public void run() {
+                if (!picker.isShowing() || isFinishing()) return;
+                if (!picker.getWindow().getDecorView().hasWindowFocus()) { handler.postDelayed(this, 1000); return; }
+                new Thread(() -> {
+                    List<FamilyNetwork.Device> devices;
+                    try { devices = FamilyNetwork.findWithStatus(link); }
+                    catch (Exception unavailable) { devices = java.util.Collections.emptyList(); }
+                    List<FamilyNetwork.Device> found = devices;
+                    runOnUiThread(() -> {
+                        if (!picker.isShowing() || isFinishing()) return;
+                        int active = 0;
+                        Set<String> names = new HashSet<>();
+                        duplicateNames.clear();
+                        for (FamilyNetwork.Device device : found) {
+                            if (device.status.active()) active++;
+                            String name = device.name.toLowerCase(Locale.ROOT);
+                            if (!names.add(name)) duplicateNames.add(name);
+                        }
+                        rows.setNotifyOnChange(false);
+                        rows.clear();
+                        rows.addAll(found);
+                        rows.notifyDataSetChanged();
+                        count.setText(found.isEmpty() ? "No linked devices found on this network." : active + " of " + found.size() + " active");
+                        handler.postDelayed(this, 5000);
+                    });
+                }, "family-find").start();
+            }
+        };
+        picker.setOnDismissListener(dialog -> handler.removeCallbacks(scan));
+        handler.post(scan);
     }
 
     private void editFamilyRemaining(FamilyNetwork.Link link, FamilyNetwork.Device device) {

@@ -29,7 +29,9 @@ Link Windows PCs and Android phones running Screen Session Timer on your home ne
 1. Open **Family network** in the Windows tray or Android **Parent controls**. Enter the Windows parent PIN or confirm the Android screen lock.
 2. On the first device, leave the family code blank and choose a family passphrase of at least 12 characters. Copy the generated code from **Family network**.
 3. On each other device, open **Family network** and enter the same code and passphrase. Note each device’s name so you can pick it from the list later.
-4. Choose **Set time remaining on another device**, select the device, then enter the minutes and family passphrase. **Applied** means the receiving timer confirmed the change. The change applies to the current turn. Bedtime and daily limits continue to apply.
+4. Choose **Set time remaining on another device**. The list shows reachable devices and how many are active. Active turns appear first, with the time left in each turn. Paused turns show the time they have left too. Select a device, then enter the minutes and family passphrase. **Applied** means the receiving timer confirmed the change. Bedtime and daily limits continue to apply.
+
+To give a device a recognizable name, open **Family network** on that device and choose **Rename** on Windows or **Rename this device** on Android. Leave the name blank to use the original label. Names and turn status refresh while the picker is open. Older versions still appear with their original label and **Status unavailable**.
 
 When joining, the app checks the passphrase with an available linked device. If the device is offline or runs an older version, the app asks before saving the link without confirmation. If an edit is rejected, open **Family network** on the receiving device and use **Update passphrase** to set what that device accepts. You can keep the same family code and device name.
 

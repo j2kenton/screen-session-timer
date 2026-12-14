@@ -178,11 +178,31 @@ public final class TimerService extends AccessibilityService {
             familyNetwork = null;
             if (link == null) return;
             try {
-                familyNetwork = new FamilyNetwork(link, minutes -> applyFamilyTime(link, minutes));
+                familyNetwork = new FamilyNetwork(link, minutes -> applyFamilyTime(link, minutes), () -> readFamilyStatus(link));
             } catch (Exception error) {
                 android.util.Log.w("ScreenSessionTimer", "Family network unavailable", error);
             }
         });
+    }
+
+    private FamilyNetwork.Status readFamilyStatus(FamilyNetwork.Link link) {
+        FutureTask<FamilyNetwork.Status> task = new FutureTask<>(() -> {
+            if (connected != this || familyLink != link) return FamilyNetwork.Status.UNKNOWN;
+            if (!preferences.watchLimit() || TimerPreferences.isDisabled(preferences.disabledUntil(), System.currentTimeMillis()))
+                return new FamilyNetwork.Status("DISABLED", -1);
+            if (!session.isArmed()) return new FamilyNetwork.Status("IDLE", -1);
+            long remaining = session.remaining(SystemClock.elapsedRealtime());
+            boolean active = session.isRunning() && power.isInteractive() && !keyguard.isKeyguardLocked();
+            return new FamilyNetwork.Status(active ? "ACTIVE" : "PAUSED", (int)((remaining + 999) / 1000));
+        });
+        handler.post(task);
+        try { return task.get(700, TimeUnit.MILLISECONDS); }
+        catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+            return FamilyNetwork.Status.UNKNOWN;
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException unavailable) {
+            return FamilyNetwork.Status.UNKNOWN;
+        } finally { task.cancel(false); }
     }
 
     private String applyFamilyTime(FamilyNetwork.Link link, int minutes) {

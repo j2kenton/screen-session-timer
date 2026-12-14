@@ -880,12 +880,13 @@ internal sealed class TimerApp : ApplicationContext
         bool linked = familyLink != null;
         FamilyLink selected;
         if (FamilyControls.Configure(familyLink, out selected) != DialogResult.OK) return;
+        bool renamed = linked && selected != null && selected.Name != familyLink.Name;
         try
         {
             if (selected == null) File.Delete(familyPath);
             else selected.Save(familyPath);
             StartFamily(selected);
-            if (selected != null) MessageBox.Show(linked ? "The family passphrase on this device was updated."
+            if (selected != null) MessageBox.Show(renamed ? "This device now appears as " + selected.DisplayName + "." : linked ? "The family passphrase on this device was updated."
                 : "This device is linked. Open Family network to copy its code.", "Family network");
         }
         catch (Exception error) { MessageBox.Show(error.Message, "Family network"); }
@@ -898,7 +899,28 @@ internal sealed class TimerApp : ApplicationContext
         familyLink = link;
         if (link == null) return;
         var handle = overlay.Handle;
-        familyNetwork = new FamilyNetwork(link, minutes => ApplyFamilyTime(link, minutes), Log);
+        familyNetwork = new FamilyNetwork(link, minutes => ApplyFamilyTime(link, minutes), Log, () => ReadFamilyStatus(link));
+    }
+
+    private FamilyStatus ReadFamilyStatus(FamilyLink link)
+    {
+        var status = new System.Threading.Tasks.TaskCompletionSource<FamilyStatus>();
+        try
+        {
+            overlay.BeginInvoke((Action)delegate {
+                if (status.Task.IsCanceled) return;
+                if (familyLink != link) { status.TrySetResult(FamilyStatus.Unknown); return; }
+                if (trackingDisable.IsDisabled(DateTime.UtcNow) || !defaults.Enabled)
+                    status.TrySetResult(new FamilyStatus("DISABLED"));
+                else if (nextTurn.Waiting || (session.Elapsed == 0 && state != PlayerState.Playing))
+                    status.TrySetResult(new FamilyStatus("IDLE"));
+                else status.TrySetResult(new FamilyStatus(!screenLocked && state == PlayerState.Playing ? "ACTIVE" : "PAUSED", session.SecondsRemaining));
+            });
+        }
+        catch (InvalidOperationException) { return FamilyStatus.Unknown; }
+        if (status.Task.Wait(700)) return status.Task.Result;
+        status.TrySetCanceled();
+        return FamilyStatus.Unknown;
     }
 
     private string ApplyFamilyTime(FamilyLink link, int minutes)

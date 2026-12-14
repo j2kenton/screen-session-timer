@@ -17,20 +17,27 @@ using System.Threading;
 internal sealed class FamilyLink
 {
     public readonly byte[] NetworkKey, ParentKey;
-    public readonly string DeviceId;
+    public readonly string DeviceId, Name;
 
-    private FamilyLink(byte[] networkKey, byte[] parentKey, string deviceId)
+    private FamilyLink(byte[] networkKey, byte[] parentKey, string deviceId, string name = "")
     {
         NetworkKey = networkKey;
         ParentKey = parentKey;
         DeviceId = deviceId;
+        Name = name;
     }
 
     public string Code { get { return Convert.ToBase64String(NetworkKey); } }
+    public string DisplayName { get { return Name == "" ? "Windows " + DeviceId : Name; } }
+
+    public FamilyLink WithName(string name)
+    {
+        return new FamilyLink(NetworkKey, ParentKey, DeviceId, FamilyWire.NormalizeName(name));
+    }
 
     public FamilyLink WithPassphrase(string passphrase)
     {
-        return new FamilyLink(NetworkKey, FamilyWire.ParentKey(NetworkKey, passphrase), DeviceId);
+        return new FamilyLink(NetworkKey, FamilyWire.ParentKey(NetworkKey, passphrase), DeviceId, Name);
     }
 
     public static FamilyLink Create(string code, string passphrase)
@@ -48,16 +55,18 @@ internal sealed class FamilyLink
         if (!File.Exists(path)) return null;
         var bytes = ProtectedData.Unprotect(File.ReadAllBytes(path), null, DataProtectionScope.CurrentUser);
         string[] fields = Encoding.ASCII.GetString(bytes).Split(' ');
-        if (fields.Length != 3) throw new InvalidDataException("Invalid family link.");
+        if (fields.Length != 3 && fields.Length != 4) throw new InvalidDataException("Invalid family link.");
         byte[] networkKey = Convert.FromBase64String(fields[0]), parentKey = Convert.FromBase64String(fields[1]);
         if (networkKey.Length != 32 || parentKey.Length != 32 || !FamilyWire.DeviceId(fields[2]))
             throw new InvalidDataException("Invalid family link.");
-        return new FamilyLink(networkKey, parentKey, fields[2]);
+        string name = fields.Length == 4 ? FamilyWire.DecodeName(fields[3]) : "";
+        return new FamilyLink(networkKey, parentKey, fields[2], name);
     }
 
     public void Save(string path)
     {
-        byte[] bytes = Encoding.ASCII.GetBytes(Code + " " + Convert.ToBase64String(ParentKey) + " " + DeviceId);
+        string nameField = Name == "" ? "" : " " + FamilyWire.EncodeName(Name);
+        byte[] bytes = Encoding.ASCII.GetBytes(Code + " " + Convert.ToBase64String(ParentKey) + " " + DeviceId + nameField);
         File.WriteAllBytes(path + ".tmp", ProtectedData.Protect(bytes, null, DataProtectionScope.CurrentUser));
         if (File.Exists(path)) File.Replace(path + ".tmp", path, null);
         else File.Move(path + ".tmp", path);
@@ -67,6 +76,22 @@ internal sealed class FamilyLink
 internal static class FamilyWire
 {
     public const int DiscoveryPort = 48261, TimerPort = 48260, Timeout = 4000;
+
+    public static string NormalizeName(string name)
+    {
+        name = name.Trim();
+        if (name.Length > 48 || new UTF8Encoding(false, true).GetByteCount(name) > 144
+            || System.Text.RegularExpressions.Regex.IsMatch(name, @"[\p{Cc}\u2028\u2029]"))
+            throw new ArgumentException("Use a single-line name of up to 48 characters.");
+        return name;
+    }
+
+    public static string EncodeName(string name) { return Convert.ToBase64String(Encoding.UTF8.GetBytes(name)); }
+
+    public static string DecodeName(string value)
+    {
+        return NormalizeName(new UTF8Encoding(false, true).GetString(Convert.FromBase64String(value)));
+    }
 
     public static byte[] RandomBytes(int count)
     {
@@ -149,22 +174,83 @@ internal static class FamilyWire
 internal sealed class FamilyDevice
 {
     public readonly IPAddress Address;
-    public readonly string Name, Fingerprint;
+    public readonly string Identity, Fingerprint;
+    public string Name { get; private set; }
+    public FamilyStatus Status { get; private set; }
 
     public FamilyDevice(IPAddress address, string name, string fingerprint)
     {
         Address = address;
-        Name = name;
+        Identity = Name = name;
         Fingerprint = fingerprint;
+        Status = FamilyStatus.Unknown;
     }
 
-    public override string ToString() { return Name; }
+    public void Update(string reply)
+    {
+        var fields = reply.Split(' ');
+        if (fields.Length != 5 || fields[0] != "SST1" || fields[1] != "STATUS") return;
+        FamilyStatus status = FamilyStatus.Parse(fields[2], fields[3]);
+        if (status == null) return;
+        string name = FamilyWire.DecodeName(fields[4]);
+        if (name != "") Name = name;
+        Status = status;
+    }
+}
+
+internal sealed class FamilyStatus
+{
+    public static readonly FamilyStatus Unknown = new FamilyStatus("UNKNOWN");
+    public readonly string State;
+    public readonly int Seconds;
+
+    public FamilyStatus(string state, int seconds = -1) { State = state; Seconds = seconds; }
+
+    public bool Active { get { return State == "ACTIVE"; } }
+    public bool CanEdit { get { return State != "IDLE" && State != "DISABLED"; } }
+
+    public string Label
+    {
+        get
+        {
+            switch (State)
+            {
+                case "ACTIVE": return "Active";
+                case "PAUSED": return "Paused";
+                case "IDLE": return "Idle";
+                case "DISABLED": return "Disabled";
+                default: return "Status unavailable";
+            }
+        }
+    }
+
+    public string TimeLeft
+    {
+        get
+        {
+            if (Seconds < 0) return "—";
+            if (Seconds == 0) return "Time’s up";
+            return Seconds >= 3600 ? String.Format("{0}:{1:00}:{2:00}", Seconds / 3600, Seconds / 60 % 60, Seconds % 60)
+                : String.Format("{0}:{1:00}", Seconds / 60, Seconds % 60);
+        }
+    }
+
+    public static FamilyStatus Parse(string state, string time)
+    {
+        int seconds;
+        if (state == "ACTIVE" || state == "PAUSED")
+            return Int32.TryParse(time, NumberStyles.None, CultureInfo.InvariantCulture, out seconds) && seconds <= 86400
+                ? new FamilyStatus(state, seconds) : null;
+        return time == "-1" && (state == "IDLE" || state == "DISABLED" || state == "UNKNOWN")
+            ? new FamilyStatus(state) : null;
+    }
 }
 
 internal sealed class FamilyNetwork : IDisposable
 {
     private readonly FamilyLink link;
     private readonly Func<int, string> apply;
+    private readonly Func<FamilyStatus> readStatus;
     private readonly Action<string> log;
     private readonly X509Certificate2 certificate;
     private readonly string fingerprint;
@@ -176,11 +262,12 @@ internal sealed class FamilyNetwork : IDisposable
     private int clients;
     private volatile bool closed;
 
-    public FamilyNetwork(FamilyLink link, Func<int, string> apply, Action<string> log)
+    public FamilyNetwork(FamilyLink link, Func<int, string> apply, Action<string> log, Func<FamilyStatus> readStatus = null)
     {
         this.link = link;
         this.apply = apply;
         this.log = log;
+        this.readStatus = readStatus;
         using (var rsa = RSA.Create(2048))
         {
             var request = new CertificateRequest("CN=Screen Session Timer", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
@@ -263,6 +350,14 @@ internal sealed class FamilyNetwork : IDisposable
                 string challenge = FamilyWire.Token();
                 FamilyWire.Write(stream, "SST1 CHALLENGE " + challenge);
                 string[] request = FamilyWire.Read(stream).Split(' ');
+                if (request.Length == 3 && request[0] == "SST1" && request[1] == "STATUS")
+                {
+                    if (closed || !FamilyWire.Matches(FamilyWire.Sign(link.NetworkKey, "SST1 STATUS " + challenge), request[2])) return;
+                    var status = readStatus == null ? FamilyStatus.Unknown : readStatus();
+                    FamilyWire.Write(stream, "SST1 STATUS " + status.State + " " + status.Seconds.ToString(CultureInfo.InvariantCulture)
+                        + " " + FamilyWire.EncodeName(link.DisplayName));
+                    return;
+                }
                 int minutes = 0;
                 bool checking = request.Length == 3 && request[0] == "SST1" && request[1] == "CHECK";
                 bool setting = request.Length == 4 && request[0] == "SST1" && request[1] == "SET"
@@ -286,6 +381,7 @@ internal sealed class FamilyNetwork : IDisposable
             }
         }
         catch (IOException) { }
+        catch (InvalidDataException) { }
         catch (SocketException) { }
         catch (AuthenticationException) { }
         catch (ObjectDisposedException) { }
@@ -325,6 +421,24 @@ internal sealed class FamilyNetwork : IDisposable
                 catch (SocketException error) { if (error.SocketErrorCode != SocketError.TimedOut) throw; }
             }
         }
+        return devices;
+    }
+
+    public static List<FamilyDevice> FindWithStatus(FamilyLink link)
+    {
+        var devices = Find(link);
+        System.Threading.Tasks.Parallel.ForEach(devices, new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = 4 }, device => {
+            try { device.Update(Request(device, link.NetworkKey, "STATUS", "", 1600)); }
+            catch (AuthenticationException) { }
+            catch (IOException) { }
+            catch (InvalidDataException) { }
+            catch (SocketException) { }
+            catch (Win32Exception) { }
+            catch (ArgumentException) { }
+            catch (FormatException) { }
+        });
+        devices.Sort((left, right) => left.Status.Active == right.Status.Active
+            ? StringComparer.CurrentCultureIgnoreCase.Compare(left.Name, right.Name) : left.Status.Active ? -1 : 1);
         return devices;
     }
 
@@ -379,21 +493,22 @@ internal sealed class FamilyNetwork : IDisposable
             }
             catch (AuthenticationException) { }
             catch (IOException) { }
+            catch (InvalidDataException) { }
             catch (SocketException) { }
             catch (Win32Exception) { }
         }
         return result;
     }
 
-    private static string Request(FamilyDevice device, byte[] parentKey, string operation, string arguments)
+    private static string Request(FamilyDevice device, byte[] key, string operation, string arguments, int timeout = FamilyWire.Timeout)
     {
         using (var client = new TcpClient())
         {
             var connection = client.BeginConnect(device.Address, FamilyWire.TimerPort, null, null);
             using (var signal = connection.AsyncWaitHandle)
-                if (!signal.WaitOne(FamilyWire.Timeout)) return "UNAVAILABLE";
+                if (!signal.WaitOne(timeout)) return "UNAVAILABLE";
             client.EndConnect(connection);
-            client.ReceiveTimeout = client.SendTimeout = FamilyWire.Timeout;
+            client.ReceiveTimeout = client.SendTimeout = timeout;
             using (var tls = new SslStream(client.GetStream(), false, (sender, cert, chain, errors) =>
                 cert != null && FamilyWire.Matches(FamilyWire.Digest(cert.GetRawCertData()), device.Fingerprint)))
             {
@@ -401,7 +516,7 @@ internal sealed class FamilyNetwork : IDisposable
                 var fields = FamilyWire.Read(tls).Split(' ');
                 if (fields.Length != 3 || fields[0] != "SST1" || fields[1] != "CHALLENGE" || fields[2].Length != 44)
                     return "UNAVAILABLE";
-                string proof = FamilyWire.Sign(parentKey, "SST1 " + operation + " " + fields[2] + arguments);
+                string proof = FamilyWire.Sign(key, "SST1 " + operation + " " + fields[2] + arguments);
                 FamilyWire.Write(tls, "SST1 " + operation + arguments + " " + proof);
                 return FamilyWire.Read(tls);
             }

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Linq;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -9,24 +10,42 @@ internal static class FamilyControls
     public static DialogResult Configure(FamilyLink current, out FamilyLink selected)
     {
         FamilyLink result = current;
-        using (var form = CreateForm("Family network", 282))
+        using (var form = CreateForm("Family network", current == null ? 282 : 354))
         {
             TextBox code, passphrase;
             Button save;
-            var status = Label(form, "", 198);
+            int buttonsAt = current == null ? 232 : 304;
+            var status = Label(form, "", buttonsAt - 34);
             if (current != null)
             {
-                Label(form, "This device appears as Windows " + current.DeviceId + ".", 16);
-                code = Field(form, 48, current.Code);
+                Label(form, "Device name (leave blank to use the default)", 16);
+                var name = Field(form, 43, current.DisplayName);
+                name.Width = 292;
+                name.MaxLength = 48;
+                var rename = Button(form, "Rename", 324, 39, delegate {
+                    try
+                    {
+                        var named = current.WithName(name.Text);
+                        if (named.DisplayName == current.DisplayName) { form.DialogResult = DialogResult.Cancel; return; }
+                        result = named;
+                        form.DialogResult = DialogResult.OK;
+                    }
+                    catch (ArgumentException invalid) { MessageBox.Show(form, invalid.Message, "Family network"); }
+                });
+                name.KeyDown += delegate(object sender, KeyEventArgs key) {
+                    if (key.KeyCode == Keys.Enter) { key.SuppressKeyPress = true; rename.PerformClick(); }
+                };
+                Label(form, "Family code", 84);
+                code = Field(form, 111, current.Code);
                 code.ReadOnly = true;
-                Label(form, "Set the passphrase this device accepts", 87);
-                passphrase = Passphrase(form, 114);
-                var leave = Button(form, "Leave family", 16, 232, delegate {
+                Label(form, "Set the passphrase this device accepts", 152);
+                passphrase = Passphrase(form, 179);
+                var leave = Button(form, "Leave family", 16, buttonsAt, delegate {
                     result = null;
                     form.DialogResult = DialogResult.OK;
                 });
                 leave.Width = 116;
-                save = Button(form, "Update passphrase", 168, 232, null);
+                save = Button(form, "Update passphrase", 168, buttonsAt, null);
                 save.Width = 146;
             }
             else
@@ -35,9 +54,9 @@ internal static class FamilyControls
                 code = Field(form, 42, "");
                 Label(form, "Family passphrase (use the same on every device)", 89);
                 passphrase = Passphrase(form, 115);
-                save = Button(form, "Link", 218, 232, null);
+                save = Button(form, "Link", 218, buttonsAt, null);
             }
-            form.CancelButton = Button(form, "Close", 324, 232, delegate { form.DialogResult = DialogResult.Cancel; });
+            form.CancelButton = Button(form, "Close", 324, buttonsAt, delegate { form.DialogResult = DialogResult.Cancel; });
             form.AcceptButton = save;
             save.Click += delegate {
                 string invitation = code.Text, secret = passphrase.Text;
@@ -75,49 +94,81 @@ internal static class FamilyControls
 
     public static void SetRemote(FamilyLink link)
     {
-        using (var form = CreateForm("Set time remaining on another device", 343))
+        using (var form = CreateForm("Set time remaining on another device", 470))
+        using (var refresh = new System.Windows.Forms.Timer { Interval = 5000 })
         {
-            Label(form, "Family device", 16);
-            var devices = new ComboBox { Left = 16, Top = 42, Width = 406, DropDownStyle = ComboBoxStyle.DropDownList };
+            form.ClientSize = new Size(540, form.ClientSize.Height);
+            var count = Label(form, "Looking for linked devices…", 16);
+            var devices = new ListView { Left = 16, Top = 42, Width = 508, Height = 164, View = View.Details,
+                FullRowSelect = true, MultiSelect = false, HideSelection = false, HeaderStyle = ColumnHeaderStyle.Nonclickable };
+            devices.Columns.Add("Device", 254);
+            devices.Columns.Add("Status", 140);
+            devices.Columns.Add("Time left", 92);
             form.Controls.Add(devices);
-            Label(form, "Minutes left in the current turn", 84);
-            var minutes = new NumericUpDown { Left = 16, Top = 110, Width = 110, Minimum = 0, Maximum = 1440, Value = 15 };
+            Label(form, "Minutes left in the current turn", 222);
+            var minutes = new NumericUpDown { Left = 16, Top = 248, Width = 110, Minimum = 0, Maximum = 1440, Value = 15 };
             form.Controls.Add(minutes);
-            Label(form, "Family passphrase", 148);
-            var passphrase = Passphrase(form, 174);
-            var status = Label(form, "Looking for linked devices…", 233);
-            status.Height = 51;
-            var set = Button(form, "Apply", 218, 295, null);
+            Label(form, "Family passphrase", 282);
+            var passphrase = Passphrase(form, 308);
+            var status = Label(form, "Select a device to change its remaining time.", 364);
+            status.Width = 508;
+            status.Height = 47;
+            var set = Button(form, "Apply", 322, 422, null);
             set.Enabled = false;
-            form.CancelButton = Button(form, "Close", 324, 295, delegate { form.Close(); });
+            form.CancelButton = Button(form, "Close", 426, 422, delegate { form.Close(); });
             form.AcceptButton = set;
-            form.Shown += delegate {
+            bool sending = false;
+            Func<FamilyDevice> selected = () => devices.SelectedItems.Count == 0 ? null : (FamilyDevice)devices.SelectedItems[0].Tag;
+            Action enableApply = delegate {
+                var device = selected();
+                set.Enabled = !sending && device != null && device.Status.CanEdit;
+            };
+            devices.SelectedIndexChanged += delegate { enableApply(); };
+            Action scan = delegate {
+                refresh.Stop();
                 ThreadPool.QueueUserWorkItem(delegate {
                     List<FamilyDevice> found;
-                    try { found = FamilyNetwork.Find(link); }
+                    try { found = FamilyNetwork.FindWithStatus(link); }
                     catch (Exception) { found = new List<FamilyDevice>(); }
                     Post(form, delegate {
-                        foreach (var device in found) devices.Items.Add(device);
-                        if (devices.Items.Count > 0) devices.SelectedIndex = 0;
-                        else status.Text = "No linked devices found on this network.";
-                        set.Enabled = devices.Items.Count > 0;
-                        if (set.Enabled) status.Text = "";
+                        var previous = selected();
+                        var duplicateNames = new HashSet<string>(found.GroupBy(device => device.Name, StringComparer.CurrentCultureIgnoreCase)
+                            .Where(group => group.Count() > 1).Select(group => group.Key), StringComparer.CurrentCultureIgnoreCase);
+                        devices.BeginUpdate();
+                        devices.Items.Clear();
+                        foreach (var device in found)
+                        {
+                            string name = duplicateNames.Contains(device.Name) ? device.Name + " (" + device.Identity + ")" : device.Name;
+                            var row = new ListViewItem(new[] { name, device.Status.Label, device.Status.TimeLeft }) { Tag = device };
+                            if (device.Status.Active) row.BackColor = Color.FromArgb(222, 243, 235);
+                            devices.Items.Add(row);
+                            if (previous != null && previous.Identity == device.Identity) row.Selected = true;
+                        }
+                        devices.EndUpdate();
+                        count.Text = found.Count == 0 ? "No linked devices found on this network."
+                            : found.Count(device => device.Status.Active) + " of " + found.Count + " active";
+                        enableApply();
+                        refresh.Start();
                     });
                 });
             };
+            refresh.Tick += delegate { scan(); };
+            form.Shown += delegate { scan(); };
             set.Click += delegate {
-                var device = (FamilyDevice)devices.SelectedItem;
+                var device = selected();
+                if (device == null || !device.Status.CanEdit) return;
                 var amount = (int)minutes.Value;
                 string secret = passphrase.Text;
                 passphrase.Clear();
-                set.Enabled = false;
+                sending = true;
+                enableApply();
                 status.Text = "Waiting for " + device.Name + "…";
                 ThreadPool.QueueUserWorkItem(delegate {
                     string message;
                     try { message = Status(FamilyNetwork.Set(link, device, amount, secret)); }
                     catch (ArgumentException error) { message = error.Message; }
                     catch (Exception) { message = Status("UNAVAILABLE"); }
-                    Post(form, delegate { status.Text = message; set.Enabled = true; });
+                    Post(form, delegate { status.Text = message; sending = false; enableApply(); });
                 });
             };
             form.ShowDialog();
