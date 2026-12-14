@@ -756,7 +756,7 @@ internal sealed class TimerApp : ApplicationContext
                 }
                 startup.Checked = StartsWithWindows();
             };
-            AddParentMenuItems(changePin, startup);
+            AddParentMenuItems(changePin, startup, new ToolStripMenuItem("Update…", null, delegate { LaunchUpdater(); }));
         }
         AddParentMenuItems(new ToolStripMenuItem("Exit", null, delegate { if (Authorize()) ExitThread(); }));
         windowsEvents = new WindowsSessionEvents(
@@ -779,6 +779,27 @@ internal sealed class TimerApp : ApplicationContext
             item.Image = parentLockIcon;
             item.AccessibleDescription = "Parent PIN required";
             menu.Items.Add(item);
+        }
+    }
+
+    private void LaunchUpdater()
+    {
+        string folder = Path.GetDirectoryName(Application.ExecutablePath);
+        string updater = Path.Combine(folder, "Update Screen Session Timer.exe");
+        if (!File.Exists(updater))
+        {
+            MessageBox.Show("Update Screen Session Timer.exe is missing. The updater belongs next to Screen Session Timer.exe. "
+                + "Re-extract the Windows ZIP or rebuild your Git checkout to restore it.", AppInfo.Name);
+            return;
+        }
+
+        try
+        {
+            using (Process.Start(new ProcessStartInfo(updater) { WorkingDirectory = folder, UseShellExecute = false })) { }
+        }
+        catch (Win32Exception error)
+        {
+            MessageBox.Show("Could not open the updater. " + error.Message, AppInfo.Name);
         }
     }
 

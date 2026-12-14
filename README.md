@@ -63,7 +63,7 @@ Run setup under the Windows account that will use the timer. If you move the ext
 
 #### Update on Windows
 
-1. In your timer folder, double-click **Update Screen Session Timer.exe**. You can make a desktop shortcut to this file.
+1. Right-click the stopwatch in the Windows tray and choose **Update…**. If the timer is closed or its tray menu is from an older version, open **Update Screen Session Timer.exe** from the timer folder.
 2. If the timer is open and needs to restart, enter your parent PIN when it prompts you.
 3. The updater installs the latest release and reopens the timer. If it asks you to exit Chrome to update the bridge, close Chrome and run the updater again. If the extension changed, reload **Screen Session Timer** at `chrome://extensions` and refresh open video tabs.
 
@@ -117,7 +117,7 @@ If the build fails, the window stays open with the error. The [ready-to-run Wind
 
 For Chrome playback, run `.\install-chrome.ps1` to register the bridge and print the extension folder path. In `chrome://extensions`, enable **Developer mode** and **Load unpacked** from that path, then refresh any open video tabs. If Chrome previously loaded the extension from a ZIP folder, remove that copy before loading the one from the clone. If you used **Start with Windows** before, select it again in the cloned build’s tray menu so Windows launches that copy at sign-in.
 
-For future updates, double-click **Update Screen Session Timer.exe** in the clone's `bin` folder. It closes the running copy with your approval, uses `update.ps1` to fast-forward and rebuild the checkout, and reopens the timer. Commit or stash any local edits before using it.
+For future updates, choose **Update…** in the timer's tray menu or open **Update Screen Session Timer.exe** from the clone's `bin` folder. It closes the running copy with your approval, uses `update.ps1` to fast-forward and rebuild the checkout, and reopens the timer. Commit or stash any local edits before using it.
 
 If the clone has no updater executable yet, run `git pull --ff-only` in the clone and run **Build Windows.cmd**. When this copy of the timer is already running, the build asks for the parent PIN in the timer window. It rebuilds and reopens the timer after approval. For older copies that cannot receive the prompt, use **Exit** in the tray and run the build again.
 
