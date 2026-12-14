@@ -38,7 +38,7 @@ internal static class FamilyControls
                 Label(form, "Family code", 84);
                 code = Field(form, 111, current.Code);
                 code.ReadOnly = true;
-                Label(form, "Set the passphrase this device accepts", 152);
+                Label(form, "Use the same family passphrase on all linked devices", 152);
                 passphrase = Passphrase(form, 179);
                 var leave = Button(form, "Leave family", 16, buttonsAt, delegate {
                     result = null;
@@ -94,7 +94,7 @@ internal static class FamilyControls
 
     public static void SetRemote(FamilyLink link)
     {
-        using (var form = CreateForm("Set time remaining on another device", 470))
+        using (var form = CreateForm("Set time remaining on another device", 379))
         using (var refresh = new System.Windows.Forms.Timer { Interval = 5000 })
         {
             form.ClientSize = new Size(540, form.ClientSize.Height);
@@ -108,14 +108,12 @@ internal static class FamilyControls
             Label(form, "Minutes left in the current turn", 222);
             var minutes = new NumericUpDown { Left = 16, Top = 248, Width = 110, Minimum = 0, Maximum = 1440, Value = 15 };
             form.Controls.Add(minutes);
-            Label(form, "Family passphrase", 282);
-            var passphrase = Passphrase(form, 308);
-            var status = Label(form, "Select a device to change its remaining time.", 364);
+            var status = Label(form, "Select a device to change its remaining time.", 282);
             status.Width = 508;
             status.Height = 47;
-            var set = Button(form, "Apply", 322, 422, null);
+            var set = Button(form, "Apply", 322, 331, null);
             set.Enabled = false;
-            form.CancelButton = Button(form, "Close", 426, 422, delegate { form.Close(); });
+            form.CancelButton = Button(form, "Close", 426, 331, delegate { form.Close(); });
             form.AcceptButton = set;
             bool sending = false;
             Func<FamilyDevice> selected = () => devices.SelectedItems.Count == 0 ? null : (FamilyDevice)devices.SelectedItems[0].Tag;
@@ -158,15 +156,12 @@ internal static class FamilyControls
                 var device = selected();
                 if (device == null || !device.Status.CanEdit) return;
                 var amount = (int)minutes.Value;
-                string secret = passphrase.Text;
-                passphrase.Clear();
                 sending = true;
                 enableApply();
                 status.Text = "Waiting for " + device.Name + "…";
                 ThreadPool.QueueUserWorkItem(delegate {
                     string message;
-                    try { message = Status(FamilyNetwork.Set(link, device, amount, secret)); }
-                    catch (ArgumentException error) { message = error.Message; }
+                    try { message = Status(FamilyNetwork.Set(link, device, amount)); }
                     catch (Exception) { message = Status("UNAVAILABLE"); }
                     Post(form, delegate { status.Text = message; sending = false; enableApply(); });
                 });
@@ -187,7 +182,7 @@ internal static class FamilyControls
         {
             case "APPLIED": return "Applied.";
             case "NO_TURN": return "This device has no current turn to edit.";
-            case "DENIED": return "The receiving device rejected the passphrase. Check its Family network settings.";
+            case "DENIED": return "The saved family credentials differ. Set the same passphrase on both devices in Family network.";
             case "WAIT": return "Too many attempts. Try again shortly.";
             default: return "Device unavailable. No confirmation received.";
         }

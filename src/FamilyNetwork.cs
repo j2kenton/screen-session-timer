@@ -470,10 +470,9 @@ internal sealed class FamilyNetwork : IDisposable
         if (!sent && failure != null) throw failure;
     }
 
-    public static string Set(FamilyLink link, FamilyDevice device, int minutes, string passphrase)
+    public static string Set(FamilyLink link, FamilyDevice device, int minutes)
     {
-        byte[] parentKey = FamilyWire.ParentKey(link.NetworkKey, passphrase);
-        return Request(device, parentKey, "SET", " " + minutes.ToString(CultureInfo.InvariantCulture));
+        return Request(device, link.ParentKey, "SET", " " + minutes.ToString(CultureInfo.InvariantCulture));
     }
 
     public static string CheckNearby(FamilyLink link)

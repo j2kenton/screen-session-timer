@@ -290,7 +290,7 @@ public class MainActivity extends Activity {
             addText(form, "Family code (leave blank to create a family)", 16, INK, false);
             code.setSingleLine();
             form.addView(code);
-        } else addText(form, "This passphrase is checked when another device changes this timer.", 16, INK, false);
+        } else addText(form, "Use the same family passphrase on all linked devices.", 16, INK, false);
         EditText passphrase = familyPassphrase(form);
         AlertDialog dialog = settingsDialog(current == null ? "Family network" : "Update family passphrase",
                 form, current == null ? "Link" : "Save");
@@ -440,19 +440,15 @@ public class MainActivity extends Activity {
     private void editFamilyRemaining(FamilyNetwork.Link link, FamilyNetwork.Device device) {
         LinearLayout form = settingsForm();
         EditText minutes = minutesField(form, "Minutes left in the current turn", 15);
-        EditText passphrase = familyPassphrase(form);
         AlertDialog dialog = settingsDialog(device.name, form, "Apply");
         Button apply = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
         apply.setOnClickListener(view -> {
             int amount = readMinutes(minutes, 0);
             if (amount < 0) return;
-            String secret = passphrase.getText().toString();
-            if (secret.length() < 12) { passphrase.setError("Use at least 12 characters."); return; }
-            passphrase.setText("");
             apply.setEnabled(false);
             new Thread(() -> {
                 String response;
-                try { response = FamilyNetwork.set(link, device, amount, secret); }
+                try { response = FamilyNetwork.set(link, device, amount); }
                 catch (Exception unavailable) { response = "UNAVAILABLE"; }
                 String reply = response;
                 runOnUiThread(() -> {
@@ -462,7 +458,7 @@ public class MainActivity extends Activity {
                     switch (reply) {
                         case "APPLIED": familyMessage("Applied."); break;
                         case "NO_TURN": familyMessage("This device has no current turn to edit."); break;
-                        case "DENIED": familyMessage(device.name + " rejected the passphrase. Check its Family network settings."); break;
+                        case "DENIED": familyMessage("The saved family credentials differ. Set the same passphrase on both devices in Family network."); break;
                         case "WAIT": familyMessage("Too many attempts. Try again shortly."); break;
                         default: familyMessage("Device unavailable. No confirmation received."); break;
                     }

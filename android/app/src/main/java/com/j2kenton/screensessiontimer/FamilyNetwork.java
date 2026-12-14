@@ -371,9 +371,8 @@ final class FamilyNetwork implements AutoCloseable {
         if (!sent && failure != null) throw failure;
     }
 
-    static String set(Link link, Device device, int minutes, String passphrase) throws GeneralSecurityException, IOException {
-        byte[] parentKey = deriveKey(link.networkKey, passphrase);
-        return request(device, parentKey, "SET", " " + minutes);
+    static String set(Link link, Device device, int minutes) throws GeneralSecurityException, IOException {
+        return request(device, link.parentKey, "SET", " " + minutes);
     }
 
     static String checkNearby(Link link) {
