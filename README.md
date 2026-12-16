@@ -29,7 +29,7 @@ Link Windows PCs and Android phones running Screen Session Timer on your home ne
 1. Open **Family network** in the Windows tray or Android **Parent controls**. Enter the Windows parent PIN or confirm the Android screen lock.
 2. On the first device, leave the family code blank and choose a family passphrase of at least 12 characters. Copy the generated code from **Family network**.
 3. On each other device, open **Family network** and enter the same code and passphrase. Note each device’s name so you can pick it from the list later.
-4. Choose **Set time remaining on another device**. The list shows reachable devices and how many are active. Active turns appear first, with the time left in each turn. Paused turns show the time they have left too. Select a device and enter the minutes. The sending device uses the credentials saved when it joined. You still use the local parent controls to open the picker. **Applied** means the receiving timer confirmed the change. Bedtime and daily limits continue to apply.
+4. Choose **Family devices** inside **Family network**, or choose **Set time remaining on another device** from the parent menu. The list shows reachable devices and how many are active. Active turns appear first, with the time left in each turn. Paused turns show the time they have left too. Select a device and enter the minutes. The sending device uses the credentials saved when it joined. **Applied** means the receiving timer confirmed the change. Bedtime and daily limits continue to apply.
 
 To give a device a recognizable name, open **Family network** on that device and choose **Rename** on Windows or **Rename this device** on Android. Leave the name blank to use the original label. Names and turn status refresh while the picker is open. Older versions still appear with their original label and **Status unavailable**.
 
@@ -136,7 +136,7 @@ The Android preview runs on Android 9 or newer.
 1. Install the APK and open **Screen Session Timer**. If you need an APK, [build it from source](#build-android-from-source). If you already have the preview, open the newer APK to update it in place.
 2. Tap **Allow usage access**, select **Screen Session Timer**, then enable **Permit usage access** and go back.
 3. If **Enable screen lock** is visible, tap it, select **Screen Session Timer** in Android's Accessibility settings, and turn on the service. The Accessibility shortcut is optional.
-4. Tap **Allow timer notifications** so you can check the countdown in the notification shade and receive warnings.
+4. For countdown and warning notifications, tap **Allow timer notifications**. Tracking and screen lock use Usage Access and the Accessibility service.
 5. Open a game, YouTube, YouTube Kids, Netflix, or Disney+. The countdown starts automatically once the permissions are enabled. The defaults are 60 minutes to stop and 70 minutes to screen lock. To check the cutoff quickly, select **Parent controls → Run one-minute test**.
 6. Switch to Home or another untracked app, then return. The shared countdown should pause and resume within about a second. A five-minute break clears the time used.
 7. Expect a warning with about ten seconds left until lock. After the session limit locks the phone, a verified device unlock starts a fresh turn automatically. If the app cannot verify the unlock, use **Parent controls → Start new turn**. The phone tries to lock again after a one-minute reminder if tracked activity continues.

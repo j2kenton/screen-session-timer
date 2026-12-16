@@ -306,7 +306,8 @@ internal sealed class FamilyNetwork : IDisposable
                 if (fields.Length != 3 || fields[0] != "SST1" || fields[1] != "FIND" || fields[2].Length != 44) continue;
                 string reply = "SST1 HERE " + fields[2] + " Windows " + link.DeviceId + " " + fingerprint;
                 byte[] bytes = Encoding.ASCII.GetBytes(reply + " " + FamilyWire.Sign(link.NetworkKey, reply));
-                discovery.Send(bytes, bytes.Length, source);
+                try { discovery.Send(bytes, bytes.Length, source); }
+                catch (SocketException error) { if (!closed) log("Could not send a family discovery reply: " + error.Message); }
             }
         }
         catch (SocketException error) { if (!closed) log("Family discovery: " + error.Message); }

@@ -215,6 +215,7 @@ final class FamilyNetwork implements AutoCloseable {
         tls.init(manager.getKeyManagers(), null, null);
         listener = (SSLServerSocket)tls.getServerSocketFactory().createServerSocket();
         try {
+            listener.setReuseAddress(true);
             listener.setEnabledProtocols(TLS);
             listener.setEnabledCipherSuites(new String[] {
                     "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256", "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384"});
@@ -240,7 +241,11 @@ final class FamilyNetwork implements AutoCloseable {
                 if (fields.length != 3 || !fields[0].equals("SST1") || !fields[1].equals("FIND") || fields[2].length() != 44) continue;
                 String response = "SST1 HERE " + fields[2] + " Android " + link.deviceId + " " + fingerprint;
                 byte[] reply = signed(link.networkKey, response);
-                discovery.send(new DatagramPacket(reply, reply.length, packet.getSocketAddress()));
+                try {
+                    discovery.send(new DatagramPacket(reply, reply.length, packet.getSocketAddress()));
+                } catch (IOException error) {
+                    if (!closed) Log.w("ScreenSessionTimer", "Could not send a family discovery reply", error);
+                }
             }
         } catch (IOException | GeneralSecurityException error) {
             if (!closed) Log.w("ScreenSessionTimer", "Family discovery unavailable", error);

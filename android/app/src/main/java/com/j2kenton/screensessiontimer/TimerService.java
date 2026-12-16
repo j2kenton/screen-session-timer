@@ -78,6 +78,7 @@ public final class TimerService extends AccessibilityService {
     private boolean notifiedCanRestore;
     private volatile FamilyNetwork.Link familyLink;
     private FamilyNetwork familyNetwork;
+    private final Runnable retryFamily = () -> configureFamily(familyLink);
 
     static TimerService connected() {
         return connected;
@@ -143,7 +144,7 @@ public final class TimerService extends AccessibilityService {
     }
 
     void arm(boolean test) {
-        if (!setupComplete() || !preferences.watchLimit()
+        if (!ForegroundApp.hasAccess(this) || !preferences.watchLimit()
                 || TimerPreferences.isDisabled(preferences.disabledUntil(), System.currentTimeMillis())) return;
         resetForNextApp();
         beginSession(test);
@@ -171,6 +172,7 @@ public final class TimerService extends AccessibilityService {
     }
 
     private void configureFamily(FamilyNetwork.Link link) {
+        handler.removeCallbacks(retryFamily);
         familyLink = link;
         FAMILY_WORKER.execute(() -> {
             if (familyLink != link) return;
@@ -181,6 +183,9 @@ public final class TimerService extends AccessibilityService {
                 familyNetwork = new FamilyNetwork(link, minutes -> applyFamilyTime(link, minutes), () -> readFamilyStatus(link));
             } catch (Exception error) {
                 android.util.Log.w("ScreenSessionTimer", "Family network unavailable", error);
+                handler.post(() -> {
+                    if (connected == this && familyLink == link) handler.postDelayed(retryFamily, 10_000);
+                });
             }
         });
     }
@@ -210,7 +215,6 @@ public final class TimerService extends AccessibilityService {
             if (connected != this || familyLink != link || !session.isArmed() || !preferences.watchLimit()
                     || TimerPreferences.isDisabled(preferences.disabledUntil(), System.currentTimeMillis())) return "NO_TURN";
             updateRemaining(minutes);
-            overlay.restore();
             handler.post(updateTimer);
             return "APPLIED";
         });
@@ -247,6 +251,7 @@ public final class TimerService extends AccessibilityService {
         long now = SystemClock.elapsedRealtime();
         session.setRemaining(minutes, now);
         if (session.lockRemaining(now) > 0) sessionCutoff.clear();
+        overlay.restore();
     }
 
     void stop() {
@@ -297,10 +302,6 @@ public final class TimerService extends AccessibilityService {
         return sessionExpired() ? sessionCutoff.remaining(now) : session.lockRemaining(now);
     }
 
-    private boolean setupComplete() {
-        return ForegroundApp.hasAccess(this) && notifications.areNotificationsEnabled();
-    }
-
     private void refresh() {
         handler.removeCallbacks(updateTimer);
         if (connected != this) return;
@@ -319,12 +320,11 @@ public final class TimerService extends AccessibilityService {
         }
         boolean interactive = power.isInteractive();
         boolean visible = interactive && !keyguard.isKeyguardLocked();
-        if (!setupComplete()) {
+        if (!ForegroundApp.hasAccess(this)) {
             updateDaily(false, localNow, wallTime, now);
             if (sessionExpired()) clearCountdown();
             else if (session.isArmed() || showingOtherLimit) clearSession();
             cutoffRetryAt = 0;
-            foreground.reset(0);
             schedulePoll(interactive, -1);
             return;
         }
@@ -482,13 +482,16 @@ public final class TimerService extends AccessibilityService {
     }
     private void postReminder(String reminder) {
         boolean said = preferences.spoken() && spoken.speak(reminder);
-        notifications.notify(WARNING_NOTIFICATION, notification(said ? SPOKEN_WARNING_CHANNEL : WARNING_CHANNEL)
-                .setContentTitle("Screen Session Timer")
-                .setContentText(reminder)
-                .setStyle(new Notification.BigTextStyle().bigText(reminder))
-                .setTimeoutAfter(TimerSession.WARNING_MS)
-                .setVisibility(Notification.VISIBILITY_PUBLIC)
-                .build());
+        if (!notifications.areNotificationsEnabled()) return;
+        try {
+            notifications.notify(WARNING_NOTIFICATION, notification(said ? SPOKEN_WARNING_CHANNEL : WARNING_CHANNEL)
+                    .setContentTitle("Screen Session Timer")
+                    .setContentText(reminder)
+                    .setStyle(new Notification.BigTextStyle().bigText(reminder))
+                    .setTimeoutAfter(TimerSession.WARNING_MS)
+                    .setVisibility(Notification.VISIBILITY_PUBLIC)
+                    .build());
+        } catch (SecurityException revoked) { }
     }
 
     private void schedulePoll(boolean interactive, long delay) {
@@ -498,6 +501,10 @@ public final class TimerService extends AccessibilityService {
     }
 
     private void showCountdown(long now, long remaining, boolean overdue, Countdown kind) {
+        if (!notifications.areNotificationsEnabled()) {
+            notifiedCountdown = null;
+            return;
+        }
         boolean counting = kind == Countdown.WATCH_LIMIT ? session.isRunning()
                 : kind != Countdown.SESSION_CUTOFF || remaining > 0;
         long deadline = counting ? now + remaining : -1;
@@ -540,7 +547,9 @@ public final class TimerService extends AccessibilityService {
             notification.setContentTitle("Screen time paused")
                     .setContentText(TimerSession.format(remaining) + (overdue ? " until lock" : " remaining"));
         }
-        notifications.notify(STATUS_NOTIFICATION, notification.build());
+        try {
+            notifications.notify(STATUS_NOTIFICATION, notification.build());
+        } catch (SecurityException revoked) { notifiedCountdown = null; }
     }
 
     private Notification.Builder notification(String channel) {

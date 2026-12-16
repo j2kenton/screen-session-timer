@@ -166,7 +166,6 @@ public class MainActivity extends Activity {
         String message;
         if (!hasUsageAccess) message = "Allow usage access so the timer can detect which app is open.";
         else if (!connected) message = "Enable Screen Session Timer in Accessibility settings to allow screen lock.";
-        else if (!canNotify && !armed) message = "Allow notifications to get the cutoff warning.";
         else if (!watchLimit) message = preferences.dailyEnabled() ? "Daily limit is on."
                 : preferences.bedtime().enabled ? "Bedtime schedule is on." : "Bedtime schedule is off.";
         else if (overdue && !service.sessionExpired()) message = "Time’s up. Countdown to screen lock.";
@@ -176,9 +175,8 @@ public class MainActivity extends Activity {
 
     private void startSession(boolean test) {
         TimerService service = TimerService.connected();
-        if (service == null || !ForegroundApp.hasAccess(this)
-                || !getSystemService(NotificationManager.class).areNotificationsEnabled()) {
-            new AlertDialog.Builder(this).setMessage("Finish enabling app detection, screen lock, and notifications first.")
+        if (service == null || !ForegroundApp.hasAccess(this)) {
+            new AlertDialog.Builder(this).setMessage("Finish enabling app detection and screen lock first.")
                     .setPositiveButton("OK", null).show();
             return;
         }
@@ -247,13 +245,14 @@ public class MainActivity extends Activity {
     private void editFamily() {
         FamilyNetwork.Link link = FamilyNetwork.Link.load(this);
         if (link != null) {
-            String[] actions = {"Rename this device", "Copy family code", "Update passphrase on this device", "Leave family"};
+            String[] actions = {"Family devices", "Rename this device", "Copy family code", "Update passphrase on this device", "Leave family"};
             new AlertDialog.Builder(this).setTitle(link.displayName())
                     .setItems(actions, (dialog, which) -> {
-                        if (which == 0) renameFamilyDevice(link);
-                        else if (which == 1) getSystemService(ClipboardManager.class)
+                        if (which == 0) findFamilyDevices();
+                        else if (which == 1) renameFamilyDevice(link);
+                        else if (which == 2) getSystemService(ClipboardManager.class)
                                 .setPrimaryClip(ClipData.newPlainText("Screen Session Timer family code", link.code()));
-                        else if (which == 2) editFamilyPassphrase(link);
+                        else if (which == 3) editFamilyPassphrase(link);
                         else if (FamilyNetwork.Link.remove(this)) refreshFamilyService();
                         else familyMessage("The family link could not be removed.");
                     })

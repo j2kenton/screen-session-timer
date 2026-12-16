@@ -8,6 +8,21 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public final class TimerSessionTest {
+    @Test public void manuallyEditedTurnStillLocksAndTheNextTurnUsesDefaults() {
+        TimerSession session = new TimerSession();
+        session.arm(60, 61);
+        session.update(true, 1_000);
+        session.update(false, 31_000);
+        session.setRemaining(0, 45_000);
+        session.update(true, 51_000);
+        assertEquals(0, session.remaining(51_000));
+        assertEquals(1_000, session.lockRemaining(110_000));
+        assertEquals(0, session.lockRemaining(111_000));
+        session.update(false, 111_000);
+        session.update(true, 111_000 + TimerSession.BREAK_MS);
+        assertEquals(60 * TimerSession.MINUTE_MS, session.remaining(111_000 + TimerSession.BREAK_MS));
+    }
+
     @Test public void editedLimitsApplyWhilePlayingAndPaused() {
         TimerSession session = new TimerSession();
         session.arm(60, 70);

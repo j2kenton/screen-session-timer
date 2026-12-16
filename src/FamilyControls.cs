@@ -40,6 +40,8 @@ internal static class FamilyControls
                 code.ReadOnly = true;
                 Label(form, "Use the same family passphrase on all linked devices", 152);
                 passphrase = Passphrase(form, 179);
+                var devices = Button(form, "Family devices…", 262, 232, delegate { SetRemote(current); });
+                devices.Width = 160;
                 var leave = Button(form, "Leave family", 16, buttonsAt, delegate {
                     result = null;
                     form.DialogResult = DialogResult.OK;
