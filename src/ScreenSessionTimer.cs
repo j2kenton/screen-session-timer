@@ -11,6 +11,7 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("Screen Session Timer")]
 [assembly: System.Reflection.AssemblyProduct("Screen Session Timer")]
+[assembly: System.Reflection.AssemblyVersion("0.3.5.0")]
 
 internal enum PlayerState { Closed, Home, Playing, Unknown }
 
@@ -637,6 +638,10 @@ internal sealed class TimerApp : ApplicationContext
     private readonly System.Threading.EventWaitHandle requestUpdate;
     private readonly System.Threading.EventWaitHandle declineUpdate;
     private bool updatePromptOpen;
+    private readonly string automaticUpdatePath;
+    private System.Threading.EventWaitHandle automaticRequest, automaticDecline;
+    private double? updateIdleSince;
+    private double nextAutomaticCheck, automaticRequestExpires;
 
     public TimerApp(ParentPin pin, string logPath, string preferencesPath, string defaultsPath, string chromeDirectory, bool preview, bool replay, bool realSleepTest)
     {
@@ -653,6 +658,7 @@ internal sealed class TimerApp : ApplicationContext
         trackingDisable = new TrackingDisable(defaultsPath == null ? null
             : Path.Combine(Path.GetDirectoryName(defaultsPath), "tracking-disabled.settings"));
         string settingsFolder = defaultsPath == null ? null : Path.GetDirectoryName(defaultsPath);
+        automaticUpdatePath = settingsFolder == null ? null : Path.Combine(settingsFolder, "automatic-updates.enabled");
         familyPath = settingsFolder == null ? null : Path.Combine(settingsFolder, "family-network.settings");
         bedtimePath = settingsFolder == null ? null : Path.Combine(settingsFolder, "bedtime.settings");
         bedtime = BedtimeSchedule.Load(bedtimePath);
@@ -756,7 +762,20 @@ internal sealed class TimerApp : ApplicationContext
                 }
                 startup.Checked = StartsWithWindows();
             };
-            AddParentMenuItems(changePin, startup, new ToolStripMenuItem("Update…", null, delegate { LaunchUpdater(); }));
+            var automatic = new ToolStripMenuItem("Automatic updates") { Checked = AutomaticUpdatesEnabled() };
+            automatic.Click += delegate {
+                if (!Authorize("Enter the parent PIN to change automatic updates.")) return;
+                try
+                {
+                    if (AutomaticUpdatesEnabled()) File.Delete(automaticUpdatePath);
+                    else File.WriteAllText(automaticUpdatePath, "enabled");
+                    automatic.Checked = AutomaticUpdatesEnabled();
+                    nextAutomaticCheck = 0;
+                }
+                catch (IOException error) { MessageBox.Show(error.Message, AppInfo.Name); }
+                catch (UnauthorizedAccessException error) { MessageBox.Show(error.Message, AppInfo.Name); }
+            };
+            AddParentMenuItems(changePin, startup, new ToolStripMenuItem("Update…", null, delegate { LaunchUpdater(); }), automatic);
         }
         AddParentMenuItems(new ToolStripMenuItem("Exit", null, delegate { if (Authorize()) ExitThread(); }));
         windowsEvents = new WindowsSessionEvents(
@@ -782,12 +801,13 @@ internal sealed class TimerApp : ApplicationContext
         }
     }
 
-    private void LaunchUpdater()
+    private void LaunchUpdater(string automaticToken = null)
     {
         string folder = Path.GetDirectoryName(Application.ExecutablePath);
         string updater = Path.Combine(folder, "Update Screen Session Timer.exe");
         if (!File.Exists(updater))
         {
+            if (automaticToken != null) { Log("Automatic updater executable is missing"); return; }
             MessageBox.Show("Update Screen Session Timer.exe is missing. The updater belongs next to Screen Session Timer.exe. "
                 + "Re-extract the Windows ZIP or rebuild your Git checkout to restore it.", AppInfo.Name);
             return;
@@ -795,12 +815,53 @@ internal sealed class TimerApp : ApplicationContext
 
         try
         {
-            using (Process.Start(new ProcessStartInfo(updater) { WorkingDirectory = folder, UseShellExecute = false })) { }
+            var start = new ProcessStartInfo(updater, automaticToken == null ? "" : "--automatic " + automaticToken) {
+                WorkingDirectory = folder, UseShellExecute = false, CreateNoWindow = automaticToken != null
+            };
+            using (Process.Start(start)) { }
         }
         catch (Win32Exception error)
         {
-            MessageBox.Show("Could not open the updater. " + error.Message, AppInfo.Name);
+            if (automaticToken != null) Log("Could not open the automatic updater. " + error.Message);
+            else MessageBox.Show("Could not open the updater. " + error.Message, AppInfo.Name);
         }
+    }
+
+    private bool AutomaticUpdatesEnabled()
+    {
+        return automaticUpdatePath != null && File.Exists(automaticUpdatePath);
+    }
+
+    private bool CheckAutomaticUpdate(double now, bool activeOrUnknown)
+    {
+        if (preview) return false;
+        if (activeOrUnknown || sessionCutoff.Pending) updateIdleSince = null;
+        else if (!updateIdleSince.HasValue) updateIdleSince = now;
+
+        bool idle = updateIdleSince.HasValue && now - updateIdleSince.Value >= 300;
+        bool ready = idle && AutomaticUpdatesEnabled() && !updatePromptOpen && !editingTime && !menu.Visible && Form.ActiveForm == null;
+        if (automaticRequest != null && automaticRequest.WaitOne(0))
+        {
+            if (ready && now < automaticRequestExpires)
+            {
+                ExitThread();
+                return true;
+            }
+            automaticDecline.Set();
+            nextAutomaticCheck = now + 300;
+        }
+        if (!ready || now < nextAutomaticCheck) return false;
+
+        if (automaticRequest != null) automaticRequest.Dispose();
+        if (automaticDecline != null) automaticDecline.Dispose();
+        string token = Guid.NewGuid().ToString("N");
+        string request = @"Local\ScreenSessionTimer.AutoUpdate." + token;
+        automaticRequest = new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.AutoReset, request);
+        automaticDecline = new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.AutoReset, request + ".Declined");
+        automaticRequestExpires = now + 900;
+        nextAutomaticCheck = now + 6 * 3600;
+        LaunchUpdater(token);
+        return false;
     }
 
     private static Bitmap CreateParentLockIcon()
@@ -1136,7 +1197,7 @@ internal sealed class TimerApp : ApplicationContext
         }
         double now = clock.Elapsed.TotalSeconds;
         if ((replay && now > 45) || (preview && !replay && now > 180)) { ExitThread(); return; }
-        if (RefreshTrackingDisable()) return;
+        if (RefreshTrackingDisable()) { CheckAutomaticUpdate(now, true); return; }
 
         IntPtr window = IntPtr.Zero;
         PlayerState observed = replay ? (now < 1 ? PlayerState.Home : PlayerState.Playing) : RobloxPlayer.Observe(out window);
@@ -1154,6 +1215,7 @@ internal sealed class TimerApp : ApplicationContext
         }
         bool chromePlaying = site != "" && !screenLocked;
         state = screenLocked ? PlayerState.Closed : chromePlaying ? PlayerState.Playing : robloxState;
+        if (CheckAutomaticUpdate(now, site != "" || observed == PlayerState.Playing || observed == PlayerState.Unknown)) return;
         if (sessionCutoff.CanRestart)
         {
             nextTurn.StartNow();
@@ -1374,6 +1436,8 @@ internal sealed class TimerApp : ApplicationContext
         windowsEvents.Dispose();
         requestUpdate.Dispose();
         declineUpdate.Dispose();
+        if (automaticRequest != null) automaticRequest.Dispose();
+        if (automaticDecline != null) automaticDecline.Dispose();
         tray.Visible = false;
         tray.Dispose();
         trayIcon.Dispose();

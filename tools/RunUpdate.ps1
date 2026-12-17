@@ -1,4 +1,4 @@
-param([switch]$BuildFromSource)
+param([switch]$BuildFromSource, [ValidatePattern('^[a-f0-9]{32}$')][string]$AutomaticToken)
 
 $ErrorActionPreference = 'Stop'
 $appName = 'Screen Session Timer.exe'
@@ -53,7 +53,8 @@ function Get-RunningTimer([string]$Application, [switch]$ThisCopyOnly) {
 
 function Stop-TimerForUpdate([Diagnostics.Process]$Process) {
     if ($Process.HasExited) { return }
-    $name = 'Local\ScreenSessionTimer.Update.' + $Process.Id
+    $name = if ($AutomaticToken) { 'Local\ScreenSessionTimer.AutoUpdate.' + $AutomaticToken }
+        else { 'Local\ScreenSessionTimer.Update.' + $Process.Id }
     $request = $null
     $denied = $null
     try {
@@ -61,20 +62,26 @@ function Stop-TimerForUpdate([Diagnostics.Process]$Process) {
             ![Threading.EventWaitHandle]::TryOpenExisting($name + '.Declined', [ref]$denied)) {
             throw 'This older timer cannot accept update requests. Exit it from the tray once, then run the updater again.'
         }
-        Write-Host 'Enter the parent PIN in the timer window to approve the update.'
-        # When Windows permits a handoff, let the timer activate its approval window.
-        try {
-            if (!('ScreenSessionTimer.UpdateFocus' -as [type])) {
-                Add-Type -Namespace ScreenSessionTimer -Name UpdateFocus -MemberDefinition @'
+        if (!$AutomaticToken) {
+            Write-Host 'Enter the parent PIN in the timer window to approve the update.'
+            # When Windows permits a handoff, let the timer activate its approval window.
+            try {
+                if (!('ScreenSessionTimer.UpdateFocus' -as [type])) {
+                    Add-Type -Namespace ScreenSessionTimer -Name UpdateFocus -MemberDefinition @'
 [DllImport("user32.dll")]
 public static extern bool AllowSetForegroundWindow(int processId);
 '@
-            }
-            $null = [ScreenSessionTimer.UpdateFocus]::AllowSetForegroundWindow($Process.Id)
-        } catch { Write-Verbose 'The timer will request focus from its approval window.' }
+                }
+                $null = [ScreenSessionTimer.UpdateFocus]::AllowSetForegroundWindow($Process.Id)
+            } catch { Write-Verbose 'The timer will request focus from its approval window.' }
+        }
         $null = $request.Set()
+        $elapsed = [Diagnostics.Stopwatch]::StartNew()
         while (!$Process.HasExited) {
             if ($denied.WaitOne(250)) { throw [OperationCanceledException]::new('The timer stayed open. The update was cancelled.') }
+            if ($AutomaticToken -and $elapsed.Elapsed.TotalSeconds -ge 30) {
+                throw [OperationCanceledException]::new('The timer did not accept the automatic update request.')
+            }
         }
     } finally {
         if ($request) { $request.Dispose() }
@@ -89,10 +96,15 @@ function Get-Sha256([string]$Path) {
     finally { $stream.Dispose(); $algorithm.Dispose() }
 }
 
-function Get-PublishedFiles {
+function Get-PublishedFiles([string]$Application) {
     Write-Host 'Checking for the latest Windows release...'
     $headers = @{ 'User-Agent' = 'Screen Session Timer Windows Updater'; Accept = 'application/vnd.github+json' }
     $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$repository/releases/latest" -Headers $headers -TimeoutSec 45
+    if ($AutomaticToken) {
+        if ($release.tag_name -notmatch '^v(\d+\.\d+\.\d+)$') { throw 'The Windows release needs a numeric version tag.' }
+        $releaseVersion = [version]($Matches[1] + '.0')
+        if ($releaseVersion -le [Reflection.AssemblyName]::GetAssemblyName($Application).Version) { return }
+    }
     $asset = @($release.assets | Where-Object { $_.name -eq $assetName })
     if ($asset.Count -ne 1 -or $asset[0].digest -notmatch '^sha256:([0-9a-f]{64})$' -or
         $asset[0].browser_download_url -notmatch '^https://github\.com/j2kenton/screen-session-timer/releases/download/[^/]+/Screen-Session-Timer-Windows-x64\.zip$') {
@@ -146,14 +158,28 @@ function Install-PublishedFiles([string]$Folder, [string[]]$Files) {
     }
 }
 
-function Update-Clone([string]$Root, [string]$Folder, [switch]$BuildOnly) {
+function Update-Clone([string]$Root, [string]$Folder, [switch]$BuildOnly, [string]$Revision, [string]$ExpectedHead) {
     $files = @($appName, $updaterName, 'ChromeTimerBridge.exe', 'chrome-bridge-build.txt', 'chrome-extension-build.txt')
     Save-CurrentFiles $Folder $files
+    $advanced = $false
     try {
-        if ($BuildOnly) { & (Join-Path $Root 'build.ps1') }
+        if ($Revision) {
+            $dirty = @(git -C $Root status --porcelain)
+            if ($LASTEXITCODE -or $dirty.Count) { throw 'The checkout changed while checking for an automatic update.' }
+            $current = git -C $Root rev-parse HEAD
+            if ($LASTEXITCODE -or $current -ne $ExpectedHead) { throw 'The checkout moved while checking for an automatic update.' }
+            & git -C $Root merge --ff-only $Revision
+            if ($LASTEXITCODE) { throw 'Git could not apply the automatic update.' }
+            $advanced = $true
+            & (Join-Path $Root 'build.ps1')
+        }
+        elseif ($BuildOnly) { & (Join-Path $Root 'build.ps1') }
         else { & (Join-Path $Root 'update.ps1') -NoStart }
     }
     catch {
+        if ($advanced -and (git -C $Root rev-parse HEAD) -eq $Revision) {
+            & git -C $Root reset --keep $ExpectedHead
+        }
         $backup = Join-Path $scratch 'backup'
         $changed = @($files | Where-Object { Test-Changed (Join-Path $backup $_) (Join-Path $Folder $_) })
         Restore-CurrentFiles $Folder $changed
@@ -194,6 +220,19 @@ function Test-Changed([string]$Source, [string]$Target) {
     return (Get-Sha256 $Source) -ne (Get-Sha256 $Target)
 }
 
+function Get-OfficialRevision([string]$Root, [string]$Current) {
+    $branch = git -C $Root symbolic-ref --quiet --short HEAD
+    if ($LASTEXITCODE -or $branch -ne 'master') { return }
+    $origin = git -C $Root remote get-url origin
+    if ($LASTEXITCODE -or $origin -notin @("https://github.com/$repository.git", "https://github.com/$repository")) { return }
+    & git -C $Root -c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 -c credential.interactive=never fetch --quiet --no-tags "https://github.com/$repository.git" refs/heads/master
+    if ($LASTEXITCODE) { throw 'Could not check the official source branch.' }
+    $revision = git -C $Root rev-parse FETCH_HEAD
+    if ($LASTEXITCODE -or $revision -eq $Current) { return }
+    & git -C $Root merge-base --is-ancestor $Current $revision
+    if ($LASTEXITCODE -eq 0) { $revision }
+}
+
 function Invoke-Update {
     $folder = $env:SST_UPDATE_FOLDER
     $application = Join-Path $folder $appName
@@ -205,13 +244,20 @@ function Invoke-Update {
         $dirty = @(git -C $parent status --porcelain)
         if ($LASTEXITCODE -ne 0) { throw 'Git could not read this checkout.' }
         if ($dirty.Count) { throw 'This checkout has local changes. Commit or stash them before updating.' }
+        if ($AutomaticToken) {
+            $expectedHead = git -C $parent rev-parse HEAD
+            if ($LASTEXITCODE) { throw 'Git could not read the current revision.' }
+            $revision = Get-OfficialRevision $parent $expectedHead
+            if (!$revision) { return }
+        }
     } else {
         $stage = Join-Path $scratch 'release'
-        $files = @(Get-PublishedFiles | Where-Object { Test-Changed (Join-Path $stage $_) (Join-Path $folder $_) })
+        $files = @(Get-PublishedFiles $application | Where-Object { Test-Changed (Join-Path $stage $_) (Join-Path $folder $_) })
         if (!$files.Count) { Write-Host 'Screen Session Timer is already up to date.'; return }
     }
 
     $running = @(Get-RunningTimer $application)
+    if ($AutomaticToken -and !$running.Count) { return }
     if ($running.Count -gt 1) { throw 'More than one timer is open from this folder. Exit all but one, then try again.' }
     if ($running.Count) { Stop-TimerForUpdate $running[0] }
     $extensionChanged = $false
@@ -219,7 +265,7 @@ function Invoke-Update {
         if ($clone) {
             $stamp = Join-Path $folder 'chrome-extension-build.txt'
             $before = if ([IO.File]::Exists($stamp)) { [IO.File]::ReadAllText($stamp) }
-            Update-Clone $parent $folder
+            Update-Clone $parent $folder -Revision $revision -ExpectedHead $expectedHead
             $extensionChanged = $before -cne [IO.File]::ReadAllText($stamp)
         } else {
             Install-PublishedFiles $folder $files
@@ -237,13 +283,14 @@ function Invoke-Update {
     Write-Host 'Screen Session Timer has been updated and restarted.'
     if ($extensionChanged) {
         if (!$clone) { Write-Host 'If you use Chrome playback, reload Screen Session Timer at chrome://extensions and refresh your open video tabs.' }
-        if (![Console]::IsInputRedirected) { $null = Read-Host 'Press Enter to close' }
+        if (!$AutomaticToken -and ![Console]::IsInputRedirected) { $null = Read-Host 'Press Enter to close' }
     }
 }
 
 $guard = $null
 $ownsGuard = $false
 try {
+    if ($AutomaticToken) { $env:GIT_TERMINAL_PROMPT = '0' }
     if (!$BuildFromSource) {
         $launcher = Get-Process -Id ([int]$env:SST_UPDATE_LAUNCHER_PID) -ErrorAction SilentlyContinue
         if ($launcher) { $launcher.WaitForExit() }
@@ -260,7 +307,12 @@ try {
         exit 2
     }
     Write-Host $_.Exception.Message -ForegroundColor Red
-    if (!$BuildFromSource -and ![Console]::IsInputRedirected) { $null = Read-Host 'Press Enter to close' }
+    if ($AutomaticToken) {
+        $log = Join-Path $env:LOCALAPPDATA 'RobloxTimerMvp/events.log'
+        if (Test-Path -LiteralPath (Split-Path $log -Parent)) {
+            try { Add-Content -LiteralPath $log -Value "$(Get-Date -Format HH:mm:ss) Automatic update: $($_.Exception.Message)" } catch { }
+        }
+    } elseif (!$BuildFromSource -and ![Console]::IsInputRedirected) { $null = Read-Host 'Press Enter to close' }
     exit 1
 } finally {
     if ($ownsGuard) { $guard.ReleaseMutex() }

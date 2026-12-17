@@ -1,0 +1,292 @@
+package com.j2kenton.screensessiontimer;
+
+import android.app.Activity;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.job.JobInfo;
+import android.app.job.JobParameters;
+import android.app.job.JobScheduler;
+import android.app.job.JobService;
+import android.content.BroadcastReceiver;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageInstaller;
+import android.content.pm.PackageManager;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.Arrays;
+import java.util.Locale;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+public final class AndroidUpdates {
+    private static final String REPOSITORY = "j2kenton/screen-session-timer";
+    private static final String ASSET = "Screen-Session-Timer-Android.apk";
+    private static final int PERIODIC = 5701, CHECK_NOW = 5702, NOTICE = 5703;
+    private static final String CHANNEL = "app_updates";
+    private static final AtomicBoolean running = new AtomicBoolean();
+
+    private AndroidUpdates() { }
+
+    private static SharedPreferences settings(Context context) {
+        return context.getSharedPreferences("app_updates", Context.MODE_PRIVATE);
+    }
+
+    static boolean enabled(Context context) { return settings(context).getBoolean("enabled", false); }
+
+    static String status(Context context) {
+        return settings(context).getString("status", "No check has run yet.");
+    }
+
+    private static void status(Context context, String status) { settings(context).edit().putString("status", status).apply(); }
+
+    static void setEnabled(Context context, boolean enabled) {
+        settings(context).edit().putBoolean("enabled", enabled).apply();
+        if (enabled) { schedule(context, true); return; }
+        JobScheduler scheduler = context.getSystemService(JobScheduler.class);
+        scheduler.cancel(PERIODIC);
+        scheduler.cancel(CHECK_NOW);
+        clearApproval(context);
+        status(context, "Automatic updates are off.");
+    }
+
+    static void schedule(Context context, boolean now) {
+        if (!enabled(context)) return;
+        JobScheduler scheduler = context.getSystemService(JobScheduler.class);
+        ComponentName service = new ComponentName(context, Check.class);
+        if (scheduler.getPendingJob(PERIODIC) == null) {
+            scheduler.schedule(new JobInfo.Builder(PERIODIC, service).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                    .setPeriodic(TimeUnit.HOURS.toMillis(6)).setPersisted(true).build());
+        }
+        if (now && scheduler.getPendingJob(CHECK_NOW) == null) {
+            status(context, "Waiting to check for an update.");
+            scheduler.schedule(new JobInfo.Builder(CHECK_NOW, service).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                    .setBackoffCriteria(TimeUnit.MINUTES.toMillis(5), JobInfo.BACKOFF_POLICY_LINEAR).build());
+        }
+    }
+
+    private static Intent approvalIntent(Context context) {
+        return new Intent(context, Approval.class).setAction("com.j2kenton.screensessiontimer.APP_UPDATE_APPROVAL");
+    }
+
+    static PendingIntent pendingApproval(Context context) {
+        return PendingIntent.getActivity(context, NOTICE, approvalIntent(context),
+                PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_ONE_SHOT);
+    }
+
+    private static void clearApproval(Context context) {
+        PendingIntent pending = pendingApproval(context);
+        if (pending != null) pending.cancel();
+        context.getSystemService(NotificationManager.class).cancel(NOTICE);
+    }
+
+    private static boolean availableBetweenTurns() {
+        TimerService service = TimerService.connected();
+        return service == null || !service.isArmed();
+    }
+
+    public static final class Check extends JobService {
+        private final Handler handler = new Handler(Looper.getMainLooper());
+        private JobParameters current;
+
+        @Override public boolean onStartJob(JobParameters params) {
+            if (!enabled(this) || pendingApproval(this) != null) return false;
+            if (!getPackageManager().canRequestPackageInstalls()) {
+                status(this, "Allow installs from Screen Session Timer in Automatic updates.");
+                return false;
+            }
+            if (!availableBetweenTurns()) {
+                handler.post(() -> jobFinished(params, true));
+                return true;
+            }
+            if (!running.compareAndSet(false, true)) return false;
+            current = params;
+            new Thread(() -> {
+                File apk = new File(getCacheDir(), "screen-session-timer-update.apk");
+                try {
+                    int session = prepareUpdate(this, apk);
+                    handler.post(() -> finishCheck(params, session));
+                } catch (Exception error) {
+                    Log.w("ScreenSessionTimer", "Automatic update check failed", error);
+                    status(this, "Update check failed. Check again later.");
+                    handler.post(() -> finishCheck(params, -1));
+                } finally { apk.delete(); }
+            }, "app-update-check").start();
+            return true;
+        }
+
+        private void finishCheck(JobParameters params, int sessionId) {
+            running.set(false);
+            boolean activeJob = current == params;
+            if (activeJob) current = null;
+            boolean retry = activeJob && enabled(this) && !availableBetweenTurns();
+            if (sessionId >= 0) {
+                PackageInstaller installer = getPackageManager().getPackageInstaller();
+                if (!activeJob || !enabled(this) || retry) discard(installer, sessionId);
+                else {
+                    try (PackageInstaller.Session session = installer.openSession(sessionId)) {
+                        Intent result = new Intent(this, Result.class).setAction("com.j2kenton.screensessiontimer.APP_UPDATE_RESULT");
+                        PendingIntent callback = PendingIntent.getBroadcast(this, sessionId, result,
+                                PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0));
+                        status(this, "Installing the update.");
+                        session.commit(callback.getIntentSender());
+                    } catch (IOException | RuntimeException failure) {
+                        status(this, "The Android installer could not start.");
+                        Log.w("ScreenSessionTimer", "Automatic installation failed", failure);
+                        discard(installer, sessionId);
+                    }
+                }
+            }
+            if (activeJob) jobFinished(params, retry);
+        }
+
+        @Override public boolean onStopJob(JobParameters params) {
+            if (current == params) current = null;
+            return enabled(this);
+        }
+    }
+
+    private static int prepareUpdate(Context context, File apk) throws Exception {
+        JSONObject release;
+        try (InputStream input = open("https://api.github.com/repos/" + REPOSITORY + "/releases/latest")) {
+            ByteArrayOutputStream json = new ByteArrayOutputStream();
+            copy(input, json, 1024 * 1024);
+            release = new JSONObject(new String(json.toByteArray(), StandardCharsets.UTF_8));
+        }
+        JSONArray assets = release.getJSONArray("assets");
+        JSONObject asset = null;
+        for (int index = 0; index < assets.length(); index++) {
+            JSONObject entry = assets.getJSONObject(index);
+            if (ASSET.equals(entry.optString("name"))) { asset = entry; break; }
+        }
+        if (asset == null) { status(context, "The latest release has no Android package."); return -1; }
+        String tag = release.getString("tag_name");
+        String url = "https://github.com/" + REPOSITORY + "/releases/download/" + tag + "/" + ASSET;
+        String expected = asset.optString("digest");
+        if (!tag.matches("v[0-9]+\\.[0-9]+\\.[0-9]+") || !url.equals(asset.optString("browser_download_url"))
+                || !expected.matches("sha256:[a-fA-F0-9]{64}")) throw new IOException("Invalid release metadata");
+        if (expected.equals(settings(context).getString("current_asset", ""))) {
+            status(context, "Screen Session Timer is up to date.");
+            return -1;
+        }
+
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        try (InputStream input = new java.security.DigestInputStream(open(url), digest);
+             OutputStream output = new FileOutputStream(apk)) {
+            copy(input, output, 20 * 1024 * 1024);
+        }
+        StringBuilder actual = new StringBuilder("sha256:");
+        for (byte part : digest.digest()) actual.append(String.format(Locale.ROOT, "%02x", part & 0xff));
+        if (!expected.equalsIgnoreCase(actual.toString())) throw new IOException("Package checksum mismatch");
+
+        PackageManager manager = context.getPackageManager();
+        PackageInfo current = manager.getPackageInfo(context.getPackageName(), PackageManager.GET_SIGNING_CERTIFICATES);
+        PackageInfo candidate = manager.getPackageArchiveInfo(apk.getAbsolutePath(), PackageManager.GET_SIGNING_CERTIFICATES);
+        if (candidate == null || !current.packageName.equals(candidate.packageName) || candidate.signingInfo == null
+                || !Arrays.equals(current.signingInfo.getApkContentsSigners(), candidate.signingInfo.getApkContentsSigners()))
+            throw new IOException("The update's package or signature did not match");
+        if (candidate.getLongVersionCode() <= current.getLongVersionCode()) {
+            settings(context).edit().putString("current_asset", expected).apply();
+            status(context, "Screen Session Timer is up to date.");
+            return -1;
+        }
+
+        PackageInstaller installer = manager.getPackageInstaller();
+        PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+        params.setAppPackageName(current.packageName);
+        params.setSize(apk.length());
+        if (Build.VERSION.SDK_INT >= 31) params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
+        int sessionId = installer.createSession(params);
+        try (PackageInstaller.Session session = installer.openSession(sessionId);
+             InputStream input = new FileInputStream(apk); OutputStream output = session.openWrite("base.apk", 0, apk.length())) {
+            copy(input, output, apk.length());
+            session.fsync(output);
+        } catch (IOException | RuntimeException failure) {
+            discard(installer, sessionId);
+            throw failure;
+        }
+        return sessionId;
+    }
+
+    private static void discard(PackageInstaller installer, int sessionId) {
+        try { installer.abandonSession(sessionId); }
+        catch (RuntimeException failure) { Log.w("ScreenSessionTimer", "Could not discard update session", failure); }
+    }
+
+    private static InputStream open(String address) throws IOException {
+        javax.net.ssl.HttpsURLConnection connection = (javax.net.ssl.HttpsURLConnection)new URL(address).openConnection();
+        connection.setConnectTimeout(15000);
+        connection.setReadTimeout(20000);
+        connection.setRequestProperty("User-Agent", "ScreenSessionTimer");
+        return connection.getInputStream();
+    }
+
+    private static void copy(InputStream input, OutputStream output, long maximum) throws IOException {
+        byte[] buffer = new byte[16384];
+        long total = 0;
+        for (int read; (read = input.read(buffer)) != -1;) {
+            total += read;
+            if (total > maximum) throw new IOException("Update package exceeds its download limit");
+            output.write(buffer, 0, read);
+        }
+    }
+
+    public static final class Result extends BroadcastReceiver {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (Intent.ACTION_MY_PACKAGE_REPLACED.equals(intent.getAction())) {
+                schedule(context, false);
+                return;
+            }
+            int result = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
+            if (result == PackageInstaller.STATUS_PENDING_USER_ACTION && enabled(context)) {
+                Intent systemApproval = intent.getParcelableExtra(Intent.EXTRA_INTENT);
+                if (systemApproval == null) return;
+                PendingIntent approval = PendingIntent.getActivity(context, NOTICE,
+                        approvalIntent(context).putExtra(Intent.EXTRA_INTENT, systemApproval),
+                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_ONE_SHOT);
+                status(context, "Android needs you to approve the install.");
+                NotificationManager manager = context.getSystemService(NotificationManager.class);
+                manager.createNotificationChannel(new NotificationChannel(CHANNEL, "App updates", NotificationManager.IMPORTANCE_DEFAULT));
+                if (manager.areNotificationsEnabled()) {
+                    manager.notify(NOTICE, new Notification.Builder(context, CHANNEL).setSmallIcon(R.drawable.ic_timer)
+                            .setContentTitle("Screen Session Timer update").setContentText("Tap to approve the install.")
+                            .setContentIntent(approval).setAutoCancel(true).build());
+                }
+            } else {
+                clearApproval(context);
+                if (enabled(context)) status(context, result == PackageInstaller.STATUS_SUCCESS ? "Update installed."
+                        : "The update was not installed. You can check again from Automatic updates.");
+            }
+        }
+    }
+
+    public static final class Approval extends Activity {
+        @Override protected void onCreate(android.os.Bundle state) {
+            super.onCreate(state);
+            Intent approval = getIntent().getParcelableExtra(Intent.EXTRA_INTENT);
+            if (enabled(this) && approval != null) startActivity(approval);
+            finish();
+        }
+    }
+}

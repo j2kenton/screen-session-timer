@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.KeyguardManager;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.app.TimePickerDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -63,11 +64,14 @@ public class MainActivity extends Activity {
     private Button restrictedSettings;
     private Button notifications;
     private Button parentControls;
+    private Button finishUpdate;
+    private boolean awaitingInstallSettings;
     private TimerPreferences preferences;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         preferences = new TimerPreferences(this);
+        if (!(this instanceof OverlayControls)) AndroidUpdates.schedule(this, false);
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setOnApplyWindowInsetsListener((view, insets) -> {
@@ -121,6 +125,12 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams line = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1));
         line.topMargin = dp(12);
         page.addView(divider, line);
+        finishUpdate = button(page, "Approve app update", 12, view -> {
+            PendingIntent approval = AndroidUpdates.pendingApproval(this);
+            if (approval != null) {
+                try { approval.send(); } catch (PendingIntent.CanceledException expired) { render(); }
+            }
+        });
         parentControls = button(page, "Parent controls", 12, view -> authenticateParent());
         parentControls.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         parentControls.setPaddingRelative(dp(16), 0, dp(16), 0);
@@ -130,6 +140,10 @@ public class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        if (awaitingInstallSettings) {
+            awaitingInstallSettings = false;
+            if (getPackageManager().canRequestPackageInstalls()) AndroidUpdates.schedule(this, true);
+        }
         boolean secure = getSystemService(KeyguardManager.class).isDeviceSecure();
         parentControls.setCompoundDrawablesRelativeWithIntrinsicBounds(secure ? R.drawable.ic_lock : R.drawable.ic_lock_open, 0, 0, 0);
         parentControls.setContentDescription(secure ? "Parent controls, device screen lock required"
@@ -143,6 +157,7 @@ public class MainActivity extends Activity {
     }
 
     private void render() {
+        finishUpdate.setVisibility(AndroidUpdates.pendingApproval(this) == null ? View.GONE : View.VISIBLE);
         TimerService service = TimerService.connected();
         boolean connected = service != null;
         boolean hasUsageAccess = ForegroundApp.hasAccess(this);
@@ -217,6 +232,7 @@ public class MainActivity extends Activity {
                 "Start new turn", "Run one-minute test" };
         List<String> entries = new ArrayList<>(Arrays.asList(localChoices));
         entries.add("Family network");
+        entries.add("Automatic updates");
         if (FamilyNetwork.Link.load(this) != null) entries.add("Set time remaining on another device");
         String[] choices = entries.toArray(new String[0]);
         AlertDialog.Builder menu = new AlertDialog.Builder(this).setTitle("Parent controls").setItems(choices, (dialog, which) -> {
@@ -229,6 +245,7 @@ public class MainActivity extends Activity {
                 case "Choose additional apps": chooseApps(); break;
                 case "Set time remaining": editRemaining(service); break;
                 case "Family network": if (requireScreenLock()) editFamily(); break;
+                case "Automatic updates": if (requireScreenLock()) editAutomaticUpdates(); break;
                 case "Set time remaining on another device": if (requireScreenLock()) findFamilyDevices(); break;
                 case "Start new turn": startSession(false); break;
                 case "End session": service.stop(); render(); break;
@@ -240,6 +257,29 @@ public class MainActivity extends Activity {
             menu.setNegativeButton("Back to game or video", (dialog, which) -> finish())
                     .setOnCancelListener(dialog -> finish());
         menu.show();
+    }
+
+    private void editAutomaticUpdates() {
+        boolean enabled = AndroidUpdates.enabled(this);
+        boolean installsAllowed = getPackageManager().canRequestPackageInstalls();
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("Automatic updates")
+                .setMessage((enabled ? AndroidUpdates.status(this) : "Check GitHub for new versions and install when Android allows it.")
+                        + (enabled && !installsAllowed ? "\n\nAllow installs from this app to continue." : ""))
+                .setPositiveButton(enabled ? "Turn off" : "Turn on", (window, which) -> {
+                    AndroidUpdates.setEnabled(this, !enabled);
+                    if (!enabled && !installsAllowed) openUpdateInstallSettings();
+                    render();
+                }).setNegativeButton("Close", null);
+        if (enabled) dialog.setNeutralButton(installsAllowed ? "Check now" : "Allow installs", (window, which) -> {
+            if (installsAllowed) AndroidUpdates.schedule(this, true);
+            else openUpdateInstallSettings();
+        });
+        dialog.show();
+    }
+
+    private void openUpdateInstallSettings() {
+        awaitingInstallSettings = true;
+        startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())));
     }
 
     private void editFamily() {

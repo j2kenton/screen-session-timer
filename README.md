@@ -63,6 +63,8 @@ Run setup under the Windows account that will use the timer. If you move the ext
 
 #### Update on Windows
 
+To opt in, right-click the tray icon, choose **Automatic updates**, and enter the parent PIN once. The updater checks after at least five minutes between turns and rechecks activity before restarting. ZIP installations use versioned GitHub releases and verify the download. Git clones automatically fast-forward a clean `master` checkout from the official `origin`. If the Chrome extension changes, reload it from `chrome://extensions` after updating.
+
 1. Right-click the stopwatch in the Windows tray and choose **Update…**. If the timer is closed or its tray menu is from an older version, open **Update Screen Session Timer.exe** from the timer folder.
 2. If the timer is open and needs to restart, enter your parent PIN when it prompts you.
 3. The updater installs the latest release and reopens the timer. If it asks you to exit Chrome to update the bridge, close Chrome and run the updater again. If the extension changed, reload **Screen Session Timer** at `chrome://extensions` and refresh open video tabs.
@@ -149,6 +151,8 @@ Choose **Disable timer** under **Parent controls** to suspend tracking. While di
 
 Android asks for the phone’s screen-lock credential when opening **Parent controls**. You’ll need a screen lock to change the limits, bedtime schedule, or timer pause. In **Limits and countdown**, set the time to stop and the total time before screen lock. Changes apply immediately, including time already used in the current turn. Use **Set time remaining** to give the current turn a different amount of time. **Start new turn** starts over with your defaults.
 
+For direct APK installs, open **Parent controls → Automatic updates → Turn on**. When Android opens its settings, allow installs from Screen Session Timer. The app checks GitHub in the background, verifies the APK, and attempts to install it. If Android needs approval, tap the update notification or **Approve app update** on the main screen. Android controls when scheduled checks run and when install confirmation is required. [Android installer rules](https://developer.android.com/reference/android/content/pm/PackageInstaller.SessionParams#setRequireUserAction(int))
+
 Turn on **Speak reminders** on the main screen to read warnings aloud using an installed English text-to-speech voice. Speech is off initially. Use **Choose additional apps** for games Android does not identify automatically.
 
 Swipe the small countdown left, right, up, down, or diagonally to move it to another corner. A drag into the middle sends it to the opposite corner. The timer remembers its position. Tap the countdown for **Parent controls**, and use Back to return to the game or video. To hide the overlay, turn off **Show countdown over tracked apps** under **Limits and countdown**. The timer stays available in the notification shade.
@@ -179,6 +183,8 @@ cd android
 On macOS or Linux, run `cd android` and `./gradlew testDebugUnitTest assembleDebug`. From the repo root, find the debug APK in `android/app/build/outputs/apk/debug/`.
 
 For distributing preview updates, use the release build and sign with the same private signing key each time. Keep the application ID unchanged and increase `versionCode` for the next build. Install the new APK over the existing app to keep its selected apps. Keep the signing key outside the repo. [Android update requirements](https://developer.android.com/google/play/app-updates)
+
+Automatic updates use the latest stable GitHub Release. Tag the release `vMAJOR.MINOR.PATCH`, set the same Windows assembly version with a fourth component of zero, and publish `Screen-Session-Timer-Windows-x64.zip` and the signed `Screen-Session-Timer-Android.apk` as release assets.
 
 ## License
 
