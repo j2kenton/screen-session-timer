@@ -61,11 +61,15 @@ internal sealed class SessionCutoff
     public bool CanRestart { get { return Pending && accepted && resumed && unlocked; } }
     public bool SleepFailed { get { return attempted && !accepted; } }
 
-    public void Start(double now)
+    public void Start(double now) { Start(now, 0.25); }
+
+    // A remote stop gives a few seconds' notice on screen before sleeping,
+    // so the child sees why and the confirmation reply gets out first.
+    public void Start(double now, double delaySeconds)
     {
         Pending = true;
         attempted = accepted = resumed = unlocked = false;
-        sleepAt = now + 0.25;
+        sleepAt = now + delaySeconds;
         noticeUntil = now + 10;
     }
 
@@ -305,6 +309,23 @@ internal sealed class SessionTimer
         ClearAlerts();
         previous = now;
         if (breakStart.HasValue) breakStart = now;
+    }
+
+    // End the turn at the hard limit now, buffer included: a parent stopping
+    // this device from another family device. Elapsed is kept at or past the
+    // limit so a restart restores an expired turn, never a fresh one.
+    public void Expire()
+    {
+        Elapsed = Math.Max(Elapsed, limit);
+        Finished = true;
+        SleepRequested = false;
+        Countdown = 0;
+        Message = "Stopped by a parent";
+        Alert = Reminder.None;
+        Event = "";
+        breakStart = null;
+        nextWarning = warnings.Count;
+        countdownAnnounced = true;
     }
 
     private void SetSchedule(double soft, double hard)
@@ -890,6 +911,9 @@ internal sealed class TimerApp : ApplicationContext
     private Button panelDisable, panelRemaining, panelNewTurn, panelEndTurn, panelFamilyRemaining;
     private bool lastActivityWasChrome;
     private bool screenLocked;
+    // A parent stopped this device from another family device: sleep even
+    // though no tracked activity is running, and say so on the overlay.
+    private bool remoteStop;
     private double nextOverduePulse;
     private TimerDefaults defaults;
     private bool editingTime;
@@ -1400,6 +1424,7 @@ internal sealed class TimerApp : ApplicationContext
         lastActivityWasChrome = alreadyPlaying && chromeSite != "";
         visibility.ShowNow();
         sessionCutoff.Clear();
+        remoteStop = false;
         // A legitimately ended or restarted turn clears the saved state at
         // once; EndTurn saves its waiting state through here too.
         PersistSession(clock.Elapsed.TotalSeconds, true);
@@ -1464,6 +1489,7 @@ internal sealed class TimerApp : ApplicationContext
         if (speech != null) speech.SpeakAsyncCancelAll();
         session.SetRemaining(clock.Elapsed.TotalSeconds, seconds);
         sessionCutoff.Clear();
+        remoteStop = false;
         PersistSession(clock.Elapsed.TotalSeconds, true);
         Log("Parent set remaining time to " + FormatClock(seconds));
     }
@@ -1507,7 +1533,8 @@ internal sealed class TimerApp : ApplicationContext
     private void OpenFamilyNetwork()
     {
         var link = familyLink;
-        familyNetwork = new FamilyNetwork(link, minutes => ApplyFamilyTime(link, minutes), Log, () => ReadFamilyStatus(link));
+        familyNetwork = new FamilyNetwork(link, minutes => ApplyFamilyTime(link, minutes), Log,
+            () => ReadFamilyStatus(link), () => ApplyFamilyStop(link));
     }
 
     // The network ports can be busy for a moment, such as when the timer has
@@ -1567,6 +1594,43 @@ internal sealed class TimerApp : ApplicationContext
         return "UNAVAILABLE";
     }
 
+    // Immediate cutoff from another family device, authorised by the same
+    // family passphrase proof as setting time. The current turn (if any)
+    // expires at once, buffer included, and the PC sleeps after a few
+    // seconds' notice even if nothing tracked is running. An idle, waiting
+    // or disabled device simply sleeps once; a waiting turn stays waiting
+    // after wake, and a disabled timer stays disabled. Nothing is queued:
+    // if this device cannot act now it says so and the sender can retry.
+    private string ApplyFamilyStop(FamilyLink link)
+    {
+        var applied = new System.Threading.Tasks.TaskCompletionSource<string>();
+        try
+        {
+            overlay.BeginInvoke((Action)delegate {
+                if (applied.Task.IsCanceled) return;
+                if (familyLink != link) { applied.TrySetResult("UNAVAILABLE"); return; }
+                if (editingTime) { applied.TrySetResult("BUSY"); return; }
+                double now = clock.Elapsed.TotalSeconds;
+                bool hadTurn = defaults.Enabled && !nextTurn.Waiting
+                    && (session.Elapsed > 0 || state == PlayerState.Playing || sessionCutoff.Pending);
+                if (hadTurn) session.Expire();
+                if (speech != null) speech.SpeakAsyncCancelAll();
+                if (preferences.SpeakReminders) SpeakReminder("Stopped by a parent. The computer will go to sleep now.");
+                sessionCutoff.Start(now, 3);
+                remoteStop = true;
+                visibility.ShowNow();
+                PersistSession(now, true);
+                Log(hadTurn ? "Parent stopped this device from another family device. Turn expired; sleeping now."
+                    : "Parent stopped this device from another family device. Sleeping now.");
+                applied.TrySetResult("APPLIED");
+            });
+        }
+        catch (InvalidOperationException) { return "UNAVAILABLE"; }
+        if (applied.Task.Wait(2200)) return applied.Task.Result;
+        applied.TrySetCanceled();
+        return "UNAVAILABLE";
+    }
+
     private void EditDefaults()
     {
         if (!Authorize("Enter the parent PIN to change the default limits.")) return;
@@ -1591,7 +1655,7 @@ internal sealed class TimerApp : ApplicationContext
             else if (limitsChanged)
             {
                 session.ApplyLimits(defaults.StartingMinutes * 60, defaults.SleepAfterMinutes * 60);
-                if (!session.Finished) sessionCutoff.Clear();
+                if (!session.Finished) { sessionCutoff.Clear(); remoteStop = false; }
                 PersistSession(clock.Elapsed.TotalSeconds, true);
                 if (speech != null) speech.SpeakAsyncCancelAll();
                 visibility.ShowNow();
@@ -1957,8 +2021,22 @@ internal sealed class TimerApp : ApplicationContext
             tamperWatch.CheckWhileRunning(Log);
         }
         // While the timer is disabled nothing is being enforced, so restarting it
-        // for an update can't cut into a turn: let automatic updates run.
-        if (RefreshTrackingDisable()) { CheckAutomaticUpdate(now, false); return; }
+        // for an update can't cut into a turn: let automatic updates run. A
+        // remote stop still sleeps the PC once, disabled or not.
+        if (RefreshTrackingDisable())
+        {
+            if (remoteStop && sessionCutoff.CanRestart)
+            {
+                // The one-off sleep happened; the timer stays disabled.
+                sessionCutoff.Clear();
+                remoteStop = false;
+                overlay.Hide();
+                Log("Windows woke and was unlocked after a remote stop. Timer remains disabled.");
+            }
+            else if (remoteStop && sessionCutoff.Pending) ShowSessionCutoff(IntPtr.Zero, now, false);
+            else CheckAutomaticUpdate(now, false);
+            return;
+        }
 
         IntPtr window = IntPtr.Zero;
         PlayerState observed = replay ? (now < 1 ? PlayerState.Home : PlayerState.Playing) : RobloxPlayer.Observe(out window);
@@ -1990,9 +2068,22 @@ internal sealed class TimerApp : ApplicationContext
         if (CheckAutomaticUpdate(now, site != "" || observed == PlayerState.Playing || observed == PlayerState.Unknown)) return;
         if (sessionCutoff.CanRestart)
         {
-            nextTurn.StartNow();
-            ResetTurn(state == PlayerState.Playing);
-            Log("Windows woke and was unlocked after the session cutoff. Started a new turn.");
+            if (nextTurn.Waiting)
+            {
+                // Stopped while waiting for the next turn: wake and unlock do
+                // not grant the turn the parent had already ended.
+                sessionCutoff.Clear();
+                remoteStop = false;
+                overlay.Hide();
+                PersistSession(now, true);
+                Log("Windows woke and was unlocked after a remote stop. Still waiting for the next turn.");
+            }
+            else
+            {
+                nextTurn.StartNow();
+                ResetTurn(state == PlayerState.Playing);
+                Log("Windows woke and was unlocked after the session cutoff. Started a new turn.");
+            }
         }
         var wall = DateTimeOffset.Now;
         bool active = state == PlayerState.Playing;
@@ -2027,14 +2118,18 @@ internal sealed class TimerApp : ApplicationContext
         if (watch == null && daily == null && bedtimeNotice != null && !bedtimeNotice.Grace && bedtimeNotice.Remaining > 600)
             bedtimeNotice = null;
         var selected = LimitNotice.Earlier(LimitNotice.Earlier(watch, bedtimeNotice), daily);
-        if (selected != null && selected.Kind != LimitKind.Session)
+        if (selected != null && selected.Kind != LimitKind.Session && !(remoteStop && sessionCutoff.Pending))
         {
             ShowOtherLimit(window, now, selected);
             return;
         }
         if (displayedLimit != null) overlay.Hide();
         displayedLimit = null;
-        if (!trackingWatchLimit) return;
+        if (!trackingWatchLimit)
+        {
+            if (remoteStop && sessionCutoff.Pending) ShowSessionCutoff(window, now, active);
+            return;
+        }
         if (sessionCutoff.Pending)
         {
             ShowSessionCutoff(window, now, active);
@@ -2089,18 +2184,19 @@ internal sealed class TimerApp : ApplicationContext
 
     private void ShowSessionCutoff(IntPtr window, double now, bool active)
     {
-        if (screenLocked || (!active && !sessionCutoff.ShowNotice(now)))
+        bool force = remoteStop;
+        if (screenLocked || (!active && !force && !sessionCutoff.ShowNotice(now)))
         {
             overlay.Hide();
             return;
         }
         int remaining = (int)Math.Ceiling(sessionCutoff.UntilSleep(now));
-        string message = active && remaining > 0 ? "Parent: Start new turn · Sleep in " + remaining + "s"
+        string message = (active || force) && remaining > 0 ? "Parent: Start new turn · Sleep in " + remaining + "s"
             : "Parent: Start new turn from the tray";
         if (sessionCutoff.SleepFailed)
             message = preview && !realSleepTest ? "Test complete · Sleep simulated" : "Sleep failed. Parent: Start new turn";
-        overlay.Display(window, "Time’s up", message, true, false);
-        if (!editingTime && sessionCutoff.ShouldSleep(now, active, screenLocked))
+        overlay.Display(window, force ? "Stopped by a parent" : "Time’s up", message, true, false);
+        if (!editingTime && sessionCutoff.ShouldSleep(now, active || force, screenLocked))
         {
             sessionCutoff.BeginSleep();
             bool accepted = RequestSleep();
@@ -2405,6 +2501,23 @@ internal static class Program
         Assert(!timer.Finished && timer.SecondsRemaining == 3599, "Playback after a confirmed wake counts against a fresh session");
         cutoff.Clear();
         Assert(!cutoff.Pending && !cutoff.CanRestart, "A parent reset or fresh turn clears the cutoff state");
+        var remote = new SessionTimer(0, 300, 3600, 4200);
+        remote.Reset(0, true);
+        for (int tick = 1; tick <= 600; tick++) remote.Update(PlayerState.Playing, tick);
+        remote.Expire();
+        Assert(remote.Finished && remote.Elapsed == 4200 && remote.SecondsRemaining == 0
+            && remote.SecondsUntilSleep == 0, "A remote stop expires the turn including its buffer");
+        var remoteCutoff = new SessionCutoff();
+        remoteCutoff.Start(1000, 3);
+        Assert(remoteCutoff.Pending && !remoteCutoff.ShouldSleep(1002.9, true, false)
+            && remoteCutoff.ShouldSleep(1003, true, false),
+            "A remote stop gives a few seconds' notice before sleeping");
+        byte[] parentKey = FamilyWire.RandomBytes(32);
+        string stopProof = FamilyWire.Sign(parentKey, "SST1 STOP challenge");
+        Assert(FamilyWire.Matches(stopProof, FamilyWire.Sign(parentKey, "SST1 STOP challenge"))
+            && !FamilyWire.Matches(stopProof, FamilyWire.Sign(parentKey, "SST1 SET challenge 0"))
+            && !FamilyWire.Matches(stopProof, FamilyWire.Sign(parentKey, "SST1 CHECK challenge")),
+            "A stop proof cannot be replayed as a set-time or check proof");
         cutoff.Start(5000);
         cutoff.BeginSleep();
         cutoff.Unlock(5002);

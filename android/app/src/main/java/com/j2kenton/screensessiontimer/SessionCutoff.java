@@ -10,10 +10,13 @@ final class SessionCutoff {
 
     boolean pending() { return pending; }
 
-    void start(long now) {
+    void start(long now) { start(now, 0); }
+
+    /** A remote stop gives a few seconds' notice before locking. */
+    void start(long now, long delayMs) {
         pending = true;
         lockAccepted = sawSecureLock = sawHiddenScreen = gaveWakeGrace = false;
-        retryAt = now;
+        retryAt = now + delayMs;
     }
 
     void clear() {
