@@ -192,7 +192,7 @@ public class MainActivity extends Activity {
         else if (!connected) message = "Enable Screen Session Timer in Accessibility settings to allow screen lock.";
         else if (!watchLimit) message = preferences.dailyEnabled() ? "Daily limit is on."
                 : preferences.bedtime().enabled ? "Bedtime schedule is on." : "Bedtime schedule is off.";
-        else if (overdue && !service.sessionExpired()) message = "Time’s up. Countdown to screen lock.";
+        else if (overdue && !service.sessionExpired()) message = "Buffer time. Countdown to screen lock.";
         else message = service.status();
         setText(status, message);
     }
@@ -586,11 +586,14 @@ public class MainActivity extends Activity {
         form.addView(enabled);
         Button start = bedtimeTimeButton(form, "Start", minutes, 0);
         Button end = bedtimeTimeButton(form, "End", minutes, 1);
+        EditText buffer = minutesField(form, "Buffer after bedtime (+ minutes, 0 for none)", saved.bufferMinutes);
         start.setEnabled(saved.enabled);
         end.setEnabled(saved.enabled);
+        buffer.setEnabled(saved.enabled);
         enabled.setOnCheckedChangeListener((button, checked) -> {
             start.setEnabled(checked);
             end.setEnabled(checked);
+            buffer.setEnabled(checked);
         });
         AlertDialog dialog = settingsDialog("Bedtime schedule", form, "Save");
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
@@ -599,8 +602,11 @@ public class MainActivity extends Activity {
                         .setPositiveButton("OK", null).show();
                 return;
             }
-            preferences.setBedtime(enabled.isChecked() ? new BedtimeSchedule(true, minutes[0], minutes[1])
-                    : new BedtimeSchedule(false, saved.start, saved.end));
+            int bufferMinutes = enabled.isChecked() ? readMinutes(buffer, 0) : saved.bufferMinutes;
+            if (bufferMinutes < 0) return;
+            preferences.setBedtime(enabled.isChecked()
+                    ? new BedtimeSchedule(true, minutes[0], minutes[1], bufferMinutes)
+                    : new BedtimeSchedule(false, saved.start, saved.end, saved.bufferMinutes));
             TimerService service = TimerService.connected();
             if (service != null) service.settingsChanged();
             render();
@@ -621,8 +627,13 @@ public class MainActivity extends Activity {
         format.setGroupingUsed(false);
         hours.setText(format.format(preferences.dailyMinutes() / 60.0));
         hours.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        EditText buffer = minutesField(form, "Buffer after limit (+ minutes, 0 for none)", preferences.dailyBuffer());
         hours.setEnabled(enabled.isChecked());
-        enabled.setOnCheckedChangeListener((button, checked) -> hours.setEnabled(checked));
+        buffer.setEnabled(enabled.isChecked());
+        enabled.setOnCheckedChangeListener((button, checked) -> {
+            hours.setEnabled(checked);
+            buffer.setEnabled(checked);
+        });
         addText(form, "Total game and video time resets at midnight.", 15, MUTED, false);
         AlertDialog dialog = settingsDialog("Daily limit", form, "Save");
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
@@ -638,7 +649,9 @@ public class MainActivity extends Activity {
                     return;
                 }
             }
-            preferences.setDailyLimit(enabled.isChecked(), minutes);
+            int bufferMinutes = enabled.isChecked() ? readMinutes(buffer, 0) : preferences.dailyBuffer();
+            if (bufferMinutes < 0) return;
+            preferences.setDailyLimit(enabled.isChecked(), minutes, bufferMinutes);
             TimerService service = TimerService.connected();
             if (service != null) service.dailySettingsChanged();
             render();
@@ -733,13 +746,13 @@ public class MainActivity extends Activity {
         enabled.setText("Enable watch and play limit");
         enabled.setChecked(preferences.watchLimit());
         form.addView(enabled);
-        EditText soft = minutesField(form, "Time to stop (minutes)", preferences.soft());
-        EditText hard = minutesField(form, "Screen lock at (total minutes)", preferences.hard());
+        EditText soft = minutesField(form, "Session time (minutes)", preferences.soft());
+        EditText buffer = minutesField(form, "Buffer after time’s up (+ minutes, 0 for none)", preferences.sessionBuffer());
         soft.setEnabled(enabled.isChecked());
-        hard.setEnabled(enabled.isChecked());
+        buffer.setEnabled(enabled.isChecked());
         enabled.setOnCheckedChangeListener((button, checked) -> {
             soft.setEnabled(checked);
-            hard.setEnabled(checked);
+            buffer.setEnabled(checked);
         });
         CheckBox overlay = new CheckBox(this);
         overlay.setText("Show countdown over tracked apps");
@@ -749,11 +762,14 @@ public class MainActivity extends Activity {
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             boolean watchLimit = enabled.isChecked();
             int first = watchLimit ? readMinutes(soft, 1) : preferences.soft();
-            int last = watchLimit ? readMinutes(hard, 1) : preferences.hard();
-            if (first < 0 || last < 0) return;
-            if (last < first) { hard.setError("Enter at least " + first + " minutes."); return; }
-            boolean limitsChanged = first != preferences.soft() || last != preferences.hard();
-            preferences.save(first, last, overlay.isChecked(), watchLimit);
+            int bufferMinutes = watchLimit ? readMinutes(buffer, 0) : preferences.sessionBuffer();
+            if (first < 0 || bufferMinutes < 0) return;
+            if (first + bufferMinutes > TimerSession.MAX_MINUTES) {
+                buffer.setError("Session time plus buffer must be at most " + TimerSession.MAX_MINUTES + " minutes.");
+                return;
+            }
+            boolean limitsChanged = first != preferences.soft() || bufferMinutes != preferences.sessionBuffer();
+            preferences.save(first, bufferMinutes, overlay.isChecked(), watchLimit);
             TimerService service = TimerService.connected();
             if (service != null) {
                 if (watchLimit && limitsChanged) service.sessionLimitsChanged();

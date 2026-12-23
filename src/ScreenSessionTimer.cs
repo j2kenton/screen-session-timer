@@ -264,6 +264,7 @@ internal sealed class SessionTimer
     public double SecondsUntilSleep { get { return Math.Max(0, limit - Elapsed); } }
     public double StopAt { get { return stopAt; } }
     public double Limit { get { return limit; } }
+    public double BufferSeconds { get { return Math.Max(0, limit - stopAt); } }
     public bool Finished { get; private set; }
     public bool SleepRequested { get; private set; }
     public int Countdown { get; private set; }
@@ -312,19 +313,21 @@ internal sealed class SessionTimer
         limit = hard;
         warnings.Clear();
         double nearSleep = replay ? 12 : 60;
-        AddWarning(soft - (replay ? 8 : 600), Reminder.TenMinutesLeft, "10 minutes until it’s time to stop");
-        AddWarning(soft - (replay ? 4 : 300), Reminder.FiveMinutesLeft, "5 minutes until it’s time to stop");
-        AddWarning(soft, Reminder.TimeUp, "Time to stop");
+        double buffer = hard - soft;
+        string bufferNote = buffer <= 0 ? ". No buffer — the computer will sleep at zero"
+            : ", then a " + Duration(buffer) + " buffer";
+        AddWarning(soft - (replay ? 8 : 600), Reminder.TenMinutesLeft,
+            "10 minutes until it’s time to stop" + bufferNote);
+        AddWarning(soft - (replay ? 4 : 300), Reminder.FiveMinutesLeft,
+            "5 minutes until it’s time to stop" + bufferNote);
+        AddWarning(soft, Reminder.TimeUp, buffer <= 0 ? "Time to stop"
+            : "Time to stop. Buffer time — " + SleepWarning(buffer).ToLowerInvariant());
         double overtimeNotice = soft + (replay ? 5 : 300);
         if (overtimeNotice < hard - nearSleep)
-            AddWarning(overtimeNotice, Reminder.FiveMinutesOver, SleepWarning(hard - overtimeNotice));
+            AddWarning(overtimeNotice, Reminder.FiveMinutesOver, "Buffer time. " + SleepWarning(hard - overtimeNotice));
         if (Math.Abs(hard - nearSleep - soft) > 0.01)
-            AddWarning(hard - nearSleep, Reminder.OneMinuteLeft, SleepWarning(nearSleep));
-        else
-        {
-            Warning timeUp = warnings.Find(warning => warning.Alert == Reminder.TimeUp);
-            if (timeUp != null) timeUp.Message = "Time to stop. " + SleepWarning(nearSleep);
-        }
+            AddWarning(hard - nearSleep, Reminder.OneMinuteLeft,
+                (buffer <= 0 ? "No buffer. " : "Buffer time. ") + SleepWarning(nearSleep));
         warnings.Sort((left, right) => left.At.CompareTo(right.At));
     }
 
@@ -334,13 +337,17 @@ internal sealed class SessionTimer
         warnings.Add(new Warning { At = at, Alert = alert, Message = message });
     }
 
-    private static string SleepWarning(double remaining)
+    private static string Duration(double remaining)
     {
         int seconds = (int)Math.Round(remaining);
-        string duration = seconds % 60 == 0
+        return seconds % 60 == 0
             ? (seconds / 60) + (seconds == 60 ? " minute" : " minutes")
             : seconds + (seconds == 1 ? " second" : " seconds");
-        return "The computer will sleep in " + duration;
+    }
+
+    private static string SleepWarning(double remaining)
+    {
+        return "The computer will sleep in " + Duration(remaining);
     }
 
     public void Reset(double now, bool alreadyPlaying, bool? robloxAlreadyPlaying = null)
@@ -925,12 +932,12 @@ internal sealed class TimerApp : ApplicationContext
         familyPath = settingsFolder == null ? null : Path.Combine(settingsFolder, "family-network.settings");
         bedtimePath = settingsFolder == null ? null : Path.Combine(settingsFolder, "bedtime.settings");
         bedtime = BedtimeSchedule.Load(bedtimePath);
-        bedtimeGrace = new BedtimeGrace(settingsFolder == null ? null : Path.Combine(settingsFolder, "bedtime-grace.settings"));
+        bedtimeGrace = new BedtimeGrace(settingsFolder == null ? null : Path.Combine(settingsFolder, "bedtime-grace.settings"), bedtime.BufferMinutes);
         dailyLimitPath = settingsFolder == null ? null : Path.Combine(settingsFolder, "daily-limit.settings");
         freeLanguagesPath = settingsFolder == null ? null : Path.Combine(settingsFolder, "free-languages.settings");
         freeLanguages = FreeLanguages.Load(freeLanguagesPath);
         dailyLimit = DailyLimitSettings.Load(dailyLimitPath);
-        dailyUsage = new DailyUsage(settingsFolder == null ? null : Path.Combine(settingsFolder, "daily-usage.settings"));
+        dailyUsage = new DailyUsage(settingsFolder == null ? null : Path.Combine(settingsFolder, "daily-usage.settings"), dailyLimit.BufferMinutes);
         tamperWatch = settingsFolder == null ? null : new TamperWatch(
             Path.Combine(settingsFolder, "tamper-baseline.settings"),
             new[] { "parent PIN file", "timer limits", "bedtime schedule", "daily limit",
@@ -1455,7 +1462,7 @@ internal sealed class TimerApp : ApplicationContext
             RefreshTamperBaseline("timer limits");
             bool enabledChanged = defaults.Enabled != newDefaults.Enabled;
             bool limitsChanged = defaults.StartingMinutes != newDefaults.StartingMinutes
-                || defaults.SleepAfterMinutes != newDefaults.SleepAfterMinutes;
+                || defaults.BufferMinutes != newDefaults.BufferMinutes;
             defaults = newDefaults;
             if (enabledChanged)
             {
@@ -1472,7 +1479,8 @@ internal sealed class TimerApp : ApplicationContext
                 if (speech != null) speech.SpeakAsyncCancelAll();
                 visibility.ShowNow();
             }
-            Log(defaults.Enabled ? "Default limits set to " + defaults.StartingMinutes + "/" + defaults.SleepAfterMinutes + " minutes"
+            Log(defaults.Enabled ? "Default limits set to " + defaults.StartingMinutes + " minutes + "
+                + defaults.BufferMinutes + " buffer"
                 : "Watch and play limit disabled");
         }
         catch (IOException error) { MessageBox.Show(error.Message, AppInfo.Name); }
@@ -1491,6 +1499,8 @@ internal sealed class TimerApp : ApplicationContext
             choice.Save(bedtimePath);
             RefreshTamperBaseline("bedtime schedule");
             bedtime = choice;
+            bedtimeGrace.SetBufferMinutes(bedtime.BufferMinutes);
+            limitWarnings.Remove(LimitKind.Bedtime);
         }
         catch (IOException error) { MessageBox.Show(error.Message, AppInfo.Name); }
         catch (UnauthorizedAccessException error) { MessageBox.Show(error.Message, AppInfo.Name); }
@@ -1877,7 +1887,8 @@ internal sealed class TimerApp : ApplicationContext
         if (!bedtimeActive) cutoffRetryAt = 0;
         var watch = active && trackingWatchLimit
             ? new LimitNotice(LimitKind.Session, 0, session.UntilTimeUp,
-                sessionCutoff.Pending ? sessionCutoff.UntilSleep(now) : session.SecondsUntilSleep) : null;
+                sessionCutoff.Pending ? sessionCutoff.UntilSleep(now) : session.SecondsUntilSleep,
+                sessionCutoff.Pending ? 0 : session.BufferSeconds) : null;
         if (watch == null && daily == null && bedtimeNotice != null && !bedtimeNotice.Grace && bedtimeNotice.Remaining > 600)
             bedtimeNotice = null;
         var selected = LimitNotice.Earlier(LimitNotice.Earlier(watch, bedtimeNotice), daily);
@@ -1915,10 +1926,12 @@ internal sealed class TimerApp : ApplicationContext
                     : state == PlayerState.Home ? (lastActivityWasChrome ? "Paused" : "Paused on Home")
                     : state == PlayerState.Unknown ? "Checking Roblox"
                     : session.Loading ? "Loading"
-                    : session.TimeUp ? "Time to stop"
+                    : session.TimeUp ? (session.Finished || session.BufferSeconds <= 0 ? "Time to stop"
+                        : "Buffer time — sleep in " + FormatClock((int)Math.Ceiling(session.SecondsUntilSleep)))
                     : chromePlaying ? "Watching in Chrome"
                     : freeChromeSite != "" ? "Free language — not counting" : "In experience";
             string heading = realSleepTest ? "Sleep test"
+                : session.TimeUp && !session.Finished && state == PlayerState.Playing ? "Buffer time"
                 : session.TimeUp && (state == PlayerState.Playing || session.Finished) ? "Time’s up"
                 : (chromePlaying ? ChromePlayback.DisplayName(site)
                     : state != PlayerState.Playing && lastActivityWasChrome ? "Session" : "Roblox") + "  " + FormatClock(session.SecondsRemaining);
@@ -1964,7 +1977,7 @@ internal sealed class TimerApp : ApplicationContext
 
     private LimitNotice UpdateDaily(bool active, DateTimeOffset wall, double now)
     {
-        try { return dailyUsage.Update(active && dailyLimit.Enabled, wall, now, dailyLimit.Enabled ? dailyLimit.Minutes : 0); }
+        try { return dailyUsage.Update(active && dailyLimit.Enabled, wall, now, dailyLimit.Enabled ? dailyLimit.Minutes : 0, dailyLimit.BufferMinutes); }
         catch (IOException error) { Log("Could not save daily usage: " + error.Message); }
         catch (UnauthorizedAccessException error) { Log("Could not save daily usage: " + error.Message); }
         return null;
@@ -1988,13 +2001,13 @@ internal sealed class TimerApp : ApplicationContext
         {
             var start = bedtime.UpcomingStart(wall.DateTime);
             return start.HasValue ? new LimitNotice(LimitKind.Bedtime, bedtime.Window(start.Value),
-                (start.Value - wall.DateTime).TotalSeconds, 0) : null;
+                (start.Value - wall.DateTime).TotalSeconds, 0, bedtime.BufferMinutes * 60) : null;
         }
 
         try { bedtimeGrace.Start(period, wall.UtcDateTime); }
         catch (IOException error) { Log("Could not save bedtime deadline: " + error.Message); }
         catch (UnauthorizedAccessException error) { Log("Could not save bedtime deadline: " + error.Message); }
-        return new LimitNotice(LimitKind.Bedtime, period, 0, bedtimeGrace.SecondsRemaining(wall.UtcDateTime));
+        return new LimitNotice(LimitKind.Bedtime, period, 0, bedtimeGrace.SecondsRemaining(wall.UtcDateTime), bedtime.BufferMinutes * 60);
     }
 
     private void ShowOtherLimit(IntPtr window, double now, LimitNotice limit)
@@ -2002,17 +2015,22 @@ internal sealed class TimerApp : ApplicationContext
         displayedLimit = limit;
         bool bedtimeLimit = limit.Kind == LimitKind.Bedtime;
         string name = bedtimeLimit ? "Bedtime" : "Daily limit";
-        string heading = limit.Grace ? bedtimeLimit ? "It’s bedtime" : "Daily limit reached"
+        bool hasBuffer = limit.BufferSeconds > 0;
+        string bufferNote = hasBuffer
+            ? "then a " + (int)Math.Round(limit.BufferSeconds / 60) + " minute buffer"
+            : "no buffer — sleep at zero";
+        string heading = limit.Grace && hasBuffer ? name + " buffer"
+            : limit.Grace ? bedtimeLimit ? "It’s bedtime" : "Daily limit reached"
             : name + "  " + FormatClock((int)Math.Ceiling(limit.Remaining));
         bool critical = limit.Grace && limit.Remaining <= 10;
         string message = limit.Grace ? limit.Remaining == 0 ? "Computer is going to sleep"
-            : "Computer will sleep in " + FormatClock((int)Math.Ceiling(limit.Remaining))
-            : bedtimeLimit ? "Until bedtime starts" : "Game and video time left today";
+            : "Buffer time — computer will sleep in " + FormatClock((int)Math.Ceiling(limit.Remaining))
+            : (bedtimeLimit ? "Until bedtime starts · " : "Game and video time left today · ") + bufferNote;
 
         LimitNotice previous;
         int stage = limit.WarningStage;
-        bool warn = stage > 0 && (!limitWarnings.TryGetValue(limit.Kind, out previous)
-            || previous.Window != limit.Window || previous.WarningStage < stage);
+        bool warn = limit.WarningLevel > 0 && (!limitWarnings.TryGetValue(limit.Kind, out previous)
+            || previous.Window != limit.Window || previous.WarningLevel < limit.WarningLevel);
         if (visibility.Show(now, warn || critical, warn || critical))
         {
             overlay.Display(window, heading, message, warn || limit.Grace, !critical);
@@ -2030,11 +2048,16 @@ internal sealed class TimerApp : ApplicationContext
             int minutes = (int)Math.Ceiling(limit.Remaining / 60);
             string duration = minutes + (minutes == 1 ? " minute" : " minutes");
             string reason = bedtimeLimit ? "It’s bedtime." : "The daily limit has been reached.";
-            string warning = !limit.Grace ? name + (bedtimeLimit ? " starts in " : " will be reached in ") + duration + "."
-                : reason + (limit.Remaining == 0 ? " The computer will go to sleep now."
-                    : limit.Remaining <= 10 ? " The computer will go to sleep in ten seconds."
-                    : " The computer will sleep in " + duration + " if you keep playing or watching.");
-            Reminder sound = stage == 1 ? Reminder.TenMinutesLeft : stage == 2 ? Reminder.FiveMinutesLeft
+            string warning = !limit.Grace ? name + (bedtimeLimit ? " starts in " : " will be reached in ") + duration
+                    + (hasBuffer ? ", then a " + (int)Math.Round(limit.BufferSeconds / 60) + " minute buffer."
+                        : ". No buffer — the computer will sleep at zero.")
+                : reason + (limit.Remaining == 0 ? (hasBuffer ? " Buffer time is over." : " No buffer.")
+                        + " The computer will go to sleep now."
+                    : limit.Remaining <= 10 ? " Buffer time. The computer will go to sleep in ten seconds."
+                    : " Buffer time. The computer will sleep in " + duration + " if you keep playing or watching.");
+            Reminder sound = !limit.Grace && limit.Remaining > 300 ? Reminder.TenMinutesLeft
+                : !limit.Grace && limit.Remaining > 60 ? Reminder.FiveMinutesLeft
+                : !limit.Grace ? Reminder.OneMinuteLeft
                 : stage == 3 ? Reminder.TimeUp : stage == 4 ? Reminder.FiveMinutesOver
                 : stage == 5 ? Reminder.OneMinuteLeft : Reminder.FinalCountdown;
             if (!preferences.SpeakReminders || !SpeakReminder(warning)) sounds.Alert(preferences.Sounds, sound);
@@ -2221,7 +2244,7 @@ internal static class Program
             timer.Update(PlayerState.Playing, second);
             if (timer.Alert != Reminder.None) alerts.Add(timer.Alert);
             if (timer.Event.StartsWith("Warning:")) warnings.Add(timer.Elapsed);
-            if (timer.Elapsed == 3600) zeroAtTarget = timer.SecondsRemaining == 0 && timer.TimeUp && timer.Message == "Time to stop";
+            if (timer.Elapsed == 3600) zeroAtTarget = timer.SecondsRemaining == 0 && timer.TimeUp && timer.Message.StartsWith("Time to stop. Buffer time");
             if (firstCountdown == 0 && timer.Countdown > 0) firstCountdown = timer.Countdown;
             if (timer.SleepRequested) sleeps++;
         }
@@ -2369,6 +2392,19 @@ internal static class Program
         Assert(strict.Alert == Reminder.FinalCountdown && strict.Countdown == 10, "A strict limit still has a final countdown");
         for (int tick = 51; tick <= 60; tick++) strict.Update(PlayerState.Playing, tick);
         Assert(strict.SleepRequested, "A strict limit can sleep at the soft deadline");
+        var noBuffer = new SessionTimer(0, 300, 3600, 3600);
+        noBuffer.Reset(0, true);
+        var noBufferMessages = new List<string>();
+        for (int tick = 1; tick <= 3600; tick++)
+        {
+            noBuffer.Update(PlayerState.Playing, tick);
+            if (noBuffer.Alert != Reminder.None && noBuffer.Alert != Reminder.FinalCountdown)
+                noBufferMessages.Add(noBuffer.Message);
+        }
+        Assert(noBufferMessages.Count == 3 && noBufferMessages.TrueForAll(m => m.Contains("No buffer")),
+            "Zero-buffer warnings must say there is no buffer at ten, five and one minute");
+        Assert(noBuffer.SleepRequested && noBuffer.BufferSeconds == 0,
+            "A zero buffer sleeps at the session limit");
         var changed = new SessionTimer(0, 300, 3600, 4200);
         changed.Reset(0, true);
         for (int tick = 1; tick <= 60; tick++) changed.Update(PlayerState.Playing, tick);
@@ -2396,10 +2432,15 @@ internal static class Program
         string limitsPath = log + ".test-limits";
         try
         {
-            new TimerDefaults(35, 42).Save(limitsPath);
+            File.WriteAllLines(limitsPath, new[] { "60", "70", "True" });
+            var migrated = TimerDefaults.Load(limitsPath);
+            Assert(migrated.StartingMinutes == 60 && migrated.BufferMinutes == 10 && migrated.SleepAfterMinutes == 70,
+                "An old 60/70 settings file migrates to 60 + 10 buffer");
+            new TimerDefaults(35, 7).Save(limitsPath);
             var loaded = TimerDefaults.Load(limitsPath);
-            Assert(loaded.StartingMinutes == 35 && loaded.SleepAfterMinutes == 42 && !TimerDefaults.Valid(42, 35),
-                "Persist separate validated defaults");
+            Assert(loaded.StartingMinutes == 35 && loaded.BufferMinutes == 7 && loaded.SleepAfterMinutes == 42
+                && TimerDefaults.Valid(30, 10) && !TimerDefaults.Valid(30, -1),
+                "Persist session time and buffer separately; changing session time keeps the buffer");
         }
         finally { if (File.Exists(limitsPath)) File.Delete(limitsPath); }
 

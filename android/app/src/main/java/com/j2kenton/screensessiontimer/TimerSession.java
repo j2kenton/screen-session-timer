@@ -10,7 +10,8 @@ final class TimerSession {
     static final long WARNING_MS = 10_000;
     static final long BREAK_MS = 5 * MINUTE_MS;
     static final int DEFAULT_SOFT = 60;
-    static final int DEFAULT_HARD = 70;
+    static final int DEFAULT_BUFFER = 10;
+    static final int DEFAULT_HARD = DEFAULT_SOFT + DEFAULT_BUFFER;
     static final int MAX_MINUTES = 1440;
 
     private static final long NOT_SET = -1;
@@ -36,10 +37,10 @@ final class TimerSession {
     private long hard = defaultHard;
     private int nextReminder;
 
-    void arm(int softMinutes, int hardMinutes) {
+    void arm(int softMinutes, int bufferMinutes) {
         stop();
         defaultSoft = softMinutes * MINUTE_MS;
-        defaultHard = hardMinutes * MINUTE_MS;
+        defaultHard = (softMinutes + Math.max(0, bufferMinutes)) * MINUTE_MS;
         schedule(defaultSoft, defaultHard, 0, true);
         armed = true;
     }
@@ -56,6 +57,7 @@ final class TimerSession {
     boolean isPaused() { return pausedAt != NOT_SET; }
     long softLimit() { return soft; }
     long hardLimit() { return hard; }
+    long buffer() { return Math.max(0, hard - soft); }
     long defaultSoftLimit() { return defaultSoft; }
     long defaultHardLimit() { return defaultHard; }
 
@@ -109,9 +111,9 @@ final class TimerSession {
         if (pausedAt != NOT_SET) pausedAt = now;
     }
 
-    void applyLimits(int softMinutes, int hardMinutes, long now) {
+    void applyLimits(int softMinutes, int bufferMinutes, long now) {
         defaultSoft = softMinutes * MINUTE_MS;
-        defaultHard = hardMinutes * MINUTE_MS;
+        defaultHard = (softMinutes + Math.max(0, bufferMinutes)) * MINUTE_MS;
         schedule(defaultSoft, defaultHard, elapsed(now), false);
     }
 
@@ -148,18 +150,26 @@ final class TimerSession {
         long lastMinute = hard - MINUTE_MS;
         long finalWarning = hard - WARNING_MS;
 
-        add(soft - 10 * MINUTE_MS, elapsed, finalWarning, "Ten minutes until it’s time to stop.");
-        add(soft - 5 * MINUTE_MS, elapsed, finalWarning, "Five minutes until it’s time to stop.");
+        long buffer = hard - soft;
+        String bufferNote = buffer <= 0 ? " No buffer — the phone will lock at zero."
+            : " Then a " + buffer / MINUTE_MS + " minute buffer.";
+        add(soft - 10 * MINUTE_MS, elapsed, finalWarning, "Ten minutes until it’s time to stop." + bufferNote);
+        add(soft - 5 * MINUTE_MS, elapsed, finalWarning, "Five minutes until it’s time to stop." + bufferNote);
+        if (buffer <= 0 && soft - MINUTE_MS > elapsed) {
+            add(soft - MINUTE_MS, elapsed, finalWarning,
+                    "One minute until it’s time to stop. No buffer — the phone will lock at zero.");
+        }
         if (soft < finalWarning && (soft > elapsed || (includeTimeUpNow && soft == elapsed))) {
-            String timeUp = "Time’s up. Time to stop.";
-            if (lastMinute == soft) timeUp += " The phone will lock in one minute.";
+            String timeUp = buffer <= 0 ? "Time’s up. Time to stop."
+                : "Time’s up. Buffer time — the phone will lock in " + buffer / MINUTE_MS
+                    + (buffer == MINUTE_MS ? " minute." : " minutes.");
             reminders.add(new Reminder(soft, timeUp));
         }
         if (soft + 5 * MINUTE_MS < lastMinute) {
             add(soft + 5 * MINUTE_MS, elapsed, finalWarning,
-                    "The phone will lock in " + (hard - soft - 5 * MINUTE_MS) / MINUTE_MS + " minutes.");
+                    "Buffer time. The phone will lock in " + (hard - soft - 5 * MINUTE_MS) / MINUTE_MS + " minutes.");
         }
-        if (lastMinute > soft) add(lastMinute, elapsed, finalWarning, "The phone will lock in one minute.");
+        if (lastMinute > soft) add(lastMinute, elapsed, finalWarning, "Buffer time. The phone will lock in one minute.");
         if (finalWarning >= elapsed) reminders.add(new Reminder(finalWarning, "The phone will lock in ten seconds."));
         reminders.sort(Comparator.comparingLong(reminder -> reminder.at));
     }
