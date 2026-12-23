@@ -3,7 +3,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const root = path.join(__dirname, "../chrome");
-const { watchSite, isAdvancing, normalizeLanguage, languageFromText, languageFromMetadata } = require("../chrome/playback.js");
+const { watchSite, isAdvancing, normalizeLanguage, languageFromText, languageFromMetadata, currentVideoId } = require("../chrome/playback.js");
 
 assert.equal(watchSite("https://www.youtube.com/watch?v=abc"), "youtube");
 assert.equal(watchSite("https://www.youtube.com/shorts/abc"), "youtube");
@@ -20,25 +20,70 @@ assert.equal(isAdvancing({ paused: false, readyState: 4, videoWidth: 720 }, { ad
 assert.equal(isAdvancing({ paused: true, readyState: 4, videoWidth: 720 }, { advancedAt: 1000 }, 1500), false);
 assert.equal(isAdvancing({ paused: false, readyState: 4, videoWidth: 720 }, { advancedAt: 1000 }, 3000), false);
 
-function hiddenContentTest() {
+assert.equal(normalizeLanguage("he-IL"), "he");
+assert.equal(normalizeLanguage("iw"), "he");
+assert.equal(normalizeLanguage("ES_419"), "es");
+assert.equal(normalizeLanguage("english"), "");
+assert.equal(normalizeLanguage(undefined), "");
+assert.equal(languageFromText("סרטון לילדים"), "he");
+assert.equal(languageFromText("Видео для детей"), "ru");
+assert.equal(languageFromText("Video para niños"), "", "Latin script is not guessed from text");
+assert.equal(languageFromText("Fun video אב"), "", "Two characters are not enough");
+assert.equal(currentVideoId("https://www.youtube.com/watch?v=abc123DEF_-&t=4"), "abc123DEF_-");
+assert.equal(currentVideoId("https://www.youtube.com/shorts/abc123DEF_-"), "abc123DEF_-");
+assert.equal(currentVideoId("https://www.youtube-nocookie.com/embed/abc123DEF_-?rel=0"), "abc123DEF_-");
+assert.equal(currentVideoId("https://www.youtube.com/"), "");
+assert.equal(currentVideoId("https://www.netflix.com/watch/123"), "");
+
+// Mirrors the shape of YouTube's embedded player response.
+function playerResponse(id, tracks, audioTracks) {
+  const captionTracks = tracks.map(([code, kind]) => Object.assign({
+    baseUrl: "https://www.youtube.com/api/timedtext?v=" + id + "&lang=" + code + (kind ? "&kind=" + kind : ""),
+    name: { simpleText: code + " [x]" }, vssId: (kind ? "a." : ".") + code, languageCode: code
+  }, kind ? { kind } : {}));
+  const renderer = { captionTracks };
+  if (audioTracks) renderer.audioTracks = audioTracks;
+  renderer.translationLanguages = [{ languageCode: "af" }, { languageCode: "he" }];
+  return "var ytInitialPlayerResponse = " + JSON.stringify({
+    videoDetails: { videoId: id }, captions: { playerCaptionsTracklistRenderer: renderer }
+  }).replace(/&/g, "\\u0026") + ";";
+}
+assert.equal(languageFromMetadata(playerResponse("vid000001", [["he"], ["en", "asr"]]), "vid000001"), "en",
+  "The auto-generated track is the spoken language, even when a subtitle track comes first");
+assert.equal(languageFromMetadata(playerResponse("vid000001", [["es"], ["en"]],
+  [{ captionTrackIndices: [0, 1], defaultCaptionTrackIndex: 0 }]), "vid000001"), "es");
+assert.equal(languageFromMetadata(playerResponse("vid000001", [["he"]]), "vid000001"), "he", "A lone caption track");
+assert.equal(languageFromMetadata(playerResponse("vid000001", [["he"], ["en"]]), "vid000001"), "",
+  "Several tracks with no default are unknown, and translation languages are ignored");
+assert.equal(languageFromMetadata(playerResponse("vid000001", [["he", "asr"]]), "vid000002"), "",
+  "Another video's data must not label the one playing");
+assert.equal(languageFromMetadata(playerResponse("vid000001", [["he", "asr"]])), "", "No video, no metadata");
+assert.equal(languageFromMetadata("captionTracks broken [", "vid000001"), "");
+
+async function hiddenContentTest() {
   const listeners = {};
   const sent = [];
+  const fetched = [];
+  // The page still holds the first video's data (English) after moving on.
+  const staleScript = { textContent: playerResponse("vid000001", [["en", "asr"]]) };
   const video = { paused: false, muted: true, readyState: 4, videoWidth: 720, currentTime: 0 };
   let videos = [];
   let now = 1000;
   const context = vm.createContext({
     document: {
       hidden: true,
-      title: "סרטון לילדים",
-      querySelectorAll: () => videos,
+      title: "Kids video",
+      querySelectorAll: selector => selector === "script" ? [staleScript] : videos,
       querySelector: () => null,
       addEventListener: (name, callback) => { listeners[name] = callback; }
     },
     window: { addEventListener() {} },
     chrome: { runtime: { sendMessage: async message => sent.push(message) } },
+    location: { href: "https://www.youtube.com/watch?v=vid000002", hostname: "www.youtube.com" },
+    fetch: async url => { fetched.push(url); return { ok: true, text: async () => playerResponse("vid000002", [["he", "asr"]]) }; },
     performance: { now: () => now },
     setInterval: callback => { listeners.tick = callback; },
-    isAdvancing, normalizeLanguage, languageFromText, languageFromMetadata
+    isAdvancing, normalizeLanguage, languageFromText, languageFromMetadata, currentVideoId
   });
   vm.runInContext(fs.readFileSync(path.join(root, "content.js"), "utf8"), context);
   listeners.tick();
@@ -48,11 +93,16 @@ function hiddenContentTest() {
   now += 250;
   video.currentTime = 0.25;
   listeners.timeupdate({ type: "timeupdate" });
-  assert.equal(sent.length, 1); assert.equal(sent[0].playing, true); assert.equal(sent[0].language, "he", "Advancing playback counts while muted or hidden, with its language");
+  assert.equal(sent.length, 1); assert.equal(sent[0].playing, true, "Advancing playback counts while muted or hidden");
+  assert.equal(sent[0].language, "", "The page's data for an earlier video must not label this one");
+  assert.deepEqual(fetched, ["/watch?v=vid000002"], "Look up a video the page does not describe, once");
+  await new Promise(resolve => setImmediate(resolve));
   now += 750;
   video.currentTime = 1;
   listeners.timeupdate({ type: "timeupdate" });
   assert.equal(sent.length, 2, "Media events should sustain hidden playback without timer ticks");
+  assert.equal(sent[1].language, "he", "The fetched watch page gives this video's language");
+  assert.equal(fetched.length, 1, "One lookup per video");
   video.paused = true;
   listeners.pause({ type: "pause" });
   assert.equal(sent.at(-1).playing, false, "Pausing should send an immediate stop");
@@ -116,8 +166,7 @@ async function workerTest() {
   assert.equal(sent.at(-1).length, 0);
 }
 
-hiddenContentTest();
-workerTest().then(() => console.log("PASSED: YouTube inline playback, idle thumbnails, foreground and background playback, pause, call exclusion, expiry, and language detection."), error => {
+hiddenContentTest().then(workerTest).then(() => console.log("PASSED: YouTube inline playback, idle thumbnails, foreground and background playback, pause, call exclusion, expiry, and language detection."), error => {
   console.error(error);
   process.exitCode = 1;
 });
