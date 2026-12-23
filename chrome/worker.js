@@ -4,46 +4,59 @@ const host = "com.roblox_session_timer.chrome";
 const frames = new Map();
 let nativePort;
 let retryAfter = 0;
-let previousSite;
+let previousKey;
 let generation = 0;
 
-function send(site) {
-  if (!nativePort && !site) return;
+// Every playing frame is reported with its detected language ("" when
+// unknown). The desktop app decides which languages are free; if any
+// playing video is not in a free language, the timer counts.
+function send(entries) {
+  const key = entries.map(entry => entry.site + "|" + entry.language).join(",");
+  if (!nativePort && !entries.length) return;
   if (!nativePort && Date.now() >= retryAfter) {
     nativePort = chrome.runtime.connectNative(host);
     nativePort.onDisconnect.addListener(() => {
       void chrome.runtime.lastError;
       nativePort = undefined;
-      previousSite = undefined;
+      previousKey = undefined;
       retryAfter = Date.now() + 3000;
     });
   }
-  if (nativePort && (site || site !== previousSite)) {
-    nativePort.postMessage({ site });
-    previousSite = site;
+  if (nativePort && (entries.length || key !== previousKey)) {
+    nativePort.postMessage({ site: entries.length ? entries[0].site : "", entries });
+    previousKey = key;
   }
 }
 
 async function update() {
   const current = ++generation;
   const cutoff = Date.now() - 2500;
-  const activeTabs = new Set();
+  const active = [];
   for (const [id, entry] of frames) {
     if (entry.seen < cutoff) frames.delete(id);
-    else activeTabs.add(entry.tab);
+    else active.push(entry);
   }
-  const sites = await Promise.all(Array.from(activeTabs, async id => {
-    try { return watchSite((await chrome.tabs.get(id)).url); }
-    catch { return ""; }
+  const entries = [];
+  const seen = new Set();
+  await Promise.all(active.map(async entry => {
+    let site = "";
+    try { site = watchSite((await chrome.tabs.get(entry.tab)).url); }
+    catch { site = ""; }
+    if (!site) return;
+    const language = normalizeLanguage(entry.language);
+    const key = site + "|" + language;
+    if (seen.has(key)) return;
+    seen.add(key);
+    entries.push({ site, language });
   }));
-  // Keep the existing label when several eligible videos are playing.
-  if (generation === current) send(previousSite && sites.includes(previousSite) ? previousSite : sites.find(Boolean) || "");
+  entries.sort((a, b) => (a.site + a.language).localeCompare(b.site + b.language));
+  if (generation === current) send(entries);
 }
 
 chrome.runtime.onMessage.addListener((message, sender) => {
   if (message.type !== "playback" || typeof message.playing !== "boolean" || !sender.tab) return;
   const key = sender.tab.id + ":" + sender.frameId;
-  if (message.playing) frames.set(key, { tab: sender.tab.id, seen: Date.now() });
+  if (message.playing) frames.set(key, { tab: sender.tab.id, seen: Date.now(), language: message.language || "" });
   else frames.delete(key);
   void update();
 });

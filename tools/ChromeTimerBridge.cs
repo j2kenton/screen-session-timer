@@ -33,15 +33,39 @@ internal static class ChromeTimerBridge
             try
             {
                 var message = json.DeserializeObject(Encoding.UTF8.GetString(bytes)) as Dictionary<string, object>;
+                if (message == null) continue;
+                var lines = new List<string>();
                 object value;
-                if (message == null || !message.TryGetValue("site", out value)) continue;
-                string site = value as string;
-                if (site == "") Clear(output);
-                else if (ChromePlayback.IsSupported(site))
+                // JavaScriptSerializer returns JSON arrays as object[], so accept any list.
+                if (message.TryGetValue("entries", out value) && value is System.Collections.IList)
+                {
+                    foreach (object item in (System.Collections.IList)value)
+                    {
+                        var entry = item as Dictionary<string, object>;
+                        object siteValue, languageValue;
+                        if (entry == null || !entry.TryGetValue("site", out siteValue)) continue;
+                        string entrySite = siteValue as string;
+                        if (!ChromePlayback.IsSupported(entrySite)) continue;
+                        string language = entry.TryGetValue("language", out languageValue)
+                            ? ChromePlayback.NormalizeLanguage(languageValue as string) : "";
+                        lines.Add(language == "" ? entrySite : entrySite + "|" + language);
+                    }
+                }
+                else if (message.TryGetValue("site", out value))
+                {
+                    // Older extensions send one site; "" means stopped, and an
+                    // unfamiliar site is ignored rather than clearing playback.
+                    string site = value as string;
+                    if (ChromePlayback.IsSupported(site)) lines.Add(site);
+                    else if (site != "") continue;
+                }
+                else continue;
+                if (lines.Count == 0) Clear(output);
+                else
                 {
                     Directory.CreateDirectory(Path.GetDirectoryName(output));
                     string pending = output + ".tmp";
-                    File.WriteAllText(pending, site);
+                    File.WriteAllLines(pending, lines.ToArray());
                     if (File.Exists(output)) File.Replace(pending, output, null);
                     else File.Move(pending, output);
                 }

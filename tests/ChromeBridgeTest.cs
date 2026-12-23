@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Collections.Generic;
 using System.Text;
 
 internal static class ChromeBridgeTest
@@ -21,7 +22,19 @@ internal static class ChromeBridgeTest
             Assert(ChromePlayback.Read(folder, DateTime.UtcNow) == "", "Expire an abandoned heartbeat");
             Send(file, "{\"site\":\"\"}");
             Assert(!File.Exists(file), "Clear paused playback");
-            Console.WriteLine("PASSED: native messaging, allowed sites, pause, and heartbeat expiry.");
+            var free = new HashSet<string> { "he" };
+            Send(file, "{\"site\":\"youtube\",\"entries\":[{\"site\":\"youtube\",\"language\":\"he-IL\"}]}");
+            var state = ChromePlayback.Read(folder, DateTime.UtcNow, free);
+            Assert(state.Counted == "" && state.Free == "youtube" && state.FreeLanguage == "he",
+                "Free-language playback does not count");
+            Assert(ChromePlayback.Read(folder, DateTime.UtcNow, null).Counted == "youtube",
+                "Same playback counts while free languages are off");
+            Send(file, "{\"entries\":[{\"site\":\"youtube\",\"language\":\"he\"},{\"site\":\"netflix\",\"language\":\"\"}]}");
+            Assert(ChromePlayback.Read(folder, DateTime.UtcNow, free).Counted == "netflix",
+                "A counted video wins over a free-language one");
+            Send(file, "{\"entries\":[]}");
+            Assert(!File.Exists(file), "Clear when nothing is playing");
+            Console.WriteLine("PASSED: native messaging, allowed sites, pause, heartbeat expiry, and free languages.");
             return 0;
         }
         catch (Exception error) { Console.Error.WriteLine(error); return 1; }

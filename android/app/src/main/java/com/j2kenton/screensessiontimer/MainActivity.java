@@ -66,6 +66,9 @@ public class MainActivity extends Activity {
     private Button parentControls;
     private Button finishUpdate;
     private boolean awaitingInstallSettings;
+    // True while Parent controls is open: the screen lock is confirmed once,
+    // when it opens, and not again until it is closed.
+    private boolean parentSession;
     private TimerPreferences preferences;
 
     @Override protected void onCreate(Bundle state) {
@@ -208,13 +211,14 @@ public class MainActivity extends Activity {
         }
         TimerService service = TimerService.connected();
         if (service != null && service.sessionExpired() && !requireScreenLock()) return;
+        parentSession = true;
         showParentControls();
     }
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode != CONFIRM_PARENT) return;
-        if (resultCode == RESULT_OK) showParentControls();
+        if (resultCode == RESULT_OK) { parentSession = true; showParentControls(); }
         else if (this instanceof OverlayControls) finish();
     }
 
@@ -231,31 +235,42 @@ public class MainActivity extends Activity {
         else localChoices = new String[] { "Disable timer", "Bedtime schedule", "Daily limit", "Limits and countdown", "Choose additional apps",
                 "Start new turn", "Run one-minute test" };
         List<String> entries = new ArrayList<>(Arrays.asList(localChoices));
+        entries.add("Free languages");
         entries.add("Family network");
         entries.add("Automatic updates");
         if (FamilyNetwork.Link.load(this) != null) entries.add("Set time remaining on another device");
+        entries.add("Close parent controls");
         String[] choices = entries.toArray(new String[0]);
         AlertDialog.Builder menu = new AlertDialog.Builder(this).setTitle("Parent controls").setItems(choices, (dialog, which) -> {
             switch (choices[which]) {
                 case "Disable timer": if (requireScreenLock()) editTrackingDisable(); break;
-                case "Enable timer now": if (requireScreenLock()) setTrackingDisabledUntil(0); break;
+                case "Enable timer now":
+                    if (requireScreenLock()) { setTrackingDisabledUntil(0); showParentControls(); }
+                    break;
                 case "Bedtime schedule": editBedtime(); break;
                 case "Daily limit": editDailyLimit(); break;
                 case "Limits and countdown": editDefaults(); break;
                 case "Choose additional apps": chooseApps(); break;
                 case "Set time remaining": editRemaining(service); break;
+                case "Free languages": showFreeLanguages(); break;
+                case "Close parent controls":
+                    parentSession = false;
+                    if (this instanceof OverlayControls) finish();
+                    break;
                 case "Family network": if (requireScreenLock()) editFamily(); break;
                 case "Automatic updates": if (requireScreenLock()) editAutomaticUpdates(); break;
                 case "Set time remaining on another device": if (requireScreenLock()) findFamilyDevices(); break;
-                case "Start new turn": startSession(false); break;
-                case "End session": service.stop(); render(); break;
-                case "Run one-minute test": startSession(true); break;
+                case "Start new turn": startSession(false); showParentControls(); break;
+                case "End session": service.stop(); render(); showParentControls(); break;
+                case "Run one-minute test": startSession(true); showParentControls(); break;
                 default: break;
             }
         });
         if (this instanceof OverlayControls)
-            menu.setNegativeButton("Back to game or video", (dialog, which) -> finish())
-                    .setOnCancelListener(dialog -> finish());
+            menu.setNegativeButton("Back to game or video", (dialog, which) -> { parentSession = false; finish(); })
+                    .setOnCancelListener(dialog -> { parentSession = false; finish(); });
+        // Leaving the menu with Back or a tap outside closes Parent controls too.
+        else menu.setOnCancelListener(dialog -> parentSession = false);
         menu.show();
     }
 
@@ -479,7 +494,7 @@ public class MainActivity extends Activity {
     private void editFamilyRemaining(FamilyNetwork.Link link, FamilyNetwork.Device device) {
         LinearLayout form = settingsForm();
         EditText minutes = minutesField(form, "Minutes left in the current turn", 15);
-        AlertDialog dialog = settingsDialog(device.name, form, "Apply");
+        AlertDialog dialog = settingsDialog(device.name, form, "Apply", false);
         Button apply = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
         apply.setOnClickListener(view -> {
             int amount = readMinutes(minutes, 0);
@@ -731,10 +746,31 @@ public class MainActivity extends Activity {
     }
 
     private AlertDialog settingsDialog(String title, LinearLayout form, String positive) {
+        return settingsDialog(title, form, positive, true);
+    }
+
+    private AlertDialog settingsDialog(String title, LinearLayout form, String positive, boolean returnToPanel) {
         ScrollView scroll = new ScrollView(this);
         scroll.addView(form);
-        return new AlertDialog.Builder(this).setTitle(title).setView(scroll)
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(title).setView(scroll)
                 .setPositiveButton(positive, null).setNegativeButton("Cancel", null).show();
+        // Back to Parent controls afterwards, without confirming the screen
+        // lock again. Family dialogs chain into each other, so they opt out.
+        if (returnToPanel && parentSession && !title.equals("Family network")
+                && !title.equals("Rename this device") && !title.equals("Update family passphrase"))
+            dialog.setOnDismissListener(dismissed -> { if (parentSession) showParentControls(); });
+        return dialog;
+    }
+
+    private void showFreeLanguages() {
+        new AlertDialog.Builder(this).setTitle("Free languages")
+                .setMessage("Free languages are set on Windows, in Parent control panel \u2192 Free languages, "
+                        + "where the Chrome extension can tell which language a video is in.\n\n"
+                        + "On Android the timer only knows which app is in the foreground, not the language "
+                        + "of a video inside it, so videos here always count.")
+                .setPositiveButton("OK", null)
+                .setOnDismissListener(dismissed -> { if (parentSession) showParentControls(); })
+                .show();
     }
 
     private EditText minutesField(LinearLayout form, String label, int value) {
@@ -777,6 +813,7 @@ public class MainActivity extends Activity {
                 })
                 .setPositiveButton("Save", (dialog, which) -> tracked.saveExtras(selected))
                 .setNegativeButton("Cancel", null)
+                .setOnDismissListener(dismissed -> { if (parentSession) showParentControls(); })
                 .show();
     }
 

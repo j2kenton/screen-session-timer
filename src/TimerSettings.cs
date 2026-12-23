@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
@@ -199,6 +200,42 @@ internal static class TimerSettingsDialog
                 }
                 result = enabled.Checked ? new TimerDefaults((int)starting.Value, (int)sleep.Value)
                     : new TimerDefaults(defaults.StartingMinutes, defaults.SleepAfterMinutes, false);
+                form.DialogResult = DialogResult.OK;
+            }, top: 210);
+            form.ShowDialog();
+            return result;
+        }
+    }
+
+    public static FreeLanguages FreeLanguagesDialog(FreeLanguages current)
+    {
+        using (var form = Create("Free languages",
+            "Videos in these languages do not count against the timer. "
+            + "Enter language codes separated by commas, such as he for Hebrew or es for Spanish."))
+        {
+            form.ClientSize = new Size(DialogWidth, 264);
+            var enabled = new CheckBox { Text = "Enable free languages", Checked = current.Enabled,
+                Left = 16, Top = 62, Width = ContentWidth, Height = 30 };
+            form.Controls.Add(enabled);
+            form.Controls.Add(new Label { Text = "Language codes", Left = 16, Top = 107, Width = 222, Height = 30 });
+            var codes = new TextBox { AccessibleName = "Language codes", Left = 253, Top = 103, Width = 151,
+                Text = String.Join(", ", current.Codes.ToArray()) };
+            form.Controls.Add(codes);
+            var note = new Label { Left = 16, Top = 145, Width = ContentWidth, Height = 58,
+                Text = "Applies to Chrome videos where the language can be detected. "
+                    + "If the language is unknown, the video counts as usual." };
+            form.Controls.Add(note);
+            codes.Enabled = enabled.Checked;
+            enabled.CheckedChanged += delegate { codes.Enabled = enabled.Checked; };
+            FreeLanguages result = null;
+            AddButtons(form, delegate {
+                var parsed = FreeLanguages.Parse(codes.Text);
+                if (enabled.Checked && parsed.Count == 0)
+                {
+                    MessageBox.Show(form, "Enter at least one language code, such as he for Hebrew.");
+                    return;
+                }
+                result = new FreeLanguages(enabled.Checked, parsed);
                 form.DialogResult = DialogResult.OK;
             }, top: 210);
             form.ShowDialog();
@@ -455,5 +492,58 @@ internal sealed class TrackingDisable
             else File.Move(pending, path);
         }
         until = value;
+    }
+}
+
+internal sealed class FreeLanguages
+{
+    public readonly bool Enabled;
+    public readonly List<string> Codes;
+
+    public FreeLanguages(bool enabled, List<string> codes)
+    {
+        Enabled = enabled;
+        Codes = codes ?? new List<string>();
+    }
+
+    // The set the playback reader checks; empty while the feature is off.
+    public HashSet<string> ActiveCodes()
+    {
+        return Enabled ? new HashSet<string>(Codes) : new HashSet<string>();
+    }
+
+    public static List<string> Parse(string text)
+    {
+        var codes = new List<string>();
+        if (text == null) return codes;
+        foreach (string part in text.Split(',', ';', ' ', '\t'))
+        {
+            string code = ChromePlayback.NormalizeLanguage(part);
+            if (code != "" && !codes.Contains(code)) codes.Add(code);
+        }
+        return codes;
+    }
+
+    public static FreeLanguages Load(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                string[] lines = File.ReadAllLines(path);
+                bool enabled;
+                if (lines.Length >= 1 && Boolean.TryParse(lines[0], out enabled))
+                    return new FreeLanguages(enabled, Parse(lines.Length > 1 ? lines[1] : ""));
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        return new FreeLanguages(false, new List<string>());
+    }
+
+    public void Save(string path)
+    {
+        if (path != null) DailyUsage.Write(path, new[] {
+            Enabled.ToString(), String.Join(",", Codes.ToArray()) });
     }
 }
