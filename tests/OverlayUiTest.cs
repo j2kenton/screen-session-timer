@@ -101,6 +101,8 @@ internal static class OverlayUiTest
         Check(LanguageCatalog.ForCode("he").EnglishName == "Hebrew"
             && LanguageCatalog.ForCode("zz").ToString().Contains("zz"),
             "Saved codes should show as languages, and unknown codes should survive.");
+        Check(LanguageCatalog.All().All(option => option.Code != "iv" && option.EnglishName.IndexOf("Invariant") < 0),
+            "The invariant culture is not a language to pick.");
         Exception failure = null;
         using (var automation = new Timer { Interval = 80 })
         {

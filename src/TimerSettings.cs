@@ -252,7 +252,7 @@ internal static class TimerSettingsDialog
             "Videos in these languages do not count against the session or daily limit, but bedtime still applies. "
             + "Start typing a language name or code, then choose a suggestion.", 80))
         {
-            form.ClientSize = new Size(DialogWidth, 430);
+            form.ClientSize = new Size(DialogWidth, 444);
             var enabled = new CheckBox { Text = "Enable free languages", Checked = current.Enabled,
                 Left = 16, Top = 98, Width = ContentWidth, Height = 30 };
             form.Controls.Add(enabled);
@@ -275,7 +275,7 @@ internal static class TimerSettingsDialog
                 Left = 316, Top = 285, Width = 88, Height = 30 };
             form.Controls.AddRange(new Control[] { picker, add });
 
-            var note = new Label { Left = 16, Top = 324, Width = ContentWidth, Height = 44,
+            var note = new Label { Left = 16, Top = 324, Width = ContentWidth, Height = 58,
                 Text = "Applies to Chrome videos where the language can be detected. "
                     + "If the language is unknown, the video counts as usual." };
             form.Controls.Add(note);
@@ -304,7 +304,14 @@ internal static class TimerSettingsDialog
                     picker.SelectionStart = Math.Min(caret, picker.Text.Length);
                     picker.SelectionLength = 0;
                     if (picker.Focused && text.Trim() != "" && picker.Items.Count > 0 && !picker.DroppedDown)
+                    {
+                        // Opening the list selects the typed text, so the next
+                        // keystroke would replace it; put the caret back.
                         picker.DroppedDown = true;
+                        picker.SelectionStart = Math.Min(caret, picker.Text.Length);
+                        picker.SelectionLength = 0;
+                        Cursor.Current = Cursors.Default;
+                    }
                     else if (picker.Items.Count == 0 && picker.DroppedDown)
                         picker.DroppedDown = false;
                 }
@@ -342,12 +349,22 @@ internal static class TimerSettingsDialog
             picker.TextChanged += delegate { refreshSuggestions(); };
             picker.SelectionChangeCommitted += delegate { addLanguage(picker.SelectedItem as LanguageOption); };
             picker.KeyDown += delegate(object sender, KeyEventArgs e) {
-                if (e.KeyCode == Keys.Enter && !picker.DroppedDown)
+                // With the list open and nothing highlighted, Enter would only
+                // close the list; add what was typed instead.
+                if (e.KeyCode == Keys.Enter && (!picker.DroppedDown || picker.SelectedIndex < 0))
                 {
                     e.Handled = true;
                     e.SuppressKeyPress = true;
+                    picker.DroppedDown = false;
                     addTyped();
                 }
+            };
+            // The form's Apply button would take Enter from the picker, saving
+            // and closing the dialog, so Enter adds a language while typing.
+            // With nothing typed, Enter still applies.
+            picker.PreviewKeyDown += delegate(object sender, PreviewKeyDownEventArgs e) {
+                if (e.KeyCode == Keys.Enter && (picker.DroppedDown || picker.Text.Trim() != ""))
+                    e.IsInputKey = true;
             };
             add.Click += delegate {
                 if (picker.Text.Trim() == "")
@@ -392,7 +409,7 @@ internal static class TimerSettingsDialog
                 }
                 result = new FreeLanguages(enabled.Checked, codes);
                 form.DialogResult = DialogResult.OK;
-            }, top: 376);
+            }, top: 390);
             form.ShowDialog();
             return result;
         }
@@ -770,6 +787,7 @@ internal static class LanguageCatalog
         var byCode = new Dictionary<string, LanguageOption>();
         foreach (var culture in CultureInfo.GetCultures(CultureTypes.NeutralCultures))
         {
+            if (culture.Name == "") continue; // the invariant culture, not a language
             string code = ChromePlayback.NormalizeLanguage(culture.TwoLetterISOLanguageName);
             if (code == "" || byCode.ContainsKey(code)) continue;
             byCode[code] = new LanguageOption(code, culture.EnglishName, culture.NativeName);
