@@ -77,6 +77,9 @@ public final class TimerService extends AccessibilityService {
     private KeyguardManager keyguard;
     private ForegroundApp foreground;
     private boolean cutoffWarningShown;
+    // A parent stopped this device from another family device: lock even
+    // though no tracked app is in the foreground, and say so.
+    private boolean remoteStop;
     private final EnumMap<LimitNotice.Kind, LimitNotice> limitWarnings = new EnumMap<>(LimitNotice.Kind.class);
     private boolean showingOtherLimit;
     private long cutoffRetryAt;
@@ -283,7 +286,8 @@ public final class TimerService extends AccessibilityService {
             familyNetwork = null;
             if (link == null) return;
             try {
-                familyNetwork = new FamilyNetwork(link, minutes -> applyFamilyTime(link, minutes), () -> readFamilyStatus(link));
+                familyNetwork = new FamilyNetwork(link, minutes -> applyFamilyTime(link, minutes),
+                        () -> readFamilyStatus(link), () -> applyFamilyStop(link));
             } catch (Exception error) {
                 android.util.Log.w("ScreenSessionTimer", "Family network unavailable", error);
                 handler.post(() -> {
@@ -333,12 +337,51 @@ public final class TimerService extends AccessibilityService {
         }
     }
 
+    /**
+     * Immediate cutoff from another family device, authorised by the same
+     * family passphrase proof as setting time. The current turn (if any)
+     * expires at once, buffer included, and the phone locks after a few
+     * seconds' notice even if no tracked app is in the foreground. An idle
+     * or disabled device simply locks once and stays idle or disabled.
+     * Nothing is queued: an unreachable device never receives a stale stop.
+     */
+    private String applyFamilyStop(FamilyNetwork.Link link) {
+        FutureTask<String> task = new FutureTask<>(() -> {
+            if (connected != this || familyLink != link) return "UNAVAILABLE";
+            long now = SystemClock.elapsedRealtime();
+            boolean hadTurn = session.isArmed() && preferences.watchLimit()
+                    && !TimerPreferences.isDisabled(preferences.disabledUntil(), System.currentTimeMillis());
+            if (hadTurn) session.expire(now);
+            sessionCutoff.start(now, 3_000);
+            remoteStop = true;
+            cutoffWarningShown = true;
+            if (preferences.spoken()) spoken.prepare();
+            postReminder("Stopped by a parent. The phone will lock now.");
+            persistSession(true);
+            android.util.Log.i("ScreenSessionTimer", hadTurn
+                    ? "Parent stopped this device from another family device. Turn expired; locking now."
+                    : "Parent stopped this device from another family device. Locking now.");
+            handler.post(updateTimer);
+            return "APPLIED";
+        });
+        handler.post(task);
+        try { return task.get(2200, TimeUnit.MILLISECONDS); }
+        catch (InterruptedException stopped) {
+            task.cancel(false);
+            Thread.currentThread().interrupt();
+            return "UNAVAILABLE";
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException unavailable) {
+            task.cancel(false);
+            return "UNAVAILABLE";
+        }
+    }
+
     void sessionLimitsChanged() {
         if (session.isArmed()) {
             long now = SystemClock.elapsedRealtime();
             spoken.stop();
             session.applyLimits(preferences.soft(), preferences.sessionBuffer(), now);
-            if (session.lockRemaining(now) > 0) sessionCutoff.clear();
+            if (session.lockRemaining(now) > 0) { sessionCutoff.clear(); remoteStop = false; }
             persistSession(true);
         }
         settingsChanged();
@@ -354,7 +397,7 @@ public final class TimerService extends AccessibilityService {
         spoken.stop();
         long now = SystemClock.elapsedRealtime();
         session.setRemaining(minutes, now);
-        if (session.lockRemaining(now) > 0) sessionCutoff.clear();
+        if (session.lockRemaining(now) > 0) { sessionCutoff.clear(); remoteStop = false; }
         persistSession(true);
         overlay.restore();
     }
@@ -373,6 +416,7 @@ public final class TimerService extends AccessibilityService {
     private void clearSession() {
         session.stop();
         sessionCutoff.clear();
+        remoteStop = false;
         cutoffWarningShown = false;
         if (preferences != null) preferences.clearSession();
         lastSessionSaveAt = -5_000;
@@ -423,6 +467,24 @@ public final class TimerService extends AccessibilityService {
         long now = SystemClock.elapsedRealtime();
         LocalDateTime localNow = LocalDateTime.now();
         adjustClockChange(wallTime, now, localNow);
+        if (remoteStop && sessionCutoff.pending()) {
+            boolean visible = power.isInteractive() && !keyguard.isKeyguardLocked();
+            if (sessionCutoff.observe(now, visible, keyguard.isDeviceSecure(), keyguard.isDeviceLocked())) {
+                clearSession();
+                schedulePoll(power.isInteractive(), -1);
+                return;
+            }
+            if (!visible) foreground.clearWindows();
+            boolean active = false;
+            if (visible) {
+                for (String app : foreground.read()) {
+                    if (tracked.contains(app)) { active = true; break; }
+                }
+            }
+            updateDaily(active, localNow, wallTime, now);
+            showSessionCutoff(now, power.isInteractive(), false);
+            return;
+        }
         long disabledUntil = preferences.disabledUntil();
         if (TimerPreferences.isDisabled(disabledUntil, wallTime)) {
             updateDaily(false, localNow, wallTime, now);
@@ -520,18 +582,23 @@ public final class TimerService extends AccessibilityService {
     }
 
     private void showSessionCutoff(long now, boolean interactive, boolean active) {
-        long remaining = active ? sessionCutoff.remaining(now) : 0;
-        boolean reminder = active && remaining > 0 && !cutoffWarningShown;
+        boolean visible = interactive && !keyguard.isKeyguardLocked();
+        boolean force = remoteStop && visible;
+        boolean effective = active || force;
+        long remaining = effective ? sessionCutoff.remaining(now) : 0;
+        boolean reminder = effective && remaining > 0 && !cutoffWarningShown;
         if (reminder) {
             cutoffWarningShown = true;
-            postReminder("Time’s up. Use Parent controls to start a new turn. The phone will lock if you keep watching or playing.");
+            postReminder(remoteStop ? "Stopped by a parent. The phone will lock now."
+                    : "Time’s up. Use Parent controls to start a new turn. The phone will lock if you keep watching or playing.");
         }
-        if (active && preferences.overlay()) {
-            overlay.show("Time’s up · " + TimerSession.format(remaining) + " to lock", true,
+        if (effective && preferences.overlay()) {
+            overlay.show((remoteStop ? "Stopped by a parent · " : "Time’s up · ")
+                    + TimerSession.format(remaining) + " to lock", true,
                     reminder, remaining <= TimerSession.WARNING_MS);
         } else overlay.hide();
         showCountdown(now, remaining, true, Countdown.SESSION_CUTOFF);
-        if (active && remaining == 0) {
+        if (effective && remaining == 0) {
             sessionCutoff.lockRequested(now, performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN));
             cutoffWarningShown = false;
         }
