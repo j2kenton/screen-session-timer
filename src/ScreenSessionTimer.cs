@@ -1357,8 +1357,11 @@ internal sealed class TimerApp : ApplicationContext
         }
         var wall = DateTimeOffset.Now;
         bool active = state == PlayerState.Playing;
+        // Free-language videos do not count against the session or daily limit,
+        // but bedtime still applies to them.
+        bool bedtimeActive = BedtimeApplies(active, playback, screenLocked);
         var daily = UpdateDaily(active, wall, now);
-        var bedtimeNotice = GetBedtimeNotice(active, wall);
+        var bedtimeNotice = GetBedtimeNotice(bedtimeActive, wall);
         bool trackingWatchLimit = defaults.Enabled && nextTurn.CanTrack(state);
         if (trackingWatchLimit && !sessionCutoff.Pending)
         {
@@ -1370,7 +1373,7 @@ internal sealed class TimerApp : ApplicationContext
                 Log("Session sleep cutoff reached");
             }
         }
-        if (!active) cutoffRetryAt = 0;
+        if (!bedtimeActive) cutoffRetryAt = 0;
         var watch = active && trackingWatchLimit
             ? new LimitNotice(LimitKind.Session, 0, session.UntilTimeUp,
                 sessionCutoff.Pending ? sessionCutoff.UntilSleep(now) : session.SecondsUntilSleep) : null;
@@ -1464,6 +1467,11 @@ internal sealed class TimerApp : ApplicationContext
         catch (IOException error) { Log("Could not save daily usage: " + error.Message); }
         catch (UnauthorizedAccessException error) { Log("Could not save daily usage: " + error.Message); }
         return null;
+    }
+
+    internal static bool BedtimeApplies(bool active, ChromePlaybackState playback, bool screenLocked)
+    {
+        return active || (!screenLocked && playback != null && playback.Free != "");
     }
 
     private LimitNotice GetBedtimeNotice(bool active, DateTimeOffset wall)
@@ -1652,6 +1660,11 @@ internal static class Program
         var timer = new SessionTimer(30, 300, 3600, 4200);
         timer.Update(PlayerState.Home, 0);
         Assert(timer.SecondsRemaining == 3600 && !timer.TimeUp, "The countdown begins at 60:00");
+        var freeVideo = new ChromePlaybackState { Free = "youtube", FreeLanguage = "he" };
+        Assert(TimerApp.BedtimeApplies(false, freeVideo, false), "Bedtime still applies to a free-language video");
+        Assert(!TimerApp.BedtimeApplies(false, freeVideo, true), "A locked screen stops bedtime tracking");
+        Assert(!TimerApp.BedtimeApplies(false, new ChromePlaybackState(), false), "Nothing playing, no bedtime");
+        Assert(TimerApp.BedtimeApplies(true, new ChromePlaybackState(), false), "Counted activity keeps bedtime");
         timer.Update(PlayerState.Playing, 1);
         for (int second = 2; second <= 30; second++) timer.Update(PlayerState.Playing, second);
         Assert(timer.Loading && timer.Elapsed == 0 && timer.SecondsRemaining == 3600, "Loading must be free");

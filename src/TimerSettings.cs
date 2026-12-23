@@ -210,7 +210,7 @@ internal static class TimerSettingsDialog
     public static FreeLanguages FreeLanguagesDialog(FreeLanguages current)
     {
         using (var form = Create("Free languages",
-            "Videos in these languages do not count against the timer. "
+            "Videos in these languages do not count against the session or daily limit, but bedtime still applies. "
             + "Enter language codes separated by commas, such as he for Hebrew or es for Spanish."))
         {
             form.ClientSize = new Size(DialogWidth, 264);
