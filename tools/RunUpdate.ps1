@@ -9,6 +9,18 @@ $scratch = if ($BuildFromSource) {
     Join-Path ([IO.Path]::GetTempPath()) ('ScreenSessionTimer-' + [Guid]::NewGuid().ToString('N'))
 } else { $PSScriptRoot }
 
+# Record every update-check outcome where a parent can find it: the usage
+# log (events.log) and update-status.txt, which the control panel shows
+# next to the installed version. A check that finds nothing newer, waits,
+# or fails must not look like nothing happened.
+function Write-UpdateStatus([string]$Message) {
+    $folder = Join-Path $env:LOCALAPPDATA 'RobloxTimerMvp'
+    if (!(Test-Path -LiteralPath $folder)) { return }
+    $line = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') $Message"
+    try { [IO.File]::WriteAllText((Join-Path $folder 'update-status.txt'), $line) } catch { }
+    try { Add-Content -LiteralPath (Join-Path $folder 'events.log') -Value $line } catch { }
+}
+
 function Copy-UpdateFile([string]$Source, [string]$Target) {
     $parent = [IO.Path]::GetDirectoryName($Target)
     [IO.Directory]::CreateDirectory($parent) | Out-Null
@@ -98,12 +110,16 @@ function Get-Sha256([string]$Path) {
 
 function Get-PublishedFiles([string]$Application) {
     Write-Host 'Checking for the latest Windows release...'
+    Write-UpdateStatus 'Update check started.'
     $headers = @{ 'User-Agent' = 'Screen Session Timer Windows Updater'; Accept = 'application/vnd.github+json' }
     $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$repository/releases/latest" -Headers $headers -TimeoutSec 45
     if ($AutomaticToken) {
         if ($release.tag_name -notmatch '^v(\d+\.\d+\.\d+)$') { throw 'The Windows release needs a numeric version tag.' }
         $releaseVersion = [version]($Matches[1] + '.0')
-        if ($releaseVersion -le [Reflection.AssemblyName]::GetAssemblyName($Application).Version) { return }
+        if ($releaseVersion -le [Reflection.AssemblyName]::GetAssemblyName($Application).Version) {
+            Write-UpdateStatus "Up to date: installed $([Reflection.AssemblyName]::GetAssemblyName($Application).Version.ToString(3)), latest release $($release.tag_name) is not newer."
+            return
+        }
     }
     $asset = @($release.assets | Where-Object { $_.name -eq $assetName })
     if ($asset.Count -ne 1 -or $asset[0].digest -notmatch '^sha256:([0-9a-f]{64})$' -or
@@ -113,6 +129,7 @@ function Get-PublishedFiles([string]$Application) {
     $expected = $asset[0].digest.Substring(7)
     $zip = Join-Path $scratch 'release.zip'
     Invoke-WebRequest -UseBasicParsing -Uri $asset[0].browser_download_url -OutFile $zip -TimeoutSec 90
+    Write-UpdateStatus "Update downloaded ($($release.tag_name)); installing it."
     if ((Get-Sha256 $zip) -ine $expected) {
         throw 'The downloaded ZIP did not match the checksum published by GitHub.'
     }
@@ -248,12 +265,16 @@ function Invoke-Update {
             $expectedHead = git -C $parent rev-parse HEAD
             if ($LASTEXITCODE) { throw 'Git could not read the current revision.' }
             $revision = Get-OfficialRevision $parent $expectedHead
-            if (!$revision) { return }
+            if (!$revision) { Write-UpdateStatus 'Up to date: this checkout is at the latest official revision.'; return }
         }
     } else {
         $stage = Join-Path $scratch 'release'
         $files = @(Get-PublishedFiles $application | Where-Object { Test-Changed (Join-Path $stage $_) (Join-Path $folder $_) })
-        if (!$files.Count) { Write-Host 'Screen Session Timer is already up to date.'; return }
+        if (!$files.Count) {
+            Write-Host 'Screen Session Timer is already up to date.'
+            Write-UpdateStatus 'Up to date: the latest release matches the installed files.'
+            return
+        }
     }
 
     $running = @(Get-RunningTimer $application)
@@ -281,6 +302,7 @@ function Invoke-Update {
     }
     Start-Process -FilePath $application -WorkingDirectory $folder -WindowStyle Normal
     Write-Host 'Screen Session Timer has been updated and restarted.'
+    Write-UpdateStatus "Update installed and the timer restarted (version $([Reflection.AssemblyName]::GetAssemblyName($application).Version.ToString(3)))."
     if ($extensionChanged) {
         if (!$clone) { Write-Host 'If you use Chrome playback, reload Screen Session Timer at chrome://extensions and refresh your open video tabs.' }
         if (!$AutomaticToken -and ![Console]::IsInputRedirected) { $null = Read-Host 'Press Enter to close' }
@@ -307,12 +329,8 @@ try {
         exit 2
     }
     Write-Host $_.Exception.Message -ForegroundColor Red
-    if ($AutomaticToken) {
-        $log = Join-Path $env:LOCALAPPDATA 'RobloxTimerMvp/events.log'
-        if (Test-Path -LiteralPath (Split-Path $log -Parent)) {
-            try { Add-Content -LiteralPath $log -Value "$(Get-Date -Format "yyyy-MM-dd HH:mm:ss") Automatic update: $($_.Exception.Message)" } catch { }
-        }
-    } elseif (!$BuildFromSource -and ![Console]::IsInputRedirected) { $null = Read-Host 'Press Enter to close' }
+    if (!$BuildFromSource) { Write-UpdateStatus "Update check failed: $($_.Exception.Message)" }
+    if (!$AutomaticToken -and !$BuildFromSource -and ![Console]::IsInputRedirected) { $null = Read-Host 'Press Enter to close' }
     exit 1
 } finally {
     if ($ownsGuard) { $guard.ReleaseMutex() }

@@ -939,13 +939,6 @@ internal sealed class TimerStatus
         return text.Substring(0, 62) + "…";
     }
 
-    // The panel's Today section shows one status line per limit.
-    public string PanelLines()
-    {
-        var parts = Parts(true);
-        return parts.Count == 0 ? "No limits are on." : String.Join("\n", parts.ToArray());
-    }
-
     public string PanelText()
     {
         var parts = Parts(true);
@@ -1042,10 +1035,11 @@ internal sealed class TimerApp : ApplicationContext
     private bool adminSession;
     private Form controlPanel;
     private Form logViewer;
-    private Label panelStatus, panelLimitsStatus, panelFreeStatus, panelFamilyStatus, panelHealth;
-    private Button panelDisable, panelRemaining, panelNewTurn, panelEndTurn, panelFamilyRemaining, panelFamilyQuick;
-    private CheckBox panelCountdown;
-    private Button panelTest;
+    private Label panelStatus;
+    private Label panelUpdateStatus;
+    private readonly string updateStatusPath;
+    private Button panelDisable, panelRemaining, panelNewTurn, panelEndTurn, panelFamilyRemaining;
+    private Button panelCountdown, panelTest;
     // The parent's one-minute test: the turn it replaced, kept so it can be
     // restored exactly afterwards. Null while no test is running. While a
     // test runs, the saved session state on disk is this snapshot, so even
@@ -1109,6 +1103,7 @@ internal sealed class TimerApp : ApplicationContext
         sessionStatePath = settingsFolder == null ? null : Path.Combine(settingsFolder, "session-state.settings");
         runningMarkerPath = settingsFolder == null ? null : Path.Combine(settingsFolder, "running.marker");
         automaticUpdatePath = settingsFolder == null ? null : Path.Combine(settingsFolder, "automatic-updates.enabled");
+        updateStatusPath = settingsFolder == null ? null : Path.Combine(settingsFolder, "update-status.txt");
         familyPath = settingsFolder == null ? null : Path.Combine(settingsFolder, "family-network.settings");
         bedtimePath = settingsFolder == null ? null : Path.Combine(settingsFolder, "bedtime.settings");
         bedtime = BedtimeSchedule.Load(bedtimePath);
@@ -1194,8 +1189,7 @@ internal sealed class TimerApp : ApplicationContext
         menu.Items.Add(disabledStatus);
         menu.Items.Add(hideOverlay);
         menu.Items.Add(showOverlay);
-        // Alert sounds and spoken reminders are parent settings, in the
-        // control panel's Alerts & countdown section behind the PIN.
+        menu.Items.Add(CreateSoundsMenu());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(controlPanelItem);
         if (familyPath != null)
@@ -1221,31 +1215,6 @@ internal sealed class TimerApp : ApplicationContext
 
     // One parent control panel behind one PIN prompt. While it is open,
     // Authorize() succeeds without asking again; closing it ends the session.
-    // The panel is a list of sections on the left with one section page at a
-    // time on the right (a left-aligned TabControl would draw its tab text
-    // sideways). The arrow keys move through the list, and Ctrl+Tab or
-    // Ctrl+Shift+Tab switches section from anywhere in the panel.
-    internal static readonly string[] PanelSectionNames = {
-        "Today", "Limits", "Alerts & countdown", "Family", "This device"
-    };
-
-    private sealed class ControlPanelForm : Form
-    {
-        public Action<bool> StepSection;
-
-        // Ctrl+Tab reaches ProcessCmdKey before the form's own Tab
-        // navigation, which would otherwise just move between buttons.
-        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
-        {
-            if ((keyData & Keys.KeyCode) == Keys.Tab && (keyData & Keys.Control) != 0 && StepSection != null)
-            {
-                StepSection((keyData & Keys.Shift) != 0);
-                return true;
-            }
-            return base.ProcessCmdKey(ref msg, keyData);
-        }
-    }
-
     private void OpenControlPanel()
     {
         if (controlPanel != null && !controlPanel.IsDisposed)
@@ -1255,246 +1224,97 @@ internal sealed class TimerApp : ApplicationContext
         }
         if (!Authorize("Enter the parent PIN to open the control panel.")) return;
         adminSession = true;
-        var font = new Font("Segoe UI", 10);
-        var form = new ControlPanelForm {
+        var form = new Form {
             Text = "Parent control panel",
             FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterScreen,
-            TopMost = true, MaximizeBox = false, MinimizeBox = false, Font = font
+            TopMost = true, MaximizeBox = false, MinimizeBox = false, Font = new Font("Segoe UI", 10)
         };
         controlPanel = form;
-        // Size from the text itself, so a larger system font or display
-        // scaling widens the panel instead of clipping labels.
-        int width = 382;
-        foreach (string text in new[] { "Stop one-minute test (restore previous turn)…",
-                "Show countdown over tracked apps", "Set time or stop another device…" })
-            width = Math.Max(width, TextRenderer.MeasureText(text, font).Width + 40);
-        int listWidth = 150;
-        foreach (string name in PanelSectionNames)
-            listWidth = Math.Max(listWidth, TextRenderer.MeasureText(name, font).Width + 32);
-        var sections = new ListBox {
-            Width = listWidth, IntegralHeight = false, TabIndex = 0,
-            DrawMode = DrawMode.OwnerDrawFixed, ItemHeight = Math.Max(30, font.Height + 12),
-            AccessibleName = "Parent control panel sections",
-            AccessibleDescription = "Choose a section with the arrow keys. Control Tab switches section from anywhere."
+        var panel = new FlowLayoutPanel {
+            Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false,
+            AutoScroll = true
         };
-        sections.DrawItem += delegate(object sender, DrawItemEventArgs item) {
-            item.DrawBackground();
-            if (item.Index >= 0)
-                TextRenderer.DrawText(item.Graphics, PanelSectionNames[item.Index], item.Font,
-                    new Rectangle(item.Bounds.X + 10, item.Bounds.Y, item.Bounds.Width - 10, item.Bounds.Height),
-                    item.ForeColor, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPrefix);
-            item.DrawFocusRectangle();
+        form.Controls.Add(panel);
+        panelStatus = new Label {
+            Text = "", Width = 382, Height = 46, AutoSize = false, AccessibleName = "Status",
+            TextAlign = ContentAlignment.MiddleLeft
         };
-        var host = new Panel { TabIndex = 1 };
-        // Parent the list and host first, so section pages inherit the form
-        // font while they are built and measured.
-        form.Controls.Add(sections);
-        form.Controls.Add(host);
-        var pages = new List<FlowLayoutPanel>();
-        Action<FlowLayoutPanel, int>[] builders = {
-            BuildTodaySection, BuildLimitsSection, BuildAlertsSection, BuildFamilySection, BuildDeviceSection
-        };
-        for (int index = 0; index < PanelSectionNames.Length; index++)
+        panel.Controls.Add(panelStatus);
+        panelDisable = PanelButton(panel, "Disable timer…", delegate { ChangeTrackingDisable(); UpdateControlPanel(); });
+        panelRemaining = PanelButton(panel, "Set time remaining…", delegate { EditRemaining(); });
+        PanelButton(panel, "Default limits…", delegate { EditDefaults(); UpdateControlPanel(); });
+        PanelButton(panel, "Bedtime schedule…", delegate { EditBedtime(); });
+        PanelButton(panel, "Daily limit…", delegate { EditDailyLimit(); });
+        PanelButton(panel, "Free languages…", delegate { EditFreeLanguages(); });
+        panelCountdown = PanelButton(panel, CountdownLabel(), delegate { ToggleCountdown(); UpdateControlPanel(); });
+        panelNewTurn = PanelButton(panel, "Start new turn…", delegate { StartNewTurn(); UpdateControlPanel(); });
+        panelEndTurn = PanelButton(panel, "End turn…", delegate { EndTurn(); UpdateControlPanel(); });
+        panelTest = PanelButton(panel, "Run one-minute test…", delegate { ToggleOneMinuteTest(); UpdateControlPanel(); });
+        panelFamilyRemaining = null;
+        if (familyPath != null)
         {
-            var page = new FlowLayoutPanel {
-                Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false,
-                AutoScroll = true, Padding = new Padding(16, 10, 16, 0), Visible = false,
-                AccessibleName = PanelSectionNames[index], AccessibleRole = AccessibleRole.Grouping
-            };
-            host.Controls.Add(page);
-            sections.Items.Add(PanelSectionNames[index]);
-            pages.Add(page);
-            PanelHeading(page, PanelSectionNames[index], width);
-            builders[index](page, width);
+            panelFamilyRemaining = PanelButton(panel, "Set time remaining on another device…", delegate {
+                if (familyLink != null) FamilyControls.SetRemote(familyLink);
+            });
+            PanelButton(panel, "Family network…", delegate { ConfigureFamily(); UpdateControlPanel(); });
         }
-        var close = new Button {
-            Text = "Close control panel", AccessibleName = "Close control panel", TabIndex = 2,
-            Width = TextRenderer.MeasureText("Close control panel", font).Width + 40, Height = 36
-        };
-        close.Click += delegate { form.Close(); };
-        form.Controls.Add(close);
-        // No AcceptButton: Enter in the section list must not close the
-        // panel. Enter still presses a focused button, and Esc closes.
+        if (!preview)
+        {
+            PanelButton(panel, "Change parent PIN…", delegate { ChangePin(); });
+            var startup = PanelButton(panel, StartupLabel(), null);
+            startup.Click += delegate { ToggleStartup(); startup.Text = StartupLabel(); };
+            PanelButton(panel, "Update…", delegate { LaunchUpdater(); });
+            var automatic = PanelButton(panel, AutomaticLabel(), null);
+            automatic.Click += delegate { ToggleAutomaticUpdates(); automatic.Text = AutomaticLabel(); };
+            panelUpdateStatus = new Label {
+                Text = UpdateStatusText(), Width = 382, Height = 46, AutoSize = false,
+                AccessibleName = "Installed version and last update check",
+                TextAlign = ContentAlignment.MiddleLeft
+            };
+            panel.Controls.Add(panelUpdateStatus);
+        }
+        PanelButton(panel, "View logs…", delegate { ShowLogs(); });
+        PanelButton(panel, "Exit timer…", delegate {
+            if (MessageBox.Show(form, "Exit the timer? Time will not be tracked until it starts again.", AppInfo.Name,
+                MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes)
+                { Log("Parent exited the timer"); ExitThread(); }
+        });
+        var close = PanelButton(panel, "Close control panel", delegate { form.Close(); });
+        form.AcceptButton = close;
         form.CancelButton = close;
-        sections.SelectedIndexChanged += delegate {
-            for (int index = 0; index < pages.Count; index++)
-                pages[index].Visible = index == sections.SelectedIndex;
-        };
-        sections.SelectedIndex = 0;
-        form.StepSection = delegate(bool back) {
-            sections.SelectedIndex = (sections.SelectedIndex + (back ? pages.Count - 1 : 1)) % pages.Count;
-            sections.Focus();
-        };
         // Which buttons apply changes with time (a disable running out, the next
         // turn starting), so the panel checks every second while it is open.
         var refresh = new Timer { Interval = 1000 };
         refresh.Tick += delegate { UpdateControlPanel(); };
         form.FormClosed += delegate { refresh.Dispose(); };
         form.FormClosed += ControlPanelClosed;
+        FitControlPanel(form, panel, Screen.FromPoint(Control.MousePosition).WorkingArea.Height);
         UpdateControlPanel();
-        FitControlPanel(form, sections, host, pages, close, Screen.FromPoint(Control.MousePosition).WorkingArea.Size);
         refresh.Start();
         form.Show();
         form.Activate();
-        sections.Focus();
     }
 
-    private void BuildTodaySection(FlowLayoutPanel page, int width)
+    // Size the panel to show every button. Only a screen too short for them
+    // all scrolls, and the window then widens so the scroll bar does not
+    // take space from the buttons.
+    private static void FitControlPanel(Form form, FlowLayoutPanel panel, int availableHeight)
     {
-        panelStatus = PanelStatusLabel(page, width, "Status", 3);
-        panelRemaining = PanelButton(page, "Set time remaining…", delegate { EditRemaining(); UpdateControlPanel(); }, width);
-        panelNewTurn = PanelButton(page, "Start new turn…", delegate { StartNewTurn(); UpdateControlPanel(); }, width);
-        panelEndTurn = PanelButton(page, "End turn…", delegate { EndTurn(); UpdateControlPanel(); }, width);
-        panelDisable = PanelButton(page, "Disable timer…", delegate { ChangeTrackingDisable(); UpdateControlPanel(); }, width);
-        // The same action as in Family, kept here because it is an everyday one.
-        panelFamilyQuick = familyPath == null ? null
-            : PanelButton(page, "Set time or stop another device…", delegate { SetFamilyRemote(); }, width);
-        PanelButton(page, "View usage log…", delegate { ShowLogs(); }, width);
-    }
-
-    private void BuildLimitsSection(FlowLayoutPanel page, int width)
-    {
-        panelLimitsStatus = PanelStatusLabel(page, width, "Current limits", 3);
-        PanelButton(page, "Session limit…", delegate { EditDefaults(); UpdateControlPanel(); }, width);
-        PanelButton(page, "Daily limit…", delegate { EditDailyLimit(); UpdateControlPanel(); }, width);
-        PanelButton(page, "Bedtime schedule…", delegate { EditBedtime(); UpdateControlPanel(); }, width);
-        PanelLabel(page, BreakNote(), width);
-        PanelHeading(page, "What counts", width);
-        PanelLabel(page, "Roblox experiences, and videos in Chrome on YouTube, YouTube Kids, Netflix, "
-            + "Disney+, Prime Video and Twitch.", width);
-        panelFreeStatus = PanelStatusLabel(page, width, "Free languages", 1);
-        PanelButton(page, "Free languages…", delegate { EditFreeLanguages(); UpdateControlPanel(); }, width);
-    }
-
-    private void BuildAlertsSection(FlowLayoutPanel page, int width)
-    {
-        int row = Math.Max(26, page.Font.Height + 8);
-        var sounds = new GroupBox {
-            Text = "Alert sounds", AccessibleName = "Alert sounds",
-            Width = width, Height = page.Font.Height + 14 + row * 3, Margin = new Padding(0, 3, 0, 3)
-        };
-        page.Controls.Add(sounds);
-        CheckBox moveSound = null;
-        var choices = new[] {
-            new KeyValuePair<AlertSounds, string>(AlertSounds.Off, "Off"),
-            new KeyValuePair<AlertSounds, string>(AlertSounds.KeyMoments, "Key moments"),
-            new KeyValuePair<AlertSounds, string>(AlertSounds.AllReminders, "All reminders")
-        };
-        for (int index = 0; index < choices.Length; index++)
+        // The edge spacing is on the buttons because the panel's own padding
+        // is left out of the scroll range, which cut off the last button.
+        const int edge = 19;
+        int content = 0;
+        for (int index = 0; index < panel.Controls.Count; index++)
         {
-            AlertSounds mode = choices[index].Key;
-            var choice = new RadioButton {
-                Text = choices[index].Value, AccessibleName = "Alert sounds: " + choices[index].Value,
-                Left = 12, Top = page.Font.Height + 8 + index * row, Width = width - 24, Height = row,
-                Checked = preferences.Sounds == mode
-            };
-            choice.CheckedChanged += delegate {
-                if (!choice.Checked || preferences.Sounds == mode) return;
-                preferences.Sounds = mode;
-                preferences.Save();
-                Log("Alert sounds set to " + choice.Text);
-                if (moveSound != null) moveSound.Enabled = mode != AlertSounds.Off;
-            };
-            sounds.Controls.Add(choice);
+            var button = panel.Controls[index];
+            button.Margin = new Padding(edge, index == 0 ? edge : 3, edge, index == panel.Controls.Count - 1 ? edge : 3);
+            content += button.Height + button.Margin.Vertical;
         }
-        moveSound = PanelCheckBox(page, "Play a click on move", width, preferences.MoveSound, delegate(bool on) {
-            preferences.MoveSound = on;
-            preferences.Save();
-        });
-        moveSound.Enabled = preferences.Sounds != AlertSounds.Off;
-        PanelCheckBox(page, "Speak reminders", width, preferences.SpeakReminders, delegate(bool on) {
-            preferences.SpeakReminders = on;
-            if (!on && speech != null) speech.SpeakAsyncCancelAll();
-            preferences.Save();
-        });
-        panelCountdown = PanelCheckBox(page, "Show countdown over tracked apps", width, preferences.ShowCountdown,
-            delegate(bool on) { if (preferences.ShowCountdown != on) ToggleCountdown(); });
-        PanelLabel(page, "The tray menu can also hide the countdown for five minutes or show it now. "
-            + "Warnings still sound and limits still apply while it is hidden.", width);
-    }
-
-    private void BuildFamilySection(FlowLayoutPanel page, int width)
-    {
-        panelFamilyStatus = PanelStatusLabel(page, width, "Family network status", 2);
-        panelFamilyRemaining = null;
-        if (familyPath == null) return;
-        panelFamilyRemaining = PanelButton(page, "Set time or stop another device…", delegate { SetFamilyRemote(); }, width);
-        PanelButton(page, "Family network…", delegate { ConfigureFamily(); UpdateControlPanel(); }, width);
-    }
-
-    private void BuildDeviceSection(FlowLayoutPanel page, int width)
-    {
-        panelHealth = PanelStatusLabel(page, width, "Timer health", 3);
-        panelTest = PanelButton(page, "Run one-minute test…", delegate { ToggleOneMinuteTest(); UpdateControlPanel(); }, width);
-        if (!preview)
-        {
-            Button startup = null;
-            startup = PanelButton(page, StartupLabel(), delegate { ToggleStartup(); startup.Text = StartupLabel(); }, width);
-            Button automatic = null;
-            automatic = PanelButton(page, AutomaticLabel(), delegate {
-                ToggleAutomaticUpdates();
-                automatic.Text = AutomaticLabel();
-            }, width);
-            PanelButton(page, "Check for updates now…", delegate { LaunchUpdater(); }, width);
-            PanelButton(page, "Change parent PIN…", delegate { ChangePin(); }, width);
-        }
-        PanelButton(page, "Exit timer…", delegate {
-            if (MessageBox.Show(controlPanel, "Exit the timer? Time will not be tracked until it starts again.", AppInfo.Name,
-                MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes)
-                { Log("Parent exited the timer"); ExitThread(); }
-        }, width);
-    }
-
-    private void SetFamilyRemote()
-    {
-        if (familyLink != null) FamilyControls.SetRemote(familyLink);
-    }
-
-    internal static string BreakNote()
-    {
-        int minutes = (int)Math.Round(BreakSeconds / 60);
-        return "A break of " + PanelMinutes(minutes) + " away from tracked apps starts a fresh turn.";
-    }
-
-    // Size the panel to show the tallest section without scrolling. Only a
-    // screen too short for it scrolls, per section, and the window then
-    // widens so the scroll bar does not take space from the controls.
-    private static void FitControlPanel(Form form, ListBox sections, Panel host,
-        List<FlowLayoutPanel> pages, Button close, Size workingArea)
-    {
-        int closeBar = close.Height + 20;
-        int pageWidth = 0, content = 0;
-        foreach (var page in pages)
-        {
-            // The bottom spacing is on the last control because the page's
-            // own padding is left out of the scroll range.
-            var last = page.Controls[page.Controls.Count - 1];
-            last.Margin = new Padding(last.Margin.Left, last.Margin.Top, last.Margin.Right, 16);
-            int height = page.Padding.Vertical;
-            foreach (Control control in page.Controls)
-            {
-                pageWidth = Math.Max(pageWidth, page.Padding.Horizontal + control.Width);
-                height += PanelControlHeight(control) + control.Margin.Vertical;
-            }
-            content = Math.Max(content, height);
-        }
-        int borderWidth = form.Width - form.ClientSize.Width;
-        int borderHeight = form.Height - form.ClientSize.Height;
-        int pageHeight = Math.Min(content, Math.Max(200, workingArea.Height - borderHeight - closeBar));
-        bool scrolls = content > pageHeight;
-        int clientWidth = sections.Width + pageWidth + (scrolls ? SystemInformation.VerticalScrollBarWidth : 0);
-        clientWidth = Math.Min(clientWidth, Math.Max(sections.Width + 240, workingArea.Width - borderWidth));
-        form.ClientSize = new Size(clientWidth, pageHeight + closeBar);
-        sections.Bounds = new Rectangle(0, 0, sections.Width, pageHeight + closeBar);
-        host.Bounds = new Rectangle(sections.Width, 0, clientWidth - sections.Width, pageHeight);
-        close.Bounds = new Rectangle(clientWidth - close.Width - 16, pageHeight + 10, close.Width, close.Height);
-    }
-
-    private static int PanelControlHeight(Control control)
-    {
-        var label = control as Label;
-        return label == null ? control.Height
-            : Math.Max(control.Height, label.GetPreferredSize(new Size(control.Width, 0)).Height);
+        int width = panel.Controls[0].Width + edge * 2;
+        int available = availableHeight - (form.Height - form.ClientSize.Height);
+        bool scrolls = content > available;
+        form.ClientSize = new Size(width + (scrolls ? SystemInformation.VerticalScrollBarWidth : 0),
+            scrolls ? available : content);
     }
 
     // The usage log viewer, inside the PIN-protected control panel. Newest
@@ -1557,90 +1377,25 @@ internal sealed class TimerApp : ApplicationContext
         if (controlPanel == null || controlPanel.IsDisposed) return;
         bool disabled = trackingDisable.IsDisabled(DateTime.UtcNow);
         bool limitActive = !disabled && defaults.Enabled;
-        SetPanelLabel(panelStatus, CurrentStatus().PanelLines());
-        SetPanelLabel(panelLimitsStatus, LimitsStatusText());
-        SetPanelLabel(panelFreeStatus, freeLanguages.Enabled && freeLanguages.Codes.Count > 0
-            ? "Free languages: " + String.Join(", ", freeLanguages.Codes.ToArray()) + ". Bedtime still applies."
-            : "Free languages: off.");
-        SetPanelLabel(panelFamilyStatus, FamilyStatusText());
-        SetPanelLabel(panelHealth, HealthStatusText());
+        if (panelStatus != null && !panelStatus.IsDisposed)
+        {
+            string status = CurrentStatus().PanelText();
+            if (panelStatus.Text != status) panelStatus.Text = status;
+        }
         SetPanelButton(panelDisable, disabled ? "Enable timer now…" : "Disable timer…", true);
         SetPanelButton(panelRemaining, null, limitActive);
-        if (panelCountdown != null && !panelCountdown.IsDisposed && panelCountdown.Checked != preferences.ShowCountdown)
-            panelCountdown.Checked = preferences.ShowCountdown;
+        SetPanelButton(panelCountdown, CountdownLabel(), true);
         SetPanelButton(panelNewTurn, null, limitActive);
         SetPanelButton(panelEndTurn, null, limitActive && !nextTurn.Waiting);
         SetPanelButton(panelTest, testSnapshot != null
             ? "Stop one-minute test (restore previous turn)…" : "Run one-minute test…",
             testSnapshot != null || limitActive);
         SetPanelButton(panelFamilyRemaining, null, familyLink != null);
-        SetPanelButton(panelFamilyQuick, null, familyLink != null);
-    }
-
-    private string LimitsStatusText()
-    {
-        return "Session: " + (defaults.Enabled ? PanelMinutes(defaults.StartingMinutes) + " + "
-                + PanelBuffer(defaults.BufferMinutes) : "off") + "\n"
-            + "Daily: " + (dailyLimit.Enabled ? PanelMinutes(dailyLimit.Minutes) + " a day + "
-                + PanelBuffer(dailyLimit.BufferMinutes) : "off") + "\n"
-            + "Bedtime: " + (bedtime.Enabled ? ClockTime(bedtime.Start) + " to " + ClockTime(bedtime.End)
-                + " + " + PanelBuffer(bedtime.BufferMinutes) : "off");
-    }
-
-    private string FamilyStatusText()
-    {
-        if (familyPath == null) return "The family network is not available in preview.";
-        if (familyLink == null) return "Not linked to a family network.";
-        return "Linked as " + familyLink.DisplayName + ". "
-            + (familyNetwork != null ? "Other family devices can reach this one."
-                : "Other family devices cannot reach this one yet; the timer keeps trying.");
-    }
-
-    // Read-only: the heartbeat file check is cached so the once-a-second
-    // panel refresh does not read the folder every time.
-    private string HealthStatusText()
-    {
-        string pinLine = preview ? "Parent PIN: not asked in preview."
-            : pin.Exists ? "Parent PIN: set." : "Parent PIN: not set.";
-        return pinLine + "\n" + ExtensionStatusText() + "\n"
-            + "Keep Windows date and time set automatically: bedtime and the daily limit follow the clock.";
-    }
-
-    private string panelExtensionText;
-    private double panelExtensionCheckedAt = -100;
-
-    private string ExtensionStatusText()
-    {
-        if (preview) return "Chrome extension: not checked in preview.";
-        if (heartbeatWarned) return "Chrome extension: not reporting. Videos in Chrome may not be counted.";
-        if (chromeSite != "" || freeChromeSite != "") return "Chrome extension: reporting.";
-        double now = clock.Elapsed.TotalSeconds;
-        if (panelExtensionText != null && now - panelExtensionCheckedAt < 5) return panelExtensionText;
-        panelExtensionCheckedAt = now;
-        DateTime utcNow = DateTime.UtcNow;
-        DateTime? beat = ChromePlayback.LastHeartbeat(chromeDirectory, utcNow);
-        panelExtensionText = !beat.HasValue ? "Chrome extension: not seen yet. Open Chrome with the extension on."
-            : (utcNow - beat.Value).TotalSeconds <= 90 ? "Chrome extension: reporting."
-            : "Chrome extension: last reported " + TimerStatus.Duration((int)(utcNow - beat.Value).TotalSeconds, false)
-                + " ago" + (ChromeRunning() ? ", though Chrome is running." : " (Chrome is closed).");
-        return panelExtensionText;
-    }
-
-    internal static string PanelBuffer(int minutes)
-    {
-        return minutes <= 0 ? "no buffer" : PanelMinutes(minutes) + " buffer";
-    }
-
-    internal static string PanelMinutes(int minutes)
-    {
-        return minutes >= 60 && minutes % 60 == 0
-            ? minutes / 60 + (minutes == 60 ? " hour" : " hours")
-            : minutes + (minutes == 1 ? " minute" : " minutes");
-    }
-
-    private static void SetPanelLabel(Label label, string text)
-    {
-        if (label != null && !label.IsDisposed && label.Text != text) label.Text = text;
+        if (panelUpdateStatus != null && !panelUpdateStatus.IsDisposed)
+        {
+            string updateStatus = UpdateStatusText();
+            if (panelUpdateStatus.Text != updateStatus) panelUpdateStatus.Text = updateStatus;
+        }
     }
 
     // The status at a glance, from the same state the tick enforces. Daily
@@ -1716,6 +1471,11 @@ internal sealed class TimerApp : ApplicationContext
 
     private string lastStatusError;
 
+    private string CountdownLabel()
+    {
+        return "Show countdown over tracked apps: " + (preferences.ShowCountdown ? "on" : "off");
+    }
+
     private void ToggleCountdown()
     {
         if (!Authorize("Enter the parent PIN to change the countdown.")) return;
@@ -1737,58 +1497,15 @@ internal sealed class TimerApp : ApplicationContext
         if (button.Enabled != enabled) button.Enabled = enabled;
     }
 
-    private Button PanelButton(FlowLayoutPanel page, string text, EventHandler click, int width)
+    private Button PanelButton(FlowLayoutPanel panel, string text, EventHandler click, bool enabled = true)
     {
         var button = new Button {
-            Text = text, Width = width, Height = 36, Margin = new Padding(0, 3, 0, 3),
+            Text = text, Width = 382, Height = 36, Enabled = enabled,
             TextAlign = ContentAlignment.MiddleLeft, AccessibleName = text.TrimEnd('…')
         };
         if (click != null) button.Click += click;
-        page.Controls.Add(button);
+        panel.Controls.Add(button);
         return button;
-    }
-
-    private CheckBox PanelCheckBox(FlowLayoutPanel page, string text, int width, bool on, Action<bool> changed)
-    {
-        var box = new CheckBox {
-            Text = text, AccessibleName = text, Width = width, Checked = on,
-            Height = Math.Max(30, page.Font.Height + 10), Margin = new Padding(0, 3, 0, 3)
-        };
-        box.CheckedChanged += delegate { changed(box.Checked); };
-        page.Controls.Add(box);
-        return box;
-    }
-
-    private static Label PanelLabel(FlowLayoutPanel page, string text, int width)
-    {
-        var label = new Label {
-            Text = text, Width = width, Margin = new Padding(0, 3, 0, 3), UseMnemonic = false,
-            Height = TextRenderer.MeasureText(text, page.Font, new Size(width, Int32.MaxValue),
-                TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height + 4
-        };
-        page.Controls.Add(label);
-        return label;
-    }
-
-    private static void PanelHeading(FlowLayoutPanel page, string text, int width)
-    {
-        var heading = PanelLabel(page, text, width);
-        heading.Font = new Font(page.Font, FontStyle.Bold);
-        heading.Height = TextRenderer.MeasureText(text, heading.Font, Size.Empty, TextFormatFlags.NoPrefix).Height + 4;
-        heading.Margin = new Padding(0, page.Controls.Count == 1 ? 4 : 12, 0, 6);
-        heading.AccessibleRole = AccessibleRole.StaticText;
-    }
-
-    // A status label that wraps and grows with its text, reserving a few
-    // lines so the section does not jump as the numbers change.
-    private static Label PanelStatusLabel(FlowLayoutPanel page, int width, string name, int lines)
-    {
-        var label = new Label {
-            AccessibleName = name, AutoSize = true, Margin = new Padding(0, 3, 0, 6), UseMnemonic = false,
-            MaximumSize = new Size(width, 0), MinimumSize = new Size(width, page.Font.Height * lines + 4)
-        };
-        page.Controls.Add(label);
-        return label;
     }
 
     private void ControlPanelClosed(object sender, FormClosedEventArgs e)
@@ -1904,6 +1621,27 @@ internal sealed class TimerApp : ApplicationContext
     private string AutomaticLabel()
     {
         return "Automatic updates: " + (AutomaticUpdatesEnabled() ? "on" : "off");
+    }
+
+    // Installed version and the last update-check outcome, written by the
+    // updater (tools/RunUpdate.ps1) to update-status.txt and the usage
+    // log, so a check that found nothing newer, waited, or failed is
+    // visible instead of looking like nothing happened.
+    private string UpdateStatusText()
+    {
+        string version = typeof(TimerApp).Assembly.GetName().Version.ToString(3);
+        string last = "Last check: never";
+        try
+        {
+            if (updateStatusPath != null && File.Exists(updateStatusPath))
+            {
+                string text = File.ReadAllText(updateStatusPath).Trim();
+                if (text.Length > 0) last = "Last check: " + text;
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        return "Installed version: " + version + Environment.NewLine + last;
     }
 
     private void ToggleAutomaticUpdates()
@@ -2297,7 +2035,7 @@ internal sealed class TimerApp : ApplicationContext
                 if (speech != null) speech.SpeakAsyncCancelAll();
                 visibility.ShowNow();
             }
-            Log(defaults.Enabled ? "Session limit set to " + defaults.StartingMinutes + " minutes + "
+            Log(defaults.Enabled ? "Default limits set to " + defaults.StartingMinutes + " minutes + "
                 + defaults.BufferMinutes + " buffer"
                 : "Watch and play limit disabled");
         }
@@ -2344,6 +2082,49 @@ internal sealed class TimerApp : ApplicationContext
         catch (IOException error) { MessageBox.Show(error.Message, AppInfo.Name); }
         catch (UnauthorizedAccessException error) { MessageBox.Show(error.Message, AppInfo.Name); }
         finally { editingTime = false; }
+    }
+
+    private ToolStripMenuItem CreateSoundsMenu()
+    {
+        var options = new ToolStripMenuItem("Sounds");
+        var choices = new Dictionary<AlertSounds, ToolStripMenuItem>();
+        choices.Add(AlertSounds.Off, new ToolStripMenuItem("Off"));
+        choices.Add(AlertSounds.KeyMoments, new ToolStripMenuItem("Key moments"));
+        choices.Add(AlertSounds.AllReminders, new ToolStripMenuItem("All reminders"));
+        var moveSound = new ToolStripMenuItem("Play a click on move");
+        var spokenReminders = new ToolStripMenuItem("Speak reminders");
+        Action refresh = delegate {
+            foreach (var choice in choices) choice.Value.Checked = choice.Key == preferences.Sounds;
+            moveSound.Checked = preferences.MoveSound;
+            moveSound.Enabled = preferences.Sounds != AlertSounds.Off;
+            spokenReminders.Checked = preferences.SpeakReminders;
+        };
+        foreach (var choice in choices)
+        {
+            AlertSounds mode = choice.Key;
+            choice.Value.Click += delegate {
+                preferences.Sounds = mode;
+                preferences.Save();
+                refresh();
+            };
+            options.DropDownItems.Add(choice.Value);
+        }
+        options.DropDownItems.Add(new ToolStripSeparator());
+        moveSound.Click += delegate {
+            preferences.MoveSound = !preferences.MoveSound;
+            preferences.Save();
+            refresh();
+        };
+        options.DropDownItems.Add(moveSound);
+        spokenReminders.Click += delegate {
+            preferences.SpeakReminders = !preferences.SpeakReminders;
+            if (!preferences.SpeakReminders && speech != null) speech.SpeakAsyncCancelAll();
+            preferences.Save();
+            refresh();
+        };
+        options.DropDownItems.Add(spokenReminders);
+        refresh();
+        return options;
     }
 
     private bool SpeakReminder(string message)
@@ -3549,17 +3330,7 @@ internal static class Program
                 .PanelText() == "Disabled until you turn it back on"
             && new TimerStatus().PanelText() == "No limits are on.",
             "Disabled and no-limits statuses read plainly");
-        Assert(status.PanelLines() == status.PanelText().Replace(" · ", "\n"),
-            "The panel's Today section shows one status line per limit: " + status.PanelLines());
-        Assert(String.Join(",", TimerApp.PanelSectionNames) == "Today,Limits,Alerts & countdown,Family,This device",
-            "The parent control panel has its five sections in order, Today first");
-        Assert(TimerApp.PanelBuffer(0) == "no buffer" && TimerApp.PanelBuffer(1) == "1 minute buffer"
-                && TimerApp.PanelBuffer(10) == "10 minutes buffer" && TimerApp.PanelMinutes(120) == "2 hours"
-                && TimerApp.PanelMinutes(90) == "90 minutes",
-            "Panel limit summaries name each buffer, including none");
-        Assert(TimerApp.BreakNote().Contains(TimerApp.PanelMinutes((int)Math.Round(TimerApp.BreakSeconds / 60))),
-            "The Limits note states the break length the timer uses: " + TimerApp.BreakNote());
 
-        Log(log, "PASSED: shared activity, configurable limits, manual extensions, warning schedules, grace, break, PIN, sleep request, overlay, preferences, session restore, one-minute test, status text, startup default, tamper checks, usage log, and parent panel sections.");
+        Log(log, "PASSED: shared activity, configurable limits, manual extensions, warning schedules, grace, break, PIN, sleep request, overlay, preferences, session restore, one-minute test, status text, startup default, tamper checks, and usage log.");
     }
 }
