@@ -315,7 +315,7 @@ internal sealed class SessionTimer
         double nearSleep = replay ? 12 : 60;
         double buffer = hard - soft;
         string bufferNote = buffer <= 0 ? ". No buffer — the computer will sleep at zero"
-            : ", then a " + Duration(buffer) + " buffer";
+            : ", then a " + Duration(buffer).TrimEnd('s') + " buffer";
         AddWarning(soft - (replay ? 8 : 600), Reminder.TenMinutesLeft,
             "10 minutes until it’s time to stop" + bufferNote);
         AddWarning(soft - (replay ? 4 : 300), Reminder.FiveMinutesLeft,
@@ -874,6 +874,7 @@ internal sealed class TimerApp : ApplicationContext
     private readonly string familyPath;
     private FamilyLink familyLink;
     private FamilyNetwork familyNetwork;
+    private double familyRetryAt;
     private PlayerState state, robloxState, candidate;
     private string chromeSite = "";
     private string freeChromeSite = "";
@@ -937,7 +938,8 @@ internal sealed class TimerApp : ApplicationContext
         freeLanguagesPath = settingsFolder == null ? null : Path.Combine(settingsFolder, "free-languages.settings");
         freeLanguages = FreeLanguages.Load(freeLanguagesPath);
         dailyLimit = DailyLimitSettings.Load(dailyLimitPath);
-        dailyUsage = new DailyUsage(settingsFolder == null ? null : Path.Combine(settingsFolder, "daily-usage.settings"), dailyLimit.BufferMinutes);
+        dailyUsage = new DailyUsage(settingsFolder == null ? null : Path.Combine(settingsFolder, "daily-usage.settings"),
+            dailyLimit.BufferMinutes, dailyLimit.Enabled);
         tamperWatch = settingsFolder == null ? null : new TamperWatch(
             Path.Combine(settingsFolder, "tamper-baseline.settings"),
             new[] { "parent PIN file", "timer limits", "bedtime schedule", "daily limit",
@@ -1042,14 +1044,14 @@ internal sealed class TimerApp : ApplicationContext
         if (!Authorize("Enter the parent PIN to open the control panel.")) return;
         adminSession = true;
         var form = new Form {
-            Text = "Parent control panel", ClientSize = new Size(420, 560),
+            Text = "Parent control panel",
             FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterScreen,
             TopMost = true, MaximizeBox = false, MinimizeBox = false, Font = new Font("Segoe UI", 10)
         };
         controlPanel = form;
         var panel = new FlowLayoutPanel {
             Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false,
-            AutoScroll = true, Padding = new Padding(16)
+            AutoScroll = true
         };
         form.Controls.Add(panel);
         panelDisable = PanelButton(panel, "Disable timer…", delegate { ChangeTrackingDisable(); UpdateControlPanel(); });
@@ -1091,10 +1093,33 @@ internal sealed class TimerApp : ApplicationContext
         refresh.Tick += delegate { UpdateControlPanel(); };
         form.FormClosed += delegate { refresh.Dispose(); };
         form.FormClosed += ControlPanelClosed;
+        FitControlPanel(form, panel, Screen.FromPoint(Control.MousePosition).WorkingArea.Height);
         UpdateControlPanel();
         refresh.Start();
         form.Show();
         form.Activate();
+    }
+
+    // Size the panel to show every button. Only a screen too short for them
+    // all scrolls, and the window then widens so the scroll bar does not
+    // take space from the buttons.
+    private static void FitControlPanel(Form form, FlowLayoutPanel panel, int availableHeight)
+    {
+        // The edge spacing is on the buttons because the panel's own padding
+        // is left out of the scroll range, which cut off the last button.
+        const int edge = 19;
+        int content = 0;
+        for (int index = 0; index < panel.Controls.Count; index++)
+        {
+            var button = panel.Controls[index];
+            button.Margin = new Padding(edge, index == 0 ? edge : 3, edge, index == panel.Controls.Count - 1 ? edge : 3);
+            content += button.Height + button.Margin.Vertical;
+        }
+        int width = panel.Controls[0].Width + edge * 2;
+        int available = availableHeight - (form.Height - form.ClientSize.Height);
+        bool scrolls = content > available;
+        form.ClientSize = new Size(width + (scrolls ? SystemInformation.VerticalScrollBarWidth : 0),
+            scrolls ? available : content);
     }
 
     private void UpdateControlPanel()
@@ -1123,7 +1148,7 @@ internal sealed class TimerApp : ApplicationContext
     private Button PanelButton(FlowLayoutPanel panel, string text, EventHandler click, bool enabled = true)
     {
         var button = new Button {
-            Text = text, Width = 356, Height = 36, Enabled = enabled,
+            Text = text, Width = 382, Height = 36, Enabled = enabled,
             TextAlign = ContentAlignment.MiddleLeft, AccessibleName = text.TrimEnd('…')
         };
         if (click != null) button.Click += click;
@@ -1389,8 +1414,9 @@ internal sealed class TimerApp : ApplicationContext
             else selected.Save(familyPath);
             RefreshTamperBaseline("family network settings");
             StartFamily(selected);
-            if (selected != null) MessageBox.Show(renamed ? "This device now appears as " + selected.DisplayName + "." : linked ? "The family passphrase on this device was updated."
-                : "This device is linked. Open Family network to copy its code.", "Family network");
+            if (selected != null) MessageBox.Show((renamed ? "This device now appears as " + selected.DisplayName + "." : linked ? "The family passphrase on this device was updated."
+                : "This device is linked. Open Family network to copy its code.")
+                + (familyNetwork == null ? " Other devices cannot reach it yet. The timer will keep trying to connect." : ""), "Family network");
         }
         catch (Exception error) { MessageBox.Show(error.Message, "Family network"); }
     }
@@ -1402,7 +1428,30 @@ internal sealed class TimerApp : ApplicationContext
         familyLink = link;
         if (link == null) return;
         var handle = overlay.Handle;
+        try { OpenFamilyNetwork(); }
+        catch (System.Net.Sockets.SocketException error)
+        {
+            Log("Family network could not start. Trying again every 30 seconds: " + error.Message);
+            familyRetryAt = clock.Elapsed.TotalSeconds + 30;
+        }
+    }
+
+    private void OpenFamilyNetwork()
+    {
+        var link = familyLink;
         familyNetwork = new FamilyNetwork(link, minutes => ApplyFamilyTime(link, minutes), Log, () => ReadFamilyStatus(link));
+    }
+
+    // The network ports can be busy for a moment, such as when the timer has
+    // just restarted. Without a retry this device stays unreachable until the
+    // next restart.
+    private void RetryFamilyNetwork(double now)
+    {
+        if (familyLink == null || familyNetwork != null || now < familyRetryAt) return;
+        familyRetryAt = now + 30;
+        try { OpenFamilyNetwork(); }
+        catch (System.Net.Sockets.SocketException) { return; }
+        Log("Family network started");
     }
 
     private FamilyStatus ReadFamilyStatus(FamilyLink link)
@@ -1820,6 +1869,7 @@ internal sealed class TimerApp : ApplicationContext
         if ((replay && now > 45) || (preview && !replay && now > 180)) { ExitThread(); return; }
         DetectClockJump(now);
         PersistSession(now, false);
+        RetryFamilyNetwork(now);
         if (tamperWatch != null && now >= nextTamperCheck)
         {
             nextTamperCheck = now + 60;
@@ -2403,6 +2453,10 @@ internal static class Program
         }
         Assert(noBufferMessages.Count == 3 && noBufferMessages.TrueForAll(m => m.Contains("No buffer")),
             "Zero-buffer warnings must say there is no buffer at ten, five and one minute");
+        var bufferNote = new SessionTimer(0, 300, 3600, 4200);
+        bufferNote.Reset(0, true);
+        for (int tick = 1; tick <= 3000; tick++) bufferNote.Update(PlayerState.Playing, tick);
+        Assert(bufferNote.Message.EndsWith(", then a 10 minute buffer"), "Warnings must name the buffer as a 10 minute buffer");
         Assert(noBuffer.SleepRequested && noBuffer.BufferSeconds == 0,
             "A zero buffer sleeps at the session limit");
         var changed = new SessionTimer(0, 300, 3600, 4200);

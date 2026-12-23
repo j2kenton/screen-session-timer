@@ -79,7 +79,7 @@ To opt in, right-click the tray icon, open **Parent control panel**, enter the p
 
 If your folder doesn't have the updater yet, exit the timer from its control panel, download the [latest Windows ZIP](https://github.com/j2kenton/screen-session-timer/releases/latest/download/Screen-Session-Timer-Windows-x64.zip), and extract it into the same folder, replacing the existing app files. That adds the updater for next time.
 
-Your PIN, limits, daily total, overlay position, and sound preferences are saved under `%LOCALAPPDATA%\RobloxTimerMvp`, separate from the app files. They carry over when you reopen the timer under the same Windows account. Restarting the app resumes the current turn, including an expired turn waiting for a parent, so closing and reopening it does not grant more time.
+Your PIN, limits, daily total, overlay position, and sound preferences are saved under `%LOCALAPPDATA%\RobloxTimerMvp`, separate from the app files. They carry over when you reopen the timer under the same Windows account. Restarting the app resumes the current turn, including an expired turn waiting for a parent, so closing and reopening it does not grant more time. If the file holding today’s total is deleted or damaged while the daily limit is on, that day counts as used up until midnight. A parent can switch the daily limit off to allow more time.
 
 ### Use the timer
 

@@ -143,6 +143,20 @@ internal static class OverlayUiTest
             Check(daily != null && daily.Enabled && daily.Minutes == 90 && daily.BufferMinutes == 0,
                 "The daily limit should accept fractional hours and a zero buffer.");
             steps.Enqueue(form => {
+                Check(form.Text == "Free languages", "Expected the free languages dialog.");
+                foreach (var label in form.Controls.OfType<Label>())
+                    Check(TextRenderer.MeasureText(label.Text, label.Font, new Size(label.Width, Int32.MaxValue),
+                        TextFormatFlags.WordBreak).Height <= label.Height, "Dialog text is cut off: " + label.Text);
+                form.Controls.OfType<CheckBox>().Single().Checked = true;
+                form.Controls.OfType<TextBox>().Single().Text = "he, es-MX";
+                Save(form, Path.Combine(previewDirectory, "free-languages.png"));
+            });
+            automation.Start();
+            var languages = TimerSettingsDialog.FreeLanguagesDialog(new FreeLanguages(false, null));
+            if (failure != null) throw failure;
+            Check(languages != null && languages.Enabled && String.Join(",", languages.Codes.ToArray()) == "he,es",
+                "Free languages accepts a comma-separated list.");
+            steps.Enqueue(form => {
                 Check(form.Text == "Bedtime schedule", "Expected the bedtime dialog.");
                 var originalFont = form.Font;
                 using (var largeFont = new Font(originalFont.FontFamily, 12.5f))
@@ -327,6 +341,23 @@ internal static class OverlayUiTest
             var customBuffer = new DailyUsage(usagePath, 3).Update(true, now, 102, 1, 3);
             Check(customBuffer.Grace && customBuffer.Remaining == 180 && customBuffer.BufferSeconds == 180,
                 "A three-minute daily buffer counts three minutes, separately from bedtime.");
+            foreach (bool deleted in new[] { true, false })
+            {
+                if (deleted) File.Delete(usagePath);
+                else File.WriteAllText(usagePath, "broken");
+                SettingsProblems.Drain();
+                var lost = new DailyUsage(usagePath, 10, true);
+                Check(SettingsProblems.Drain().Count == 1, "A lost daily usage file is reported for the log.");
+                var today = DateTimeOffset.Now;
+                var usedUp = lost.Update(true, today, 200, 1440);
+                Check(usedUp.Grace && usedUp.Remaining == 0, "Losing the usage file must not grant a new daily budget or buffer.");
+                Check(!lost.Update(true, new DateTimeOffset(today.Date.AddDays(1).AddSeconds(5)), 201, 60).Grace,
+                    "A lost usage file still resets the next day.");
+            }
+            File.Delete(usagePath);
+            SettingsProblems.Drain();
+            Check(!new DailyUsage(usagePath).Update(true, DateTimeOffset.Now, 300, 60).Grace && SettingsProblems.Drain().Count == 0,
+                "A first run without a daily limit starts normally.");
         }
         finally
         {

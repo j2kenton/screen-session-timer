@@ -63,12 +63,19 @@ internal sealed class DailyUsage
 
     public double SecondsUsed { get; private set; }
 
-    public DailyUsage(string path, int bufferMinutes = DefaultBufferMinutes)
+    // The timer writes this file as soon as it runs, so when a daily limit is
+    // on, a missing file means it was deleted. A missing or unreadable file
+    // must not hand out a fresh daily budget.
+    public DailyUsage(string path, int bufferMinutes = DefaultBufferMinutes, bool limitEnabled = false)
     {
         this.path = path;
         try
         {
-            if (!File.Exists(path)) return;
+            if (!File.Exists(path))
+            {
+                if (path != null && limitEnabled) Lost("is missing", true);
+                return;
+            }
             string[] lines = File.ReadAllLines(path);
             long usage, savedDeadline;
             if (lines.Length == 3 && DateTime.TryParseExact(lines[0], "yyyyMMdd", CultureInfo.InvariantCulture,
@@ -80,10 +87,22 @@ internal sealed class DailyUsage
                 // clock change or tampering while closed; never grant more than the buffer.
                 deadline = Math.Min(savedDeadline, DateTime.UtcNow.AddSeconds(Math.Max(0, bufferMinutes) * 60).Ticks);
             }
-            else SettingsProblems.Report(path, "today's usage starts from zero");
+            else Lost("could not be read", limitEnabled);
         }
-        catch (IOException) { SettingsProblems.Report(path, "today's usage starts from zero"); }
-        catch (UnauthorizedAccessException) { SettingsProblems.Report(path, "today's usage starts from zero"); }
+        catch (IOException) { Lost("could not be read", limitEnabled); }
+        catch (UnauthorizedAccessException) { Lost("could not be read", limitEnabled); }
+    }
+
+    // With a limit on, count today as fully used, buffer included, so losing
+    // the file again cannot earn another buffer. It resets at midnight.
+    private void Lost(string problem, bool limitEnabled)
+    {
+        SettingsProblems.Report(path, limitEnabled ? "today's daily limit counts as used up" : "today's usage starts from zero", problem);
+        if (!limitEnabled) { date = default(DateTime); return; }
+        date = DateTime.Today;
+        SecondsUsed = TimeSpan.FromDays(1).TotalSeconds;
+        deadline = DateTime.UtcNow.Ticks;
+        dirty = true;
     }
 
     public LimitNotice Update(bool active, DateTimeOffset wall, double monotonic, int limitMinutes,

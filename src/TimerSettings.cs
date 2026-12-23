@@ -11,9 +11,9 @@ internal static class SettingsProblems
 {
     private static readonly List<string> pending = new List<string>();
 
-    public static void Report(string path, string fallback)
+    public static void Report(string path, string fallback, string problem = "could not be read")
     {
-        lock (pending) pending.Add(Path.GetFileName(path) + " could not be read, so " + fallback + ".");
+        lock (pending) pending.Add(Path.GetFileName(path) + " " + problem + ", so " + fallback + ".");
     }
 
     public static List<string> Drain()
@@ -249,17 +249,17 @@ internal static class TimerSettingsDialog
     {
         using (var form = Create("Free languages",
             "Videos in these languages do not count against the session or daily limit, but bedtime still applies. "
-            + "Enter language codes separated by commas, such as he for Hebrew or es for Spanish."))
+            + "Enter language codes separated by commas, such as he for Hebrew or es for Spanish.", 80))
         {
-            form.ClientSize = new Size(DialogWidth, 264);
+            form.ClientSize = new Size(DialogWidth, 300);
             var enabled = new CheckBox { Text = "Enable free languages", Checked = current.Enabled,
-                Left = 16, Top = 62, Width = ContentWidth, Height = 30 };
+                Left = 16, Top = 98, Width = ContentWidth, Height = 30 };
             form.Controls.Add(enabled);
-            form.Controls.Add(new Label { Text = "Language codes", Left = 16, Top = 107, Width = 222, Height = 30 });
-            var codes = new TextBox { AccessibleName = "Language codes", Left = 253, Top = 103, Width = 151,
+            form.Controls.Add(new Label { Text = "Language codes", Left = 16, Top = 143, Width = 222, Height = 30 });
+            var codes = new TextBox { AccessibleName = "Language codes", Left = 253, Top = 139, Width = 151,
                 Text = String.Join(", ", current.Codes.ToArray()) };
             form.Controls.Add(codes);
-            var note = new Label { Left = 16, Top = 145, Width = ContentWidth, Height = 58,
+            var note = new Label { Left = 16, Top = 181, Width = ContentWidth, Height = 58,
                 Text = "Applies to Chrome videos where the language can be detected. "
                     + "If the language is unknown, the video counts as usual." };
             form.Controls.Add(note);
@@ -275,20 +275,20 @@ internal static class TimerSettingsDialog
                 }
                 result = new FreeLanguages(enabled.Checked, parsed);
                 form.DialogResult = DialogResult.OK;
-            }, top: 210);
+            }, top: 246);
             form.ShowDialog();
             return result;
         }
     }
 
-    private static Form Create(string title, string description)
+    private static Form Create(string title, string description, int descriptionHeight = 44)
     {
         var form = new Form {
             Text = title, ClientSize = new Size(DialogWidth, 236), FormBorderStyle = FormBorderStyle.FixedDialog,
             StartPosition = FormStartPosition.CenterScreen, TopMost = true, MaximizeBox = false,
             MinimizeBox = false, Font = new Font("Segoe UI", 10)
         };
-        form.Controls.Add(new Label { Text = description, Left = 16, Top = 14, Width = ContentWidth, Height = 44 });
+        form.Controls.Add(new Label { Text = description, Left = 16, Top = 14, Width = ContentWidth, Height = descriptionHeight });
         return form;
     }
 

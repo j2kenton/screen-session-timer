@@ -268,23 +268,26 @@ internal sealed class FamilyNetwork : IDisposable
         this.apply = apply;
         this.log = log;
         this.readStatus = readStatus;
-        using (var rsa = RSA.Create(2048))
-        {
-            var request = new CertificateRequest("CN=Screen Session Timer", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-            using (var generated = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1)))
-                certificate = new X509Certificate2(generated.Export(X509ContentType.Pfx));
-        }
-        fingerprint = FamilyWire.Digest(certificate.RawData);
+        // Take the ports first: a retry while they are busy then costs almost
+        // nothing, because creating the certificate is the slow part.
         listener = new TcpListener(IPAddress.Any, FamilyWire.TimerPort);
         try
         {
             listener.Start(8);
             discovery = new UdpClient(FamilyWire.DiscoveryPort);
+            using (var rsa = RSA.Create(2048))
+            {
+                var request = new CertificateRequest("CN=Screen Session Timer", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+                using (var generated = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1)))
+                    certificate = new X509Certificate2(generated.Export(X509ContentType.Pfx));
+            }
+            fingerprint = FamilyWire.Digest(certificate.RawData);
         }
         catch
         {
             listener.Stop();
-            certificate.Dispose();
+            if (discovery != null) discovery.Close();
+            if (certificate != null) certificate.Dispose();
             throw;
         }
         new Thread(Advertise) { IsBackground = true }.Start();
