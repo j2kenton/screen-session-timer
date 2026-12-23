@@ -24,6 +24,12 @@ The overlay and reminders identify the next limit or cutoff, whichever is due fi
 
 Open **Bedtime schedule** or **Daily limit** from the Windows **Parent control panel** or Android **Parent controls**. Windows prompts for the parent PIN once when the control panel opens; everything inside it then works without another prompt until you close the panel. Android likewise confirms the device screen lock once when **Parent controls** opens, and returns there after each setting until you choose **Close parent controls**; without a secure screen lock (PIN, pattern or password) that only a parent knows, parent controls stay unavailable. The daily total is stored locally in the Windows account or Android profile running the app. Bedtime and the daily reset follow the device clock, so leave automatic date and time turned on on both Windows and Android; a changed clock moves bedtime and the midnight reset with it.
 
+## Usage log
+
+Each device keeps its own persistent usage log, so you can see how time was actually spent: sessions starting, pausing, resuming and entering buffer time; warnings shown; bedtime and daily limits being reached; cutoffs, sleep and lock; which tracked app or service was in use (app names only — never video titles, URLs or content; on Windows, free-language playback that did not count); parent changes such as limits, time added, disabling and PIN or screen-lock unlocks, including incorrect PIN entries; tamper checks; and the timer starting, stopping and updating. Events are logged when they change, not every second.
+
+Open **View logs** in the Windows **Parent control panel** or Android **Parent controls** — behind the same parent PIN or screen lock as the other parent controls — to read it oldest first, copy it, or clear it. On Windows the log is `events.log` under `%LOCALAPPDATA%\RobloxTimerMvp`; on Android it is `usage.log` in the app's private storage. Each line carries the date and time. The log stays on the device and is never sent anywhere (copying it is up to you). To stop it growing without bound it rotates at 512 KB, keeping three older files (about 2 MB in total), and entries older than 90 days are dropped once a day. On Android the viewer shows and copies the most recent part of the log when it is very long.
+
 ## Set time remaining from another device
 
 Link Windows PCs and Android phones running Screen Session Timer on your home network. Any linked device can change the time remaining for another device’s current turn after parent approval.
@@ -95,6 +101,7 @@ Left-click or right-click the tray icon to open its menu. It groups overlay and 
 | Disable the timer | Select **Disable timer** in the control panel. Select **Enable timer now** to turn it back on early. |
 | Let a language not count | **Free languages** in the control panel. Enable it and enter language codes, such as `he` for Hebrew. Chrome videos detected in those languages do not count against the session or daily limits. Bedtime still applies to them. |
 | Move or hide the overlay | Use an edge arrow to move it. Use **−** to hide it until the next warning, or use the tray’s five-minute hide. **Show overlay now** brings it back. The timer keeps counting while hidden. |
+| See how time was used | **View logs** in the control panel. Copy or clear the log there. |
 | Hand off to another child | Use **×** and enter the parent PIN, or **End turn** in the control panel. The timer waits for the next activity and starts a fresh turn. **Exit timer** in the control panel closes the program. |
 
 ![Windows Bedtime schedule dialog with a 22:00 start and 07:00 end](docs/windows-bedtime-settings.png)
@@ -115,7 +122,7 @@ Treat the timer as a deterrent, not enforcement. It runs inside the child's own 
 
 After a session cutoff, a confirmed Windows wake and unlock starts a fresh turn automatically. If Windows cannot confirm both, the turn stays expired. The overlay points to **Start new turn** in the control panel and requests sleep again if tracked activity is still running after the one-minute reminder. The daily budget and bedtime deadline still apply.
 
-Roblox detection uses the game process’s local network activity and can vary across builds and experiences. The Chrome extension reports the service name, playback state, and detected language to the desktop app. The app stores its PIN hash, preferences, and activity log under `%LOCALAPPDATA%\RobloxTimerMvp` on the PC. The log also records settings changed outside the timer, a missing PIN file, and runs that did not shut down cleanly.
+Roblox detection uses the game process’s local network activity and can vary across builds and experiences. The Chrome extension reports the service name, playback state, and detected language to the desktop app. The app stores its PIN hash, preferences, and usage log (`events.log`) under `%LOCALAPPDATA%\RobloxTimerMvp` on the PC. The log also records settings changed outside the timer, a missing PIN file, and runs that did not shut down cleanly; see [Usage log](#usage-log) for what is recorded and how long it is kept.
 
 ### Build and update from a local clone
 
@@ -180,7 +187,7 @@ Open **App info for restricted settings** from the timer. You can also go to **S
 
 Game menus, video browsing, and paused videos count while a tracked app is in the foreground. Chrome and other browsers are outside the default list. A tracked app in split screen or picture-in-picture counts while its window is on screen, even if another app has focus.
 
-Usage Access provides app foreground and background events. The Accessibility service draws the countdown, locks the screen, and receives window-change events only to know which apps are on screen in split screen or picture-in-picture. It has no window-content or screenshot capability. App selections, limits and the current turn are saved locally.
+Usage Access provides app foreground and background events. The Accessibility service draws the countdown, locks the screen, and receives window-change events only to know which apps are on screen in split screen or picture-in-picture. It has no window-content or screenshot capability. App selections, limits, the current turn and the usage log are saved locally; see [Usage log](#usage-log).
 
 ### Build Android from source
 
