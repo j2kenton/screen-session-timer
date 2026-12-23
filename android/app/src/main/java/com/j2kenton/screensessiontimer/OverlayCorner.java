@@ -11,6 +11,10 @@ enum OverlayCorner {
         this.bottom = bottom;
     }
 
+    String label() {
+        return (bottom ? "bottom " : "top ") + (right ? "right" : "left");
+    }
+
     OverlayCorner swipe(float dx, float dy, boolean releasedInCenter) {
         if (releasedInCenter) return at(!right, !bottom);
         float horizontal = Math.abs(dx);

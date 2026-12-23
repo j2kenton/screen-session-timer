@@ -10,12 +10,15 @@ import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Bundle;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.SoundEffectConstants;
 import android.view.View;
 import android.view.ViewConfiguration;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.WindowManager;
 import android.widget.TextView;
 
@@ -38,6 +41,10 @@ final class CountdownOverlay {
     private boolean ignoreTouch;
     private boolean attachFailed;
     private boolean finalWarning;
+    // Custom accessibility action ids, generated once per process.
+    private static final int ACTION_HIDE = View.generateViewId();
+    private static final int[] ACTION_MOVE = {
+            View.generateViewId(), View.generateViewId(), View.generateViewId(), View.generateViewId()};
 
     CountdownOverlay(Context context, TimerPreferences preferences) {
         this.context = context;
@@ -57,7 +64,7 @@ final class CountdownOverlay {
         if (label == null && !attach()) return;
         if (!text.contentEquals(label.getText())) {
             label.setText(text);
-            label.setContentDescription(text + ". Tap for parent controls.");
+            label.setContentDescription(text + ". Tap for parent controls. Accessibility actions can move or hide it.");
         }
         background.setColor(overdue ? Color.rgb(100, 52, 25) : Color.rgb(19, 52, 50));
     }
@@ -79,6 +86,44 @@ final class CountdownOverlay {
         view.setOnClickListener(clicked -> context.startActivity(new Intent(context, MainActivity.OverlayControls.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP)));
         view.setOnTouchListener(this::handleTouch);
+        view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        view.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                // TalkBack alternative to swiping: move to any other corner, or
+                // hide for five minutes (not during the final warning, matching
+                // the swipe rule).
+                for (OverlayCorner destination : OverlayCorner.values()) {
+                    if (destination == corner) continue;
+                    info.addAction(new AccessibilityNodeInfo.AccessibilityAction(
+                            ACTION_MOVE[destination.ordinal()],
+                            "Move countdown to " + destination.label()));
+                }
+                if (!finalWarning) {
+                    info.addAction(new AccessibilityNodeInfo.AccessibilityAction(
+                            ACTION_HIDE, "Hide countdown for 5 minutes"));
+                }
+            }
+
+            @Override public boolean performAccessibilityAction(View host, int action, Bundle arguments) {
+                if (action == ACTION_HIDE) {
+                    if (finalWarning) return false;
+                    hideForFiveMinutes(host);
+                    return true;
+                }
+                for (OverlayCorner destination : OverlayCorner.values()) {
+                    if (action == ACTION_MOVE[destination.ordinal()]) {
+                        if (destination == corner || movement != null || label == null) return false;
+                        Rect frame = new Rect();
+                        host.getWindowVisibleDisplayFrame(frame);
+                        move(destination, frame);
+                        host.announceForAccessibility("Countdown moved to " + destination.label());
+                        return true;
+                    }
+                }
+                return super.performAccessibilityAction(host, action, arguments);
+            }
+        });
         background = new GradientDrawable();
         background.setCornerRadius(dp(12));
         view.setBackground(background);
@@ -125,10 +170,7 @@ final class CountdownOverlay {
                             && event.getRawY() > frame.top + insetY && event.getRawY() < frame.bottom - insetY;
                     OverlayCorner destination = corner.swipe(dx, dy, center);
                     if (destination != corner) move(destination, frame);
-                    else if (!finalWarning) {
-                        snooze.start(SystemClock.elapsedRealtime());
-                        hide();
-                    }
+                    else if (!finalWarning) hideForFiveMinutes(view);
                 } else if (!swiping && distance <= touchSlop
                         && event.getEventTime() - event.getDownTime() <= ViewConfiguration.getLongPressTimeout()) {
                     view.performClick();
@@ -143,7 +185,15 @@ final class CountdownOverlay {
         return true;
     }
 
+    private void hideForFiveMinutes(View view) {
+        if (preferences.alertSounds().clickOnHide()) view.playSoundEffect(SoundEffectConstants.CLICK);
+        snooze.start(SystemClock.elapsedRealtime());
+        hide();
+    }
+
     private void move(OverlayCorner destination, Rect frame) {
+        if (label != null && preferences.alertSounds().clickOnMove(preferences.moveSound()))
+            label.playSoundEffect(SoundEffectConstants.CLICK);
         int horizontal = corner.right == destination.right ? 0 : Math.max(0, frame.width() - label.getWidth() - 2 * margin);
         int vertical = corner.bottom == destination.bottom ? 0 : Math.max(0, frame.height() - label.getHeight() - 2 * margin);
         corner = destination;

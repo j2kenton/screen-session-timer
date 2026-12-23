@@ -13,6 +13,13 @@ public final class OverlayCornerTest {
         assertEquals(TOP_RIGHT, BOTTOM_RIGHT.swipe(-10, -90, false));
     }
 
+    @Test public void labelsNameEachCornerForAccessibilityActions() {
+        assertEquals("top left", TOP_LEFT.label());
+        assertEquals("top right", TOP_RIGHT.label());
+        assertEquals("bottom left", BOTTOM_LEFT.label());
+        assertEquals("bottom right", BOTTOM_RIGHT.label());
+    }
+
     @Test public void diagonalAndCenterDragsChangeBothEdges() {
         assertEquals(BOTTOM_LEFT, TOP_RIGHT.swipe(-90, 80, false));
         assertEquals(TOP_RIGHT, BOTTOM_LEFT.swipe(90, -80, false));

@@ -20,6 +20,10 @@ internal sealed class OverlayPreferences
     public AlertSounds Sounds = AlertSounds.KeyMoments;
     public bool MoveSound;
     public bool SpeakReminders;
+    // The parent's permanent "Show countdown over tracked apps" choice, as
+    // on Android. Off hides the countdown entirely (warnings still sound);
+    // the temporary hide/minimise is separate and only applies while on.
+    public bool ShowCountdown = true;
 
     public OverlayPreferences(string path)
     {
@@ -37,6 +41,11 @@ internal sealed class OverlayPreferences
                 Sounds = sounds;
             if (values.Length > 2 && Boolean.TryParse(values[2], out move)) MoveSound = move;
             if (values.Length > 3) Boolean.TryParse(values[3], out SpeakReminders);
+            // Older files have no fifth line; the countdown was always shown,
+            // and an unreadable line keeps it shown rather than hiding it.
+            bool showCountdown;
+            if (values.Length > 4 && Boolean.TryParse(values[4], out showCountdown))
+                ShowCountdown = showCountdown;
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
@@ -48,7 +57,8 @@ internal sealed class OverlayPreferences
         try
         {
             string pending = path + ".tmp";
-            File.WriteAllLines(pending, new[] { Corner.ToString(), Sounds.ToString(), MoveSound.ToString(), SpeakReminders.ToString() });
+            File.WriteAllLines(pending, new[] { Corner.ToString(), Sounds.ToString(), MoveSound.ToString(),
+                SpeakReminders.ToString(), ShowCountdown.ToString() });
             if (File.Exists(path)) File.Replace(pending, path, null);
             else File.Move(pending, path);
         }
@@ -127,7 +137,17 @@ internal sealed class TimerOverlay : Form
     private double slideStart = -1, pulseStart = -1;
 
     public event Action<OverlayCorner> Moved;
-    public event Action HideRequested, EndTurnRequested;
+    public event Action HideRequested, EndTurnRequested, PanelRequested;
+
+    // A press that ends near where it started is a click on the countdown
+    // itself (open the parent panel); a press that travels is not, so it
+    // can never be mistaken for the move arrows or a drag.
+    internal static bool IsClick(Point down, Point up)
+    {
+        return Math.Abs(up.X - down.X) <= 6 && Math.Abs(up.Y - down.Y) <= 6;
+    }
+
+    private Point? pressAt;
     protected override bool ShowWithoutActivation { get { return true; } }
     protected override CreateParams CreateParams
     {
@@ -152,6 +172,27 @@ internal sealed class TimerOverlay : Form
         };
         Controls.Add(title);
         Controls.Add(detail);
+        // Clicking the countdown (not the arrows or window buttons, which
+        // are separate controls) opens the parent control panel. The
+        // overlay never takes activation, so this cannot steal the game's
+        // keyboard focus; the PIN prompt is what gates the panel.
+        AccessibleName = "Countdown. Click to open parent controls (parent PIN required)";
+        foreach (Control surface in new Control[] { this, title, detail })
+        {
+            surface.Cursor = Cursors.Hand;
+            surface.MouseDown += delegate(object sender, MouseEventArgs e) {
+                if (e.Button == MouseButtons.Left)
+                    pressAt = ((Control)sender).PointToScreen(e.Location);
+            };
+            surface.MouseUp += delegate(object sender, MouseEventArgs e) {
+                if (e.Button != MouseButtons.Left || !pressAt.HasValue) return;
+                bool click = IsClick(pressAt.Value, ((Control)sender).PointToScreen(e.Location));
+                pressAt = null;
+                if (click && PanelRequested != null) PanelRequested();
+            };
+        }
+        tips.SetToolTip(title, "Open parent controls (parent PIN required)");
+        tips.SetToolTip(detail, "Open parent controls (parent PIN required)");
         minimize = AddWindowButton(222, false, "Hide until next warning", delegate { if (HideRequested != null) HideRequested(); });
         AddWindowButton(263, true, "End turn (parent PIN)", delegate { if (EndTurnRequested != null) EndTurnRequested(); });
         pulseArea = new Rectangle(Edge, Edge, ClientSize.Width - Edge * 2 - 1, ClientSize.Height - Edge * 2 - 1);
@@ -167,7 +208,7 @@ internal sealed class TimerOverlay : Form
     private Button AddWindowButton(int left, bool isClose, string name, Action pressed)
     {
         var button = new WindowButton(isClose) {
-            Bounds = new Rectangle(left, 23, 38, 28), AccessibleName = name, TabStop = false
+            Bounds = new Rectangle(left, 23, 38, 28), AccessibleName = name, Cursor = Cursors.Default
         };
         tips.SetToolTip(button, name);
         button.Click += delegate { pressed(); };
@@ -177,7 +218,7 @@ internal sealed class TimerOverlay : Form
 
     private void AddArrow(Direction direction, Rectangle bounds)
     {
-        var arrow = new ArrowButton(direction) { Bounds = bounds };
+        var arrow = new ArrowButton(direction) { Bounds = bounds, Cursor = Cursors.Default };
         tips.SetToolTip(arrow, arrow.AccessibleName);
         arrow.Click += delegate {
             OverlayCorner next = OverlayPosition.Move(corner, direction);
@@ -283,6 +324,18 @@ internal sealed class TimerOverlay : Form
         base.Dispose(disposing);
     }
 
+    // The buttons stay in the tab order and paint a focus rectangle, and
+    // Enter/Space press them as usual if focus ever reaches them. The
+    // overlay itself still never activates (WS_EX_NOACTIVATE above), so it
+    // cannot take the keyboard away from a game; the tray menu and parent
+    // panel remain the keyboard route to these actions.
+    private static void PaintFocus(Graphics graphics, int width, int height, bool focused)
+    {
+        if (focused)
+            ControlPaint.DrawFocusRectangle(graphics, new Rectangle(1, 1, width - 2, height - 2),
+                Color.White, Surface);
+    }
+
     private sealed class WindowButton : Button
     {
         private readonly bool isClose;
@@ -298,6 +351,8 @@ internal sealed class TimerOverlay : Form
 
         protected override void OnMouseEnter(EventArgs e) { hovered = true; Invalidate(); base.OnMouseEnter(e); }
         protected override void OnMouseLeave(EventArgs e) { hovered = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
 
         protected override void OnPaint(PaintEventArgs e)
         {
@@ -316,6 +371,7 @@ internal sealed class TimerOverlay : Form
                 }
                 else e.Graphics.DrawLine(pen, x - 6, y + 3, x + 6, y + 3);
             }
+            PaintFocus(e.Graphics, Width, Height, Focused);
         }
     }
 
@@ -331,11 +387,12 @@ internal sealed class TimerOverlay : Form
             FlatAppearance.BorderSize = 0;
             UseVisualStyleBackColor = false;
             AccessibleName = "Move overlay " + direction.ToString().ToLowerInvariant();
-            TabStop = false;
         }
 
         protected override void OnMouseEnter(EventArgs e) { hovered = true; Invalidate(); base.OnMouseEnter(e); }
         protected override void OnMouseLeave(EventArgs e) { hovered = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
 
         protected override void OnPaint(PaintEventArgs e)
         {
@@ -353,6 +410,7 @@ internal sealed class TimerOverlay : Form
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             using (var brush = new SolidBrush(Enabled ? Color.FromArgb(216, 229, 250) : Color.FromArgb(98, 111, 132)))
                 e.Graphics.FillPolygon(brush, points);
+            PaintFocus(e.Graphics, Width, Height, Focused);
         }
     }
 }

@@ -59,6 +59,9 @@ public class MainActivity extends Activity {
 
     private TextView countdown;
     private TextView status;
+    private TextView healthWarning;
+    private Button alertSounds;
+    private CheckBox moveSound;
     private Button usageAccess;
     private Button setup;
     private Button restrictedSettings;
@@ -67,6 +70,7 @@ public class MainActivity extends Activity {
     private TextView parentLockNotice;
     private Button finishUpdate;
     private boolean awaitingInstallSettings;
+    private boolean awaitingManualUpdate;
     // True while Parent controls is open: the screen lock is confirmed once,
     // when it opens, and not again until it is closed.
     private boolean parentSession;
@@ -104,6 +108,9 @@ public class MainActivity extends Activity {
         countdown = addText(card, TimerSession.format(preferences.soft() * TimerSession.MINUTE_MS), 54, TEAL, true);
         status = addText(card, "", 16, INK, false);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        healthWarning = addText(card, "", 15, Color.rgb(140, 60, 20), true);
+        healthWarning.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        healthWarning.setVisibility(View.GONE);
 
         Switch voice = new Switch(this);
         voice.setText("Speak reminders");
@@ -115,6 +122,14 @@ public class MainActivity extends Activity {
             if (service != null) service.settingsChanged();
         });
         add(page, voice, 12);
+        alertSounds = button(page, "", 4, view -> chooseAlertSounds());
+        moveSound = new CheckBox(this);
+        moveSound.setText("Play a click on move");
+        moveSound.setMinHeight(dp(48));
+        moveSound.setChecked(preferences.moveSound());
+        moveSound.setOnCheckedChangeListener((control, enabled) -> preferences.setMoveSound(enabled));
+        add(page, moveSound, 0);
+        refreshSoundControls();
         usageAccess = button(page, "Allow usage access", 20,
                 view -> startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)));
         setup = button(page, "Enable screen lock", 8,
@@ -152,6 +167,10 @@ public class MainActivity extends Activity {
             awaitingInstallSettings = false;
             if (getPackageManager().canRequestPackageInstalls()) AndroidUpdates.schedule(this, true);
         }
+        if (awaitingManualUpdate) {
+            awaitingManualUpdate = false;
+            if (getPackageManager().canRequestPackageInstalls()) checkForUpdatesNow();
+        }
         boolean secure = getSystemService(KeyguardManager.class).isDeviceSecure();
         parentControls.setCompoundDrawablesRelativeWithIntrinsicBounds(secure ? R.drawable.ic_lock : R.drawable.ic_lock_open, 0, 0, 0);
         parentControls.setContentDescription(secure ? "Parent controls, parent-only device screen lock required"
@@ -172,6 +191,19 @@ public class MainActivity extends Activity {
         boolean hasUsageAccess = ForegroundApp.hasAccess(this);
         boolean canNotify = getSystemService(NotificationManager.class).areNotificationsEnabled();
         boolean armed = connected && service.isArmed();
+        List<TimerHealth.Issue> issues = TimerHealth.evaluate(hasUsageAccess, connected, canNotify, false);
+        if (issues.isEmpty()) {
+            healthWarning.setVisibility(View.GONE);
+        } else {
+            StringBuilder warning = new StringBuilder("Needs attention: ");
+            for (int index = 0; index < issues.size(); index++) {
+                if (index > 0) warning.append("; ");
+                warning.append(healthIssueShort(issues.get(index)));
+            }
+            warning.append(". A parent can check Parent controls \u2192 Timer health.");
+            setText(healthWarning, warning.toString());
+            healthWarning.setVisibility(View.VISIBLE);
+        }
         usageAccess.setVisibility(hasUsageAccess ? View.GONE : View.VISIBLE);
         setup.setVisibility(connected ? View.GONE : View.VISIBLE);
         restrictedSettings.setVisibility(connected ? View.GONE : View.VISIBLE);
@@ -270,12 +302,19 @@ public class MainActivity extends Activity {
         List<String> entries = new ArrayList<>(Arrays.asList(localChoices));
         entries.add("Free languages");
         entries.add("Family network");
+        int healthCount = parentHealthCount();
+        entries.add(healthCount == 0 ? "Timer health" : "Timer health (" + healthCount + " to check)");
         entries.add("Automatic updates");
+        entries.add("Check for updates now");
         entries.add("View logs");
         if (FamilyNetwork.Link.load(this) != null) entries.add("Set time remaining on another device");
         entries.add("Close parent controls");
         String[] choices = entries.toArray(new String[0]);
         AlertDialog.Builder menu = new AlertDialog.Builder(this).setTitle("Parent controls").setItems(choices, (dialog, which) -> {
+            if (choices[which].startsWith("Timer health")) {
+                if (requireScreenLock()) showTimerHealth();
+                return;
+            }
             switch (choices[which]) {
                 case "Disable timer": if (requireScreenLock()) editTrackingDisable(); break;
                 case "Enable timer now":
@@ -294,6 +333,7 @@ public class MainActivity extends Activity {
                 case "Family network": if (requireScreenLock()) editFamily(); break;
                 case "Automatic updates": if (requireScreenLock()) editAutomaticUpdates(); break;
                 case "View logs": if (requireScreenLock()) showLogs(); break;
+                case "Check for updates now": if (requireScreenLock()) checkForUpdatesNow(); break;
                 case "Set time remaining on another device": if (requireScreenLock()) findFamilyDevices(); break;
                 case "Start new turn": startSession(false); showParentControls(); break;
                 case "End session": service.stop(); render(); showParentControls(); break;
@@ -309,23 +349,185 @@ public class MainActivity extends Activity {
         menu.show();
     }
 
+    private void chooseAlertSounds() {
+        AlertSounds current = preferences.alertSounds();
+        String[] labels = new String[AlertSounds.values().length];
+        for (AlertSounds setting : AlertSounds.values()) labels[setting.ordinal()] = setting.label;
+        new AlertDialog.Builder(this).setTitle("Alert sounds")
+                .setMessage("Key moments chimes at Time\u2019s up and the final ten seconds. "
+                        + "All reminders chimes at every reminder. A spoken reminder replaces the chime. "
+                        + "Chimes use the notification sound, so silent mode and Do Not Disturb still apply.")
+                .setSingleChoiceItems(labels, current.ordinal(), (dialog, which) -> {
+                    preferences.setAlertSounds(AlertSounds.values()[which]);
+                    refreshSoundControls();
+                    dialog.dismiss();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void refreshSoundControls() {
+        AlertSounds sounds = preferences.alertSounds();
+        alertSounds.setText("Alert sounds: " + sounds.label);
+        alertSounds.setContentDescription("Alert sounds, " + sounds.label + ". Tap to change.");
+        moveSound.setEnabled(sounds != AlertSounds.OFF);
+    }
+
+    private static String healthIssueShort(TimerHealth.Issue issue) {
+        switch (issue) {
+            case USAGE_ACCESS_OFF: return "usage access is off";
+            case ACCESSIBILITY_OFF: return "the accessibility service is off";
+            case NOTIFICATIONS_OFF: return "timer notifications are off";
+            default: return "the timer last stopped without a clean shutdown";
+        }
+    }
+
+    /** Current permission problems plus anything recorded for a parent to see. */
+    private int parentHealthCount() {
+        int count = TimerHealth.evaluate(ForegroundApp.hasAccess(this), TimerService.connected() != null,
+                getSystemService(NotificationManager.class).areNotificationsEnabled(), false).size();
+        if (preferences.healthEvent() != null) count++;
+        if (preferences.serviceRunning() && TimerService.connected() == null) count++;
+        return count;
+    }
+
+    private void showTimerHealth() {
+        boolean usageAccess = ForegroundApp.hasAccess(this);
+        boolean connected = TimerService.connected() != null;
+        boolean canNotify = getSystemService(NotificationManager.class).areNotificationsEnabled();
+        boolean unclean = preferences.serviceRunning() && !connected;
+        List<TimerHealth.Issue> issues = TimerHealth.evaluate(usageAccess, connected, canNotify, unclean);
+        StringBuilder message = new StringBuilder();
+        for (TimerHealth.Issue issue : issues) {
+            if (message.length() > 0) message.append("\n\n");
+            switch (issue) {
+                case USAGE_ACCESS_OFF:
+                    message.append("\u2022 Usage access is off, so the timer cannot tell which app is open. "
+                            + "Fix: tap Allow usage access on the main screen, select Screen Session Timer, "
+                            + "and permit usage access.");
+                    break;
+                case ACCESSIBILITY_OFF:
+                    message.append("\u2022 The accessibility service is off, so the countdown overlay and "
+                            + "screen lock are unavailable. Fix: tap Enable screen lock on the main screen, "
+                            + "select Screen Session Timer, and turn the service on. If Android blocks it, "
+                            + "use App info for restricted settings first.");
+                    break;
+                case NOTIFICATIONS_OFF:
+                    message.append("\u2022 Timer notifications are off, so the countdown and warning "
+                            + "notifications (including alert chimes) will not show. Fix: tap Allow timer "
+                            + "notifications on the main screen and allow them.");
+                    break;
+                default:
+                    message.append("\u2022 The timer service is not running and last stopped without a "
+                            + "clean shutdown (device restart, app update, force-stop or crash). Turning "
+                            + "the accessibility service back on restarts it; the current turn is kept.");
+                    break;
+            }
+        }
+        String event = preferences.healthEvent();
+        if (event != null) {
+            if (message.length() > 0) message.append("\n\n");
+            message.append("Recorded ")
+                    .append(DateUtils.formatDateTime(this, preferences.healthEventAt(),
+                            DateUtils.FORMAT_SHOW_DATE | DateUtils.FORMAT_SHOW_TIME))
+                    .append(": ").append(event);
+        }
+        if (message.length() == 0) {
+            message.append("Everything the timer needs is on: usage access, the accessibility service "
+                    + "and timer notifications. Nothing has been recorded since a parent last checked.");
+        }
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("Timer health")
+                .setMessage(message.toString())
+                .setPositiveButton("OK", null)
+                .setOnDismissListener(dismissed -> { if (parentSession) showParentControls(); });
+        if (event != null) {
+            dialog.setNeutralButton("Mark event as seen", (window, which) -> {
+                preferences.clearHealthEvent();
+                render();
+            });
+        }
+        dialog.show();
+    }
+
     private void editAutomaticUpdates() {
         boolean enabled = AndroidUpdates.enabled(this);
         boolean installsAllowed = getPackageManager().canRequestPackageInstalls();
-        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("Automatic updates")
-                .setMessage((enabled ? AndroidUpdates.status(this) : "Check GitHub for new versions and install when Android allows it.")
-                        + (enabled && !installsAllowed ? "\n\nAllow installs from this app to continue." : ""))
+        boolean[] returnToPanel = {true};
+        new AlertDialog.Builder(this).setTitle("Automatic updates")
+                .setMessage((enabled ? "Automatic updates are on. " : "Automatic updates are off. "
+                                + "You can still check once now without turning them on. ")
+                        + AndroidUpdates.status(this)
+                        + (!installsAllowed ? "\n\nAllow installs from this app to check for updates." : ""))
                 .setPositiveButton(enabled ? "Turn off" : "Turn on", (window, which) -> {
                     AndroidUpdates.setEnabled(this, !enabled);
                     UsageLog.append(this, "Parent set automatic updates " + (!enabled ? "on" : "off"));
-                    if (!enabled && !installsAllowed) openUpdateInstallSettings();
+                    if (!enabled && !installsAllowed) {
+                        returnToPanel[0] = false;
+                        openUpdateInstallSettings();
+                    }
                     render();
-                }).setNegativeButton("Close", null);
-        if (enabled) dialog.setNeutralButton(installsAllowed ? "Check now" : "Allow installs", (window, which) -> {
-            if (installsAllowed) AndroidUpdates.schedule(this, true);
-            else openUpdateInstallSettings();
-        });
-        dialog.show();
+                })
+                .setNeutralButton(installsAllowed ? "Check for updates now" : "Allow installs",
+                        (window, which) -> {
+                            returnToPanel[0] = false;
+                            checkForUpdatesNow();
+                        })
+                .setNegativeButton("Close", null)
+                .setOnDismissListener(dismissed -> {
+                    if (returnToPanel[0] && parentSession) showParentControls();
+                })
+                .show();
+    }
+
+    /** One-off update check from Parent controls, automatic updates on or off. */
+    private void checkForUpdatesNow() {
+        if (!getPackageManager().canRequestPackageInstalls()) {
+            boolean[] returnToPanel = {true};
+            new AlertDialog.Builder(this).setTitle("Check for updates now")
+                    .setMessage("Android needs you to allow installs from Screen Session Timer first. "
+                            + "The check then runs once; automatic updates stay as they are.")
+                    .setPositiveButton("Allow installs", (window, which) -> {
+                        returnToPanel[0] = false;
+                        awaitingManualUpdate = true;
+                        openUpdateInstallSettings();
+                    })
+                    .setNegativeButton("Cancel", null)
+                    .setOnDismissListener(dismissed -> {
+                        if (returnToPanel[0] && parentSession) showParentControls();
+                    })
+                    .show();
+            return;
+        }
+        AndroidUpdates.CheckResult result = AndroidUpdates.checkNow(this);
+        showUpdateStatus(result == AndroidUpdates.CheckResult.ALREADY_CHECKING
+                ? "A check is already under way.\n\n" : "");
+    }
+
+    private void showUpdateStatus(String prefix) {
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Check for updates now")
+                .setMessage(prefix + AndroidUpdates.status(this))
+                .setPositiveButton("Close", null)
+                .setNeutralButton("Approve install", (window, which) -> {
+                    PendingIntent approval = AndroidUpdates.pendingApproval(this);
+                    if (approval != null) {
+                        try { approval.send(); } catch (PendingIntent.CanceledException expired) { render(); }
+                    }
+                })
+                .setOnDismissListener(dismissed -> { if (parentSession) showParentControls(); })
+                .show();
+        Runnable poll = new Runnable() {
+            @Override public void run() {
+                if (!dialog.isShowing()) return;
+                String automatic = AndroidUpdates.enabled(MainActivity.this)
+                        ? "Automatic updates are on."
+                        : "Automatic updates stay off; this was a one-off check.";
+                dialog.setMessage(prefix + AndroidUpdates.status(MainActivity.this) + "\n\n" + automatic);
+                dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
+                        .setEnabled(AndroidUpdates.pendingApproval(MainActivity.this) != null);
+                handler.postDelayed(this, 1_000);
+            }
+        };
+        poll.run();
     }
 
     private void openUpdateInstallSettings() {

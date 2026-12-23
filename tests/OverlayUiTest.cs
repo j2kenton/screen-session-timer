@@ -38,12 +38,18 @@ internal static class OverlayUiTest
                 var close = buttons["End turn (parent PIN)"];
                 Check(minimize.Width >= 32 && minimize.Height >= 26 && close.Width >= 32,
                     "The two window controls should have generous click targets.");
-                int hides = 0, ends = 0;
+                int hides = 0, ends = 0, panels = 0;
                 overlay.HideRequested += delegate { hides++; };
                 overlay.EndTurnRequested += delegate { ends++; };
+                overlay.PanelRequested += delegate { panels++; };
                 minimize.PerformClick();
                 close.PerformClick();
                 Check(hides == 1 && ends == 1, "Minimize and close should send distinct actions.");
+                Check(panels == 0, "The window buttons must not also open the parent panel.");
+                Check(buttons.Values.All(button => button.TabStop),
+                    "Overlay buttons stay in the tab order for keyboard and screen-reader users.");
+                Check(overlay.AccessibleName.Contains("parent controls"),
+                    "The countdown itself announces that clicking it opens parent controls.");
                 Save(overlay, args[0]);
                 var area = Screen.PrimaryScreen.WorkingArea;
                 var start = overlay.Location;

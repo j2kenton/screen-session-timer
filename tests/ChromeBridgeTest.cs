@@ -42,6 +42,16 @@ internal static class ChromeBridgeTest
             Send(file, "{\"entries\":[{\"site\":\"youtube\",\"language\":\"he\"},{\"site\":\"netflix\",\"language\":\"\"}]}");
             Assert(ChromePlayback.Read(folder, DateTime.UtcNow, free).Counted == "netflix",
                 "A counted video wins over a free-language one");
+            Send(file, "{\"entries\":[{\"site\":\"disney-plus\",\"language\":\"he\"}]}");
+            state = ChromePlayback.Read(folder, DateTime.UtcNow, free);
+            Assert(state.Counted == "" && state.Free == "disney-plus"
+                && ChromePlayback.DisplayName("disney-plus") == "Disney+",
+                "Free-language Disney+ playback does not count");
+            Send(file, "{\"site\":\"twitch\"}");
+            Assert(ChromePlayback.Read(folder, DateTime.UtcNow, free).Counted == "twitch"
+                && ChromePlayback.DisplayName("prime-video") == "Prime Video"
+                && ChromePlayback.DisplayName("twitch") == "Twitch",
+                "Twitch and Prime Video are supported sites");
             Send(file, "{\"entries\":[]}");
             Assert(!File.Exists(file), "Clear when nothing is playing");
             Assert(ChromePlayback.LastHeartbeat(folder, DateTime.UtcNow).HasValue,

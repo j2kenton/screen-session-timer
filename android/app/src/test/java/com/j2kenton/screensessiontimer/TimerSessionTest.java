@@ -148,11 +148,11 @@ public final class TimerSessionTest {
         timer.arm(1, 0);
         timer.update(true, 1_000);
         assertEquals(50_000, timer.nextUpdateIn(1_000));
-        assertEquals(null, timer.takeReminder(50_999));
-        assertEquals("The phone will lock in ten seconds.", timer.takeReminder(51_000));
+        assertEquals(null, message(timer.takeReminder(50_999)));
+        assertEquals("The phone will lock in ten seconds.", message(timer.takeReminder(51_000)));
         timer.update(false, 51_000);
         timer.update(true, 61_000);
-        assertEquals(null, timer.takeReminder(61_000));
+        assertEquals(null, message(timer.takeReminder(61_000)));
         assertEquals(10_000, timer.nextUpdateIn(61_000));
         assertEquals(0, timer.remaining(71_000));
     }
@@ -186,14 +186,14 @@ public final class TimerSessionTest {
         timer.arm(60, 10);
         timer.update(true, 0);
         long minute = TimerSession.MINUTE_MS;
-        assertEquals("Ten minutes until it’s time to stop. Then a 10 minute buffer.", timer.takeReminder(50 * minute));
-        assertEquals("Five minutes until it’s time to stop. Then a 10 minute buffer.", timer.takeReminder(55 * minute));
-        assertEquals("Time’s up. Buffer time — the phone will lock in 10 minutes.", timer.takeReminder(60 * minute));
+        assertEquals("Ten minutes until it’s time to stop. Then a 10 minute buffer.", message(timer.takeReminder(50 * minute)));
+        assertEquals("Five minutes until it’s time to stop. Then a 10 minute buffer.", message(timer.takeReminder(55 * minute)));
+        assertEquals("Time’s up. Buffer time — the phone will lock in 10 minutes.", message(timer.takeReminder(60 * minute)));
         assertEquals(0, timer.remaining(60 * minute));
         assertEquals(10 * minute, timer.lockRemaining(60 * minute));
-        assertEquals("Buffer time. The phone will lock in 5 minutes.", timer.takeReminder(65 * minute));
-        assertEquals("Buffer time. The phone will lock in one minute.", timer.takeReminder(69 * minute));
-        assertEquals("The phone will lock in ten seconds.", timer.takeReminder(70 * minute - 10_000));
+        assertEquals("Buffer time. The phone will lock in 5 minutes.", message(timer.takeReminder(65 * minute)));
+        assertEquals("Buffer time. The phone will lock in one minute.", message(timer.takeReminder(69 * minute)));
+        assertEquals("The phone will lock in ten seconds.", message(timer.takeReminder(70 * minute - 10_000)));
         assertEquals(0, timer.lockRemaining(70 * minute));
     }
 
@@ -359,12 +359,12 @@ public final class TimerSessionTest {
         timer.update(true, 0);
         long minute = TimerSession.MINUTE_MS;
         assertEquals("Ten minutes until it’s time to stop. No buffer — the phone will lock at zero.",
-                timer.takeReminder(50 * minute));
+                message(timer.takeReminder(50 * minute)));
         assertEquals("Five minutes until it’s time to stop. No buffer — the phone will lock at zero.",
-                timer.takeReminder(55 * minute));
+                message(timer.takeReminder(55 * minute)));
         assertEquals("One minute until it’s time to stop. No buffer — the phone will lock at zero.",
-                timer.takeReminder(59 * minute));
-        assertEquals("The phone will lock in ten seconds.", timer.takeReminder(60 * minute - 10_000));
+                message(timer.takeReminder(59 * minute)));
+        assertEquals("The phone will lock in ten seconds.", message(timer.takeReminder(60 * minute - 10_000)));
         assertEquals(0, timer.lockRemaining(60 * minute));
     }
 
@@ -396,5 +396,9 @@ public final class TimerSessionTest {
         assertEquals(3, new LimitNotice(LimitNotice.Kind.DAILY, 1, minute, 0, 0).warningLevel());
         assertEquals(7, new LimitNotice(LimitNotice.Kind.DAILY, 1, 0, 0, 0).warningLevel());
         assertEquals(4, new LimitNotice(LimitNotice.Kind.BEDTIME, 1, 0, 10 * minute, 10 * minute).warningLevel());
+    }
+
+    private static String message(TimerSession.Reminder reminder) {
+        return reminder == null ? null : reminder.message;
     }
 }
