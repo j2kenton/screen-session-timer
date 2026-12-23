@@ -91,9 +91,9 @@ internal static class OverlayUiTest
             steps.Enqueue(form => {
                 Check(form.Text == "Default limits", "Expected the defaults dialog.");
                 var fields = form.Controls.OfType<NumericUpDown>().ToArray();
-                Check(fields[0].Value == 60 && fields[1].Value == 70, "Show the current default limits.");
+                Check(fields[0].Value == 60 && fields[1].Value == 10, "Show session time plus buffer, not 60/70.");
                 fields[0].Value = 35;
-                fields[1].Value = 42;
+                fields[1].Value = 7;
                 Save(form, Path.Combine(previewDirectory, "default-limits.png"));
             });
             automation.Tick += delegate {
@@ -108,10 +108,11 @@ internal static class OverlayUiTest
             if (failure != null) throw failure;
             Check(remaining == 1635, "Apply the entered minutes and seconds.");
             automation.Start();
-            var defaults = TimerSettingsDialog.Defaults(new TimerDefaults(60, 70));
+            var defaults = TimerSettingsDialog.Defaults(new TimerDefaults(60, 10));
             if (failure != null) throw failure;
-            Check(defaults != null && defaults.StartingMinutes == 35 && defaults.SleepAfterMinutes == 42,
-                "Apply separate soft and hard limits.");
+            Check(defaults != null && defaults.StartingMinutes == 35 && defaults.BufferMinutes == 7
+                && defaults.SleepAfterMinutes == 42,
+                "Apply session time and buffer separately.");
             steps.Enqueue(form => {
                 var enabled = form.Controls.OfType<CheckBox>().Single();
                 Check(enabled.Checked, "Existing watch limits should remain enabled by default.");
@@ -127,17 +128,20 @@ internal static class OverlayUiTest
             steps.Enqueue(form => {
                 Check(form.Text == "Daily limit", "Expected the daily limit dialog.");
                 var toggle = form.Controls.OfType<CheckBox>().Single();
-                var hours = form.Controls.OfType<NumericUpDown>().Single();
-                Check(!toggle.Checked && !hours.Enabled, "The daily limit is independently off by default.");
+                var fields = form.Controls.OfType<NumericUpDown>().ToArray();
+                var hours = fields[0];
+                Check(!toggle.Checked && !hours.Enabled && !fields[1].Enabled && fields[1].Value == 10,
+                    "The daily limit is independently off by default, with a ten-minute buffer.");
                 toggle.Checked = true;
                 hours.Value = 1.5m;
+                fields[1].Value = 0;
                 Save(form, Path.Combine(previewDirectory, "daily-limit.png"));
             });
             automation.Start();
             var daily = TimerSettingsDialog.DailyLimit(new DailyLimitSettings(false, 120));
             if (failure != null) throw failure;
-            Check(daily != null && daily.Enabled && daily.Minutes == 90,
-                "The daily limit should accept fractional hours.");
+            Check(daily != null && daily.Enabled && daily.Minutes == 90 && daily.BufferMinutes == 0,
+                "The daily limit should accept fractional hours and a zero buffer.");
             steps.Enqueue(form => {
                 Check(form.Text == "Bedtime schedule", "Expected the bedtime dialog.");
                 var originalFont = form.Font;
@@ -155,6 +159,9 @@ internal static class OverlayUiTest
                             "The bedtime fields should fit all digits at a larger text size.");
                     }
                     Save(form, Path.Combine(previewDirectory, "bedtime-larger-text.png"));
+                    var buffer = form.Controls.OfType<NumericUpDown>().Single();
+                    Check(buffer.Value == 10, "Bedtime defaults to a ten-minute buffer.");
+                    buffer.Value = 25;
                     start.Text = "23:15";
                     end.Text = "6:30";
                     form.Font = originalFont;
@@ -163,8 +170,9 @@ internal static class OverlayUiTest
             automation.Start();
             var bedtime = TimerSettingsDialog.Bedtime(new BedtimeSchedule(true, 22 * 60, 7 * 60));
             if (failure != null) throw failure;
-            Check(bedtime != null && bedtime.Start == 23 * 60 + 15 && bedtime.End == 6 * 60 + 30,
-                "Both bedtime values should save, including a single-digit hour.");
+            Check(bedtime != null && bedtime.Start == 23 * 60 + 15 && bedtime.End == 6 * 60 + 30
+                && bedtime.BufferMinutes == 25,
+                "Both bedtime values and its separate buffer should save, including a single-digit hour.");
         }
     }
 
@@ -192,12 +200,19 @@ internal static class OverlayUiTest
                 && schedule.UpcomingStart(night.AddHours(9)) == night.AddDays(1),
                 "The advance countdown targets the next start only outside bedtime.");
             File.WriteAllLines(limitsPath, new[] { "35", "42" });
-            Check(TimerDefaults.Load(limitsPath).Enabled, "Existing settings keep the watch limit enabled.");
-            new TimerDefaults(35, 42, false).Save(limitsPath);
+            var migrated = TimerDefaults.Load(limitsPath);
+            Check(migrated.Enabled && migrated.StartingMinutes == 35 && migrated.BufferMinutes == 7,
+                "Existing 35/42 settings migrate to 35 + 7 buffer.");
+            File.WriteAllLines(schedulePath, new[] { "True", "1320", "420" });
+            Check(BedtimeSchedule.Load(schedulePath).BufferMinutes == 10,
+                "An old bedtime file keeps the fixed ten-minute buffer.");
+            new BedtimeSchedule(true, 22 * 60, 7 * 60, 0).Save(schedulePath);
+            Check(BedtimeSchedule.Load(schedulePath).BufferMinutes == 0, "A zero bedtime buffer persists.");
+            new TimerDefaults(35, 7, false).Save(limitsPath);
             Check(!TimerDefaults.Load(limitsPath).Enabled && BedtimeSchedule.Load(schedulePath).Window(night) == key,
                 "Disabling the watch limit should preserve bedtime.");
-            new BedtimeSchedule(false, schedule.Start, schedule.End).Save(schedulePath);
-            new TimerDefaults(35, 42, true).Save(limitsPath);
+            new BedtimeSchedule(false, schedule.Start, schedule.End, schedule.BufferMinutes).Save(schedulePath);
+            new TimerDefaults(35, 7, true).Save(limitsPath);
             Check(TimerDefaults.Load(limitsPath).Enabled && BedtimeSchedule.Load(schedulePath).Window(night) == 0,
                 "Disabling bedtime should leave the watch limit usable.");
             var grace = new BedtimeGrace(gracePath);
@@ -235,6 +250,11 @@ internal static class OverlayUiTest
             Check(clampedGrace.SecondsRemaining(DateTime.UtcNow) <= 600
                 && clampedGrace.SecondsRemaining(DateTime.UtcNow) > 590,
                 "A bedtime grace deadline further out than ten minutes is clamped on load.");
+            var customGrace = new BedtimeGrace(gracePath, 3);
+            customGrace.Start(nextKey, firstUse);
+            Check(customGrace.SecondsRemaining(firstUse) == 180, "A three-minute bedtime buffer counts three minutes.");
+            customGrace.SetBufferMinutes(0);
+            Check(customGrace.SecondsRemaining(firstUse) == 0, "Shortening the bedtime buffer to zero ends the buffer.");
         }
         finally
         {
@@ -252,9 +272,13 @@ internal static class OverlayUiTest
         try
         {
             Check(!DailyLimitSettings.Load(settingsPath).Enabled, "Daily limit is off by default.");
-            new DailyLimitSettings(false, 75).Save(settingsPath);
-            Check(!DailyLimitSettings.Load(settingsPath).Enabled && DailyLimitSettings.Load(settingsPath).Minutes == 75,
-                "Disabling the daily cap should preserve its value.");
+            File.WriteAllLines(settingsPath, new[] { "True", "75" });
+            Check(DailyLimitSettings.Load(settingsPath).BufferMinutes == 10,
+                "An old daily file keeps the fixed ten-minute buffer.");
+            new DailyLimitSettings(false, 75, 0).Save(settingsPath);
+            Check(!DailyLimitSettings.Load(settingsPath).Enabled && DailyLimitSettings.Load(settingsPath).Minutes == 75
+                && DailyLimitSettings.Load(settingsPath).BufferMinutes == 0,
+                "Disabling the daily cap should preserve its value and zero buffer.");
             File.WriteAllLines(usagePath, new[] { "20250101", "59000", "0" });
             var usage = new DailyUsage(usagePath);
             Check(usage.Update(true, wall, 10, 1).Remaining == 1, "Persisted usage contributes to the daily total.");
@@ -296,6 +320,13 @@ internal static class OverlayUiTest
             var clamped = new DailyUsage(usagePath).Update(true, now, 100, 1);
             Check(clamped.Grace && clamped.Remaining <= 600 && clamped.Remaining > 590,
                 "A daily grace deadline further out than ten minutes is clamped on load.");
+            var zeroBuffer = new DailyUsage(usagePath, 0).Update(true, now, 101, 1, 0);
+            Check(zeroBuffer.Grace && zeroBuffer.Remaining == 0 && zeroBuffer.BufferSeconds == 0,
+                "A zero daily buffer locks at the limit.");
+            File.WriteAllLines(usagePath, new[] { now.DateTime.ToString("yyyyMMdd", CultureInfo.InvariantCulture), "61000", "0" });
+            var customBuffer = new DailyUsage(usagePath, 3).Update(true, now, 102, 1, 3);
+            Check(customBuffer.Grace && customBuffer.Remaining == 180 && customBuffer.BufferSeconds == 180,
+                "A three-minute daily buffer counts three minutes, separately from bedtime.");
         }
         finally
         {

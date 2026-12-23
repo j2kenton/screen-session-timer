@@ -11,7 +11,7 @@ import static org.junit.Assert.assertTrue;
 public final class TimerSessionTest {
     @Test public void manuallyEditedTurnStillLocksAndTheNextTurnUsesDefaults() {
         TimerSession session = new TimerSession();
-        session.arm(60, 61);
+        session.arm(60, 1);
         session.update(true, 1_000);
         session.update(false, 31_000);
         session.setRemaining(0, 45_000);
@@ -26,15 +26,15 @@ public final class TimerSessionTest {
 
     @Test public void editedLimitsApplyWhilePlayingAndPaused() {
         TimerSession session = new TimerSession();
-        session.arm(60, 70);
+        session.arm(60, 10);
         session.update(true, 1_000);
-        session.applyLimits(30, 40, 61_000);
+        session.applyLimits(30, 10, 61_000);
         assertEquals(29 * TimerSession.MINUTE_MS, session.remaining(61_000));
         assertEquals(39 * TimerSession.MINUTE_MS, session.lockRemaining(61_000));
         session.update(false, 121_000);
-        session.applyLimits(1, 1, 250_000);
+        session.applyLimits(1, 0, 250_000);
         assertEquals(0, session.lockRemaining(250_000));
-        session.applyLimits(3, 4, 251_000);
+        session.applyLimits(3, 1, 251_000);
         assertEquals(TimerSession.MINUTE_MS, session.remaining(251_000));
         assertEquals(2 * TimerSession.MINUTE_MS, session.lockRemaining(251_000));
     }
@@ -110,7 +110,7 @@ public final class TimerSessionTest {
 
     @Test public void pausesAndResumesOneBudgetAcrossApps() {
         TimerSession timer = new TimerSession();
-        timer.arm(1, 1);
+        timer.arm(1, 0);
         timer.update(true, 1_000);
         timer.update(true, 6_000);
         timer.update(false, 21_000);
@@ -122,7 +122,7 @@ public final class TimerSessionTest {
 
     @Test public void warningFiresOnceBeforeCutoff() {
         TimerSession timer = new TimerSession();
-        timer.arm(1, 1);
+        timer.arm(1, 0);
         timer.update(true, 1_000);
         assertEquals(50_000, timer.nextUpdateIn(1_000));
         assertEquals(null, timer.takeReminder(50_999));
@@ -136,7 +136,7 @@ public final class TimerSessionTest {
 
     @Test public void fiveMinuteBreakRefillsTheBudgetEvenWhenTheNextEventIsResume() {
         TimerSession timer = new TimerSession();
-        timer.arm(1, 1);
+        timer.arm(1, 0);
         timer.update(true, 1_000);
         timer.update(false, 51_000);
         assertEquals(300_000, timer.nextUpdateIn(51_000));
@@ -149,7 +149,7 @@ public final class TimerSessionTest {
         TimerSession timer = new TimerSession();
         timer.update(true, 1_000);
         assertFalse(timer.isRunning());
-        timer.arm(1, 1);
+        timer.arm(1, 0);
         timer.update(true, 2_000);
         timer.stop();
         timer.update(true, 90_000);
@@ -160,23 +160,23 @@ public final class TimerSessionTest {
 
     @Test public void defaultSessionProvidesEveryReminderAndUsesTheHardLimit() {
         TimerSession timer = new TimerSession();
-        timer.arm(60, 70);
+        timer.arm(60, 10);
         timer.update(true, 0);
         long minute = TimerSession.MINUTE_MS;
-        assertEquals("Ten minutes until it’s time to stop.", timer.takeReminder(50 * minute));
-        assertEquals("Five minutes until it’s time to stop.", timer.takeReminder(55 * minute));
-        assertEquals("Time’s up. Time to stop.", timer.takeReminder(60 * minute));
+        assertEquals("Ten minutes until it’s time to stop. Then a 10 minute buffer.", timer.takeReminder(50 * minute));
+        assertEquals("Five minutes until it’s time to stop. Then a 10 minute buffer.", timer.takeReminder(55 * minute));
+        assertEquals("Time’s up. Buffer time — the phone will lock in 10 minutes.", timer.takeReminder(60 * minute));
         assertEquals(0, timer.remaining(60 * minute));
         assertEquals(10 * minute, timer.lockRemaining(60 * minute));
-        assertEquals("The phone will lock in 5 minutes.", timer.takeReminder(65 * minute));
-        assertEquals("The phone will lock in one minute.", timer.takeReminder(69 * minute));
+        assertEquals("Buffer time. The phone will lock in 5 minutes.", timer.takeReminder(65 * minute));
+        assertEquals("Buffer time. The phone will lock in one minute.", timer.takeReminder(69 * minute));
         assertEquals("The phone will lock in ten seconds.", timer.takeReminder(70 * minute - 10_000));
         assertEquals(0, timer.lockRemaining(70 * minute));
     }
 
     @Test public void changingThisTurnPreservesTheGapAndBreakRestoresTheStartingLimits() {
         TimerSession timer = new TimerSession();
-        timer.arm(20, 23);
+        timer.arm(20, 3);
         timer.update(true, 0);
         long minute = TimerSession.MINUTE_MS;
         timer.setRemaining(2, minute);
@@ -191,7 +191,7 @@ public final class TimerSessionTest {
 
     @Test public void persistedRunningTurnCountsDowntimeAndIgnoresClockChanges() {
         TimerSession session = new TimerSession();
-        session.arm(60, 70);
+        session.arm(60, 10);
         session.update(true, 1_000);
         PersistedSession saved = PersistedSession.of(session, false, 61_000, 1_000_000, 3);
         TimerSession restored = new TimerSession();
@@ -206,7 +206,7 @@ public final class TimerSessionTest {
 
     @Test public void persistedPausedTurnGetsNoBreakCreditForDowntime() {
         TimerSession session = new TimerSession();
-        session.arm(60, 70);
+        session.arm(60, 10);
         session.update(true, 0);
         session.update(false, 60_000);
         PersistedSession saved = PersistedSession.of(session, false, 60_000, 1_000_000, 3);
@@ -220,7 +220,7 @@ public final class TimerSessionTest {
 
     @Test public void persistedCutoffAndOverrunRestoreAsCutoff() {
         TimerSession session = new TimerSession();
-        session.arm(1, 1);
+        session.arm(1, 0);
         session.update(true, 0);
         PersistedSession cutoff = PersistedSession.of(session, true, 60_000, 1_000_000, 3);
         TimerSession restored = new TimerSession();
@@ -239,7 +239,7 @@ public final class TimerSessionTest {
 
     @Test public void persistedWaitingTurnStaysWaiting() {
         TimerSession session = new TimerSession();
-        session.arm(60, 70);
+        session.arm(60, 10);
         PersistedSession saved = PersistedSession.of(session, false, 0, 1_000_000, 3);
         TimerSession restored = new TimerSession();
         assertFalse(saved.restore(restored, 2_000_000, 900_000, 3));
@@ -251,7 +251,7 @@ public final class TimerSessionTest {
 
     @Test public void suspendHoldsTheBreakWithoutLosingElapsedTime() {
         TimerSession session = new TimerSession();
-        session.arm(60, 70);
+        session.arm(60, 10);
         session.update(true, 0);
         session.suspend(60_000);
         session.suspend(120_000);
@@ -297,9 +297,9 @@ public final class TimerSessionTest {
     }
 
     @Test public void graceDeadlinesAreClampedAndShiftWithClockChanges() {
-        assertEquals(0, DailyUsage.clampGraceDeadline(0, 1_000_000));
-        assertEquals(900_000, DailyUsage.clampGraceDeadline(900_000, 1_000_000));
-        assertEquals(1_600_000, DailyUsage.clampGraceDeadline(9_000_000, 1_000_000));
+        assertEquals(0, DailyUsage.clampGraceDeadline(0, 1_000_000, 600_000));
+        assertEquals(900_000, DailyUsage.clampGraceDeadline(900_000, 1_000_000, 600_000));
+        assertEquals(1_600_000, DailyUsage.clampGraceDeadline(9_000_000, 1_000_000, 600_000));
 
         LocalDateTime evening = LocalDateTime.of(2025, 1, 1, 22, 0);
         long wall = 10_000_000;
@@ -317,5 +317,61 @@ public final class TimerSessionTest {
         LimitNotice nextDay = usage.update(true, evening.plusDays(1), wall + 86_400_000, 10_000, 60);
         assertTrue(nextDay.grace);
         assertEquals(60 * 60_000, usage.used);
+    }
+
+    @Test public void legacyLockTimeMigratesToBufferAndChangingSessionKeepsIt() {
+        assertEquals(10, TimerPreferences.bufferFromLegacy(60, 70));
+        assertEquals(0, TimerPreferences.bufferFromLegacy(60, 60));
+        assertEquals(0, TimerPreferences.bufferFromLegacy(70, 60));
+        TimerSession timer = new TimerSession();
+        timer.arm(30, TimerPreferences.bufferFromLegacy(60, 70));
+        timer.update(true, 0);
+        assertEquals(30 * TimerSession.MINUTE_MS, timer.remaining(0));
+        assertEquals(40 * TimerSession.MINUTE_MS, timer.lockRemaining(0));
+    }
+
+    @Test public void zeroBufferWarningsSayThereIsNoBuffer() {
+        TimerSession timer = new TimerSession();
+        timer.arm(60, 0);
+        timer.update(true, 0);
+        long minute = TimerSession.MINUTE_MS;
+        assertEquals("Ten minutes until it’s time to stop. No buffer — the phone will lock at zero.",
+                timer.takeReminder(50 * minute));
+        assertEquals("Five minutes until it’s time to stop. No buffer — the phone will lock at zero.",
+                timer.takeReminder(55 * minute));
+        assertEquals("One minute until it’s time to stop. No buffer — the phone will lock at zero.",
+                timer.takeReminder(59 * minute));
+        assertEquals("The phone will lock in ten seconds.", timer.takeReminder(60 * minute - 10_000));
+        assertEquals(0, timer.lockRemaining(60 * minute));
+    }
+
+    @Test public void dailyAndBedtimeBuffersAreSeparateAndZeroLocksAtTheLimit() {
+        LocalDateTime evening = LocalDateTime.of(2025, 1, 1, 22, 0);
+        long wall = 10_000_000;
+        DailyUsage zero = new DailyUsage(evening.toLocalDate().toEpochDay(), 60_000, 0);
+        LimitNotice locked = zero.update(true, evening, wall, 10_000, 1, 0);
+        assertTrue(locked.grace);
+        assertEquals(0, locked.remaining);
+        assertEquals(0, locked.buffer);
+
+        DailyUsage custom = new DailyUsage(evening.toLocalDate().toEpochDay(), 60_000, 0);
+        LimitNotice buffered = custom.update(true, evening, wall, 10_000, 1, 3);
+        assertEquals(180_000, buffered.remaining);
+        assertEquals(180_000, buffered.buffer);
+        assertEquals(wall + 180_000, custom.deadline);
+        assertEquals(wall + 180_000, DailyUsage.clampGraceDeadline(wall + 3_600_000, wall, 180_000));
+
+        assertEquals(10, new BedtimeSchedule(true, 22 * 60, 7 * 60).bufferMinutes);
+        assertEquals(0, new BedtimeSchedule(true, 22 * 60, 7 * 60, 0).bufferMinutes);
+        assertEquals(25, new BedtimeSchedule(true, 22 * 60, 7 * 60, 25).bufferMinutes);
+    }
+
+    @Test public void warningLevelRisesAcrossTheLimit() {
+        long minute = TimerSession.MINUTE_MS;
+        assertEquals(1, new LimitNotice(LimitNotice.Kind.DAILY, 1, 10 * minute, 0, 0).warningLevel());
+        assertEquals(2, new LimitNotice(LimitNotice.Kind.DAILY, 1, 5 * minute, 0, 0).warningLevel());
+        assertEquals(3, new LimitNotice(LimitNotice.Kind.DAILY, 1, minute, 0, 0).warningLevel());
+        assertEquals(7, new LimitNotice(LimitNotice.Kind.DAILY, 1, 0, 0, 0).warningLevel());
+        assertEquals(4, new LimitNotice(LimitNotice.Kind.BEDTIME, 1, 0, 10 * minute, 10 * minute).warningLevel());
     }
 }

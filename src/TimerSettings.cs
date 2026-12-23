@@ -31,20 +31,21 @@ internal sealed class TimerDefaults
 {
     public const int MaxMinutes = 1440;
     public int StartingMinutes { get; private set; }
-    public int SleepAfterMinutes { get; private set; }
+    public int BufferMinutes { get; private set; }
+    public int SleepAfterMinutes { get { return StartingMinutes + BufferMinutes; } }
     public bool Enabled { get; private set; }
 
-    public TimerDefaults(int startingMinutes, int sleepAfterMinutes, bool enabled = true)
+    public TimerDefaults(int startingMinutes, int bufferMinutes, bool enabled = true)
     {
-        if (!Valid(startingMinutes, sleepAfterMinutes)) throw new ArgumentException("Invalid timer limits.");
+        if (!Valid(startingMinutes, bufferMinutes)) throw new ArgumentException("Invalid timer limits.");
         StartingMinutes = startingMinutes;
-        SleepAfterMinutes = sleepAfterMinutes;
+        BufferMinutes = bufferMinutes;
         Enabled = enabled;
     }
 
-    public static bool Valid(int startingMinutes, int sleepAfterMinutes)
+    public static bool Valid(int startingMinutes, int bufferMinutes)
     {
-        return startingMinutes >= 1 && sleepAfterMinutes >= startingMinutes && sleepAfterMinutes <= MaxMinutes;
+        return startingMinutes >= 1 && bufferMinutes >= 0 && startingMinutes + bufferMinutes <= MaxMinutes;
     }
 
     public static TimerDefaults Load(string path)
@@ -54,18 +55,26 @@ internal sealed class TimerDefaults
             if (File.Exists(path))
             {
                 string[] lines = File.ReadAllLines(path);
-                int starting, sleep;
+                int starting, second;
                 bool enabled = true;
-                if ((lines.Length == 2 || (lines.Length == 3 && Boolean.TryParse(lines[2], out enabled)))
-                    && Int32.TryParse(lines[0], out starting)
-                    && Int32.TryParse(lines[1], out sleep) && Valid(starting, sleep))
-                    return new TimerDefaults(starting, sleep, enabled);
+                // Current format: session minutes, buffer minutes, enabled, marker.
+                // Older files stored the absolute sleep cutoff as the second line
+                // (60 then 70); migrate losslessly to 60 + 10 buffer.
+                bool current = lines.Length == 4 && lines[3] == "buffer-minutes"
+                    && Boolean.TryParse(lines[2], out enabled);
+                bool legacy = lines.Length == 2 || (lines.Length == 3 && Boolean.TryParse(lines[2], out enabled));
+                if ((current || legacy) && Int32.TryParse(lines[0], out starting)
+                    && Int32.TryParse(lines[1], out second))
+                {
+                    int buffer = current ? second : Math.Max(0, second - starting);
+                    if (Valid(starting, buffer)) return new TimerDefaults(starting, buffer, enabled);
+                }
                 SettingsProblems.Report(path, "the session limit is on at 60 minutes");
             }
         }
         catch (IOException) { SettingsProblems.Report(path, "the session limit is on at 60 minutes"); }
         catch (UnauthorizedAccessException) { SettingsProblems.Report(path, "the session limit is on at 60 minutes"); }
-        return new TimerDefaults(60, 70);
+        return new TimerDefaults(60, 10);
     }
 
     public void Save(string path)
@@ -74,8 +83,8 @@ internal sealed class TimerDefaults
         Directory.CreateDirectory(Path.GetDirectoryName(path));
         string pending = path + ".tmp";
         File.WriteAllLines(pending, new[] {
-            StartingMinutes.ToString(CultureInfo.InvariantCulture), SleepAfterMinutes.ToString(CultureInfo.InvariantCulture),
-            Enabled.ToString()
+            StartingMinutes.ToString(CultureInfo.InvariantCulture), BufferMinutes.ToString(CultureInfo.InvariantCulture),
+            Enabled.ToString(), "buffer-minutes"
         });
         if (File.Exists(path)) File.Replace(pending, path, null);
         else File.Move(pending, path);
@@ -89,8 +98,9 @@ internal static class TimerSettingsDialog
 
     public static DailyLimitSettings DailyLimit(DailyLimitSettings current)
     {
-        using (var form = Create("Daily limit", "Total game and video time resets at midnight."))
+        using (var form = Create("Daily limit", "Total game and video time resets at midnight. The buffer is extra time after the limit before sleep; 0 means no buffer."))
         {
+            form.ClientSize = new Size(DialogWidth, 278);
             var enabled = new CheckBox { Text = "Enable daily limit", Checked = current.Enabled,
                 Left = 16, Top = 62, Width = ContentWidth, Height = 30 };
             var hours = Number(form, "Hours per day", 107, 0, 24, 2);
@@ -98,15 +108,17 @@ internal static class TimerSettingsDialog
             hours.Minimum = 0.02m;
             hours.Increment = 0.25m;
             hours.Value = Math.Round(current.Minutes / 60m, 2);
-            hours.Enabled = enabled.Checked;
-            enabled.CheckedChanged += delegate { hours.Enabled = enabled.Checked; };
+            var buffer = Number(form, "Buffer after limit (+ minutes)", 148, 0, TimerDefaults.MaxMinutes, current.BufferMinutes);
+            hours.Enabled = buffer.Enabled = enabled.Checked;
+            enabled.CheckedChanged += delegate { hours.Enabled = buffer.Enabled = enabled.Checked; };
             form.Controls.Add(enabled);
             DailyLimitSettings result = null;
             AddButtons(form, delegate {
                 int minutes = enabled.Checked ? (int)Math.Round(hours.Value * 60m) : current.Minutes;
-                result = new DailyLimitSettings(enabled.Checked, minutes);
+                result = new DailyLimitSettings(enabled.Checked, minutes,
+                    enabled.Checked ? (int)buffer.Value : current.BufferMinutes);
                 form.DialogResult = DialogResult.OK;
-            });
+            }, top: 224);
             form.ShowDialog();
             return result;
         }
@@ -114,14 +126,16 @@ internal static class TimerSettingsDialog
 
     public static BedtimeSchedule Bedtime(BedtimeSchedule current)
     {
-        using (var form = Create("Bedtime schedule", "Use local time in 24-hour format, such as 22:00."))
+        using (var form = Create("Bedtime schedule", "Use local time in 24-hour format, such as 22:00. The buffer is extra time after bedtime starts before sleep; 0 means no buffer."))
         {
+            form.ClientSize = new Size(DialogWidth, 320);
             var enabled = new CheckBox { Text = "Enable bedtime schedule", Checked = current.Enabled,
                 Left = 16, Top = 62, Width = ContentWidth, Height = 30 };
             var start = Time(form, "Start", 101, current.Start);
             var end = Time(form, "End", 140, current.End);
-            start.Enabled = end.Enabled = enabled.Checked;
-            enabled.CheckedChanged += delegate { start.Enabled = end.Enabled = enabled.Checked; };
+            var buffer = Number(form, "Buffer after bedtime (+ minutes)", 179, 0, TimerDefaults.MaxMinutes, current.BufferMinutes);
+            start.Enabled = end.Enabled = buffer.Enabled = enabled.Checked;
+            enabled.CheckedChanged += delegate { start.Enabled = end.Enabled = buffer.Enabled = enabled.Checked; };
             form.Controls.Add(enabled);
             BedtimeSchedule result = null;
             AddButtons(form, delegate {
@@ -136,9 +150,10 @@ internal static class TimerSettingsDialog
                     MessageBox.Show(form, "Choose different start and end times.");
                     return;
                 }
-                result = new BedtimeSchedule(enabled.Checked, startAt, endAt);
+                result = new BedtimeSchedule(enabled.Checked, startAt, endAt,
+                    enabled.Checked ? (int)buffer.Value : current.BufferMinutes);
                 form.DialogResult = DialogResult.OK;
-            });
+            }, top: 266);
             form.ShowDialog();
             return result;
         }
@@ -182,7 +197,7 @@ internal static class TimerSettingsDialog
 
     public static int? Remaining(int seconds)
     {
-        using (var form = Create("Set time remaining", "Applies immediately. The current turn keeps its time between Time’s up and sleep."))
+        using (var form = Create("Set time remaining", "Applies immediately. The current turn keeps its buffer after Time’s up."))
         {
             var minutes = Number(form, "Minutes remaining", 78, 0, TimerDefaults.MaxMinutes, seconds / 60);
             var part = Number(form, "Seconds remaining", 119, 0, 59, seconds % 60);
@@ -204,25 +219,25 @@ internal static class TimerSettingsDialog
 
     public static TimerDefaults Defaults(TimerDefaults defaults)
     {
-        using (var form = Create("Default limits", "Changes apply now. Time already used still counts. Enter both limits in minutes."))
+        using (var form = Create("Default limits", "Changes apply now. Time already used still counts. The buffer is extra time after Time’s up before sleep; 0 means no buffer."))
         {
             form.ClientSize = new Size(DialogWidth, 264);
             var enabled = new CheckBox { Text = "Enable watch and play limit", Checked = defaults.Enabled,
                 Left = 16, Top = 62, Width = ContentWidth, Height = 30 };
             form.Controls.Add(enabled);
-            var starting = Number(form, "Time’s up after", 103, 1, TimerDefaults.MaxMinutes, defaults.StartingMinutes);
-            var sleep = Number(form, "Sleep after (total)", 145, 1, TimerDefaults.MaxMinutes, defaults.SleepAfterMinutes);
-            starting.Enabled = sleep.Enabled = enabled.Checked;
-            enabled.CheckedChanged += delegate { starting.Enabled = sleep.Enabled = enabled.Checked; };
+            var starting = Number(form, "Session time (minutes)", 103, 1, TimerDefaults.MaxMinutes, defaults.StartingMinutes);
+            var buffer = Number(form, "Buffer after Time’s up (+ minutes)", 145, 0, TimerDefaults.MaxMinutes, defaults.BufferMinutes);
+            starting.Enabled = buffer.Enabled = enabled.Checked;
+            enabled.CheckedChanged += delegate { starting.Enabled = buffer.Enabled = enabled.Checked; };
             TimerDefaults result = null;
             AddButtons(form, delegate {
-                if (enabled.Checked && !TimerDefaults.Valid((int)starting.Value, (int)sleep.Value))
+                if (enabled.Checked && !TimerDefaults.Valid((int)starting.Value, (int)buffer.Value))
                 {
-                    MessageBox.Show(form, "Sleep after must be at or after Time’s up.");
+                    MessageBox.Show(form, "Session time plus buffer must be 24 hours or less.");
                     return;
                 }
-                result = enabled.Checked ? new TimerDefaults((int)starting.Value, (int)sleep.Value)
-                    : new TimerDefaults(defaults.StartingMinutes, defaults.SleepAfterMinutes, false);
+                result = enabled.Checked ? new TimerDefaults((int)starting.Value, (int)buffer.Value)
+                    : new TimerDefaults(defaults.StartingMinutes, defaults.BufferMinutes, false);
                 form.DialogResult = DialogResult.OK;
             }, top: 210);
             form.ShowDialog();
@@ -323,11 +338,13 @@ internal sealed class DailyLimitSettings
 {
     public readonly bool Enabled;
     public readonly int Minutes;
+    public readonly int BufferMinutes;
 
-    public DailyLimitSettings(bool enabled, int minutes)
+    public DailyLimitSettings(bool enabled, int minutes, int bufferMinutes = DailyUsage.DefaultBufferMinutes)
     {
         Enabled = enabled;
         Minutes = minutes;
+        BufferMinutes = bufferMinutes;
     }
 
     public static DailyLimitSettings Load(string path)
@@ -339,9 +356,13 @@ internal sealed class DailyLimitSettings
                 string[] lines = File.ReadAllLines(path);
                 bool enabled;
                 int minutes;
-                if (lines.Length == 2 && Boolean.TryParse(lines[0], out enabled)
-                    && Int32.TryParse(lines[1], out minutes) && minutes >= 1 && minutes <= 1440)
-                    return new DailyLimitSettings(enabled, minutes);
+                int buffer = DailyUsage.DefaultBufferMinutes;
+                // Older files have no buffer line; they used the fixed ten minutes.
+                if ((lines.Length == 2 || (lines.Length == 3 && Int32.TryParse(lines[2], out buffer)))
+                    && Boolean.TryParse(lines[0], out enabled)
+                    && Int32.TryParse(lines[1], out minutes) && minutes >= 1 && minutes <= 1440
+                    && buffer >= 0 && buffer <= 1440)
+                    return new DailyLimitSettings(enabled, minutes, buffer);
                 return Unreadable(path);
             }
         }
@@ -358,7 +379,8 @@ internal sealed class DailyLimitSettings
 
     public void Save(string path)
     {
-        if (path != null) DailyUsage.Write(path, new[] { Enabled.ToString(), Minutes.ToString(CultureInfo.InvariantCulture) });
+        if (path != null) DailyUsage.Write(path, new[] { Enabled.ToString(), Minutes.ToString(CultureInfo.InvariantCulture),
+            BufferMinutes.ToString(CultureInfo.InvariantCulture) });
     }
 }
 
@@ -367,12 +389,14 @@ internal sealed class BedtimeSchedule
     public bool Enabled { get; private set; }
     public int Start { get; private set; }
     public int End { get; private set; }
+    public int BufferMinutes { get; private set; }
 
-    public BedtimeSchedule(bool enabled, int start, int end)
+    public BedtimeSchedule(bool enabled, int start, int end, int bufferMinutes = DailyUsage.DefaultBufferMinutes)
     {
         Enabled = enabled;
         Start = start;
         End = end;
+        BufferMinutes = bufferMinutes;
     }
 
     public bool Includes(DateTime localTime)
@@ -406,10 +430,14 @@ internal sealed class BedtimeSchedule
                 var lines = File.ReadAllLines(path);
                 bool enabled;
                 int start, end;
-                if (lines.Length == 3 && Boolean.TryParse(lines[0], out enabled)
+                int buffer = DailyUsage.DefaultBufferMinutes;
+                // Older files have no buffer line; they used the fixed ten minutes.
+                if ((lines.Length == 3 || (lines.Length == 4 && Int32.TryParse(lines[3], out buffer)))
+                    && Boolean.TryParse(lines[0], out enabled)
                     && Int32.TryParse(lines[1], out start) && Int32.TryParse(lines[2], out end)
-                    && start >= 0 && end >= 0 && start < 1440 && end < 1440 && start != end)
-                    return new BedtimeSchedule(enabled, start, end);
+                    && start >= 0 && end >= 0 && start < 1440 && end < 1440 && start != end
+                    && buffer >= 0 && buffer <= 1440)
+                    return new BedtimeSchedule(enabled, start, end, buffer);
                 return Unreadable(path);
             }
         }
@@ -430,7 +458,7 @@ internal sealed class BedtimeSchedule
         Directory.CreateDirectory(Path.GetDirectoryName(path));
         string pending = path + ".tmp";
         File.WriteAllLines(pending, new[] { Enabled.ToString(), Start.ToString(CultureInfo.InvariantCulture),
-            End.ToString(CultureInfo.InvariantCulture) });
+            End.ToString(CultureInfo.InvariantCulture), BufferMinutes.ToString(CultureInfo.InvariantCulture) });
         if (File.Exists(path)) File.Replace(pending, path, null);
         else File.Move(pending, path);
     }
@@ -441,10 +469,12 @@ internal sealed class BedtimeGrace
     private readonly string path;
     private int window;
     private long deadline;
+    private int bufferSeconds;
 
-    public BedtimeGrace(string path)
+    public BedtimeGrace(string path, int bufferMinutes = DailyUsage.DefaultBufferMinutes)
     {
         this.path = path;
+        bufferSeconds = Math.Max(0, bufferMinutes) * 60;
         try
         {
             if (File.Exists(path))
@@ -456,11 +486,14 @@ internal sealed class BedtimeGrace
                     && Int64.TryParse(lines[1], out savedDeadline) && savedDeadline > 0 && savedDeadline <= DateTime.MaxValue.Ticks)
                 {
                     window = savedWindow;
+                    // Two-line files predate the ten-minute buffer: their deadline
+                    // was five minutes after bedtime, so shift it by the difference.
                     deadline = lines.Length == 2
-                        ? Math.Min(DateTime.MaxValue.Ticks, savedDeadline + TimeSpan.FromMinutes(5).Ticks) : savedDeadline;
-                    // Never restore more than the grace period, however the clock
+                        ? Math.Max(0, Math.Min(DateTime.MaxValue.Ticks,
+                            savedDeadline + TimeSpan.FromSeconds(bufferSeconds - 300).Ticks)) : savedDeadline;
+                    // Never restore more than the buffer, however the clock
                     // or the file was changed while the timer was closed.
-                    deadline = Math.Min(deadline, DateTime.UtcNow.AddSeconds(DailyUsage.GraceSeconds).Ticks);
+                    deadline = Math.Min(deadline, DateTime.UtcNow.AddSeconds(bufferSeconds).Ticks);
                 }
                 else SettingsProblems.Report(path, "tonight's bedtime countdown starts again");
             }
@@ -471,16 +504,21 @@ internal sealed class BedtimeGrace
 
     public bool Started(int key) { return key == window; }
 
+    public void SetBufferMinutes(int bufferMinutes)
+    {
+        bufferSeconds = Math.Max(0, bufferMinutes) * 60;
+    }
+
     public void Start(int key, DateTime utcNow)
     {
         if (Started(key))
         {
-            long latest = utcNow.AddSeconds(DailyUsage.GraceSeconds).Ticks;
+            long latest = utcNow.AddSeconds(bufferSeconds).Ticks;
             if (deadline > latest) { deadline = latest; Save(); }
             return;
         }
         window = key;
-        deadline = utcNow.AddSeconds(DailyUsage.GraceSeconds).Ticks;
+        deadline = utcNow.AddSeconds(bufferSeconds).Ticks;
         Save();
     }
 
@@ -499,16 +537,16 @@ internal sealed class BedtimeGrace
         Directory.CreateDirectory(Path.GetDirectoryName(path));
         string pending = path + ".tmp";
         File.WriteAllLines(pending, new[] { window.ToString(CultureInfo.InvariantCulture),
-            deadline.ToString(CultureInfo.InvariantCulture), "10-minute grace" });
+            deadline.ToString(CultureInfo.InvariantCulture), "buffer deadline" });
         if (File.Exists(path)) File.Replace(pending, path, null);
         else File.Move(pending, path);
     }
 
     public int SecondsRemaining(DateTime utcNow)
     {
-        // A deadline more than the grace length away can only come from the clock
-        // being moved. Pull it back, or the countdown would sit at 10:00.
-        long latest = utcNow.AddSeconds(DailyUsage.GraceSeconds).Ticks;
+        // A deadline more than the buffer length away can only come from the clock
+        // being moved (or the buffer being shortened). Pull it back.
+        long latest = utcNow.AddSeconds(bufferSeconds).Ticks;
         if (deadline > latest)
         {
             deadline = latest;
@@ -516,7 +554,7 @@ internal sealed class BedtimeGrace
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }
-        return (int)Math.Min(DailyUsage.GraceSeconds, Math.Ceiling(Math.Max(0, deadline - utcNow.Ticks) / (double)TimeSpan.TicksPerSecond));
+        return (int)Math.Min(bufferSeconds, Math.Ceiling(Math.Max(0, deadline - utcNow.Ticks) / (double)TimeSpan.TicksPerSecond));
     }
 }
 

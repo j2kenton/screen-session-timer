@@ -4,7 +4,7 @@ import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 
 final class DailyUsage {
-    static final long GRACE_MS = 10 * TimerSession.MINUTE_MS;
+    static final int DEFAULT_BUFFER_MINUTES = 10;
     static final int DEFAULT_MINUTES = 120;
 
     long day;
@@ -23,16 +23,16 @@ final class DailyUsage {
     }
 
     /**
-     * A grace deadline is at most ten minutes out. Clamping a stored deadline to
-     * {@code wall + GRACE_MS} (and saving the clamped value) stops a clock set
-     * backwards from stretching the grace period. 0 means no deadline.
+     * A buffer deadline is at most the configured buffer out. Clamping a stored
+     * deadline to {@code wall + buffer} (and saving the clamped value) stops a
+     * clock set backwards from stretching the buffer. 0 means no deadline.
      */
-    static long clampGraceDeadline(long deadline, long wall) {
+    static long clampGraceDeadline(long deadline, long wall, long bufferMs) {
         if (deadline <= 0) return 0;
-        return Math.min(deadline, wall + GRACE_MS);
+        return Math.min(deadline, wall + Math.max(0, bufferMs));
     }
 
-    /** Shifts the stored day and grace deadline by a detected device-clock change. */
+    /** Shifts the stored day and buffer deadline by a detected device-clock change. */
     void adjustClockChange(long deltaMs, long dayDelta) {
         if (day != Long.MIN_VALUE) day += dayDelta;
         if (deadline > 0) deadline += deltaMs;
@@ -41,6 +41,11 @@ final class DailyUsage {
     }
 
     LimitNotice update(boolean active, LocalDateTime local, long wall, long now, int limitMinutes) {
+        return update(active, local, wall, now, limitMinutes, DEFAULT_BUFFER_MINUTES);
+    }
+
+    LimitNotice update(boolean active, LocalDateTime local, long wall, long now, int limitMinutes, int bufferMinutes) {
+        long bufferMs = Math.max(0, bufferMinutes) * TimerSession.MINUTE_MS;
         long today = local.toLocalDate().toEpochDay();
         long elapsed = active && wasActive ? Math.min(2_000, Math.max(0, now - previous)) : 0;
         // Only a later date resets the total. A date that moved backwards (clock
@@ -53,7 +58,7 @@ final class DailyUsage {
             deadline = 0;
             elapsed = Math.min(elapsed, local.toLocalTime().toNanoOfDay() / 1_000_000);
         }
-        long clamped = clampGraceDeadline(deadline, wall);
+        long clamped = clampGraceDeadline(deadline, wall, bufferMs);
         if (clamped != deadline) {
             deadline = clamped;
             dirty = true;
@@ -72,12 +77,12 @@ final class DailyUsage {
         }
         boolean startedGrace = active && untilLimit <= 0 && deadline == 0;
         if (startedGrace) {
-            deadline = wall + GRACE_MS;
+            deadline = wall + bufferMs;
             dirty = true;
         }
         saveNow |= dirty && (newDay || stopped || startedGrace || now - lastSave >= 5_000);
         if (!active) return null;
-        LimitNotice notice = new LimitNotice(LimitNotice.Kind.DAILY, day, untilLimit, Math.min(GRACE_MS, deadline - wall));
+        LimitNotice notice = new LimitNotice(LimitNotice.Kind.DAILY, day, untilLimit, Math.min(bufferMs, deadline - wall), bufferMs);
         long untilMidnight = ChronoUnit.MILLIS.between(local, local.toLocalDate().plusDays(1).atStartOfDay());
         return notice.remaining < untilMidnight ? notice : null;
     }

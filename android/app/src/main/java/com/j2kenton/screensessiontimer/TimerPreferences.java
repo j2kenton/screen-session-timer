@@ -13,7 +13,15 @@ final class TimerPreferences {
     }
 
     int soft() { return preferences.getInt("soft_minutes", TimerSession.DEFAULT_SOFT); }
-    int hard() { return preferences.getInt("hard_minutes", TimerSession.DEFAULT_HARD); }
+
+    /** Older installs stored the absolute lock time (70); migrate to a buffer (+10). */
+    static int bufferFromLegacy(int soft, int hard) { return Math.max(0, hard - soft); }
+
+    int sessionBuffer() {
+        if (preferences.contains("session_buffer_minutes"))
+            return Math.max(0, preferences.getInt("session_buffer_minutes", TimerSession.DEFAULT_BUFFER));
+        return bufferFromLegacy(soft(), preferences.getInt("hard_minutes", TimerSession.DEFAULT_HARD));
+    }
     boolean watchLimit() { return preferences.getBoolean("watch_limit_enabled", true); }
     boolean spoken() { return preferences.getBoolean("speak_reminders", false); }
     boolean overlay() { return preferences.getBoolean("countdown_overlay", true); }
@@ -28,15 +36,20 @@ final class TimerPreferences {
     long disabledUntil() { return preferences.getLong("tracking_disabled_until", 0); }
     boolean dailyEnabled() { return preferences.getBoolean("daily_enabled", false); }
     int dailyMinutes() { return preferences.getInt("daily_minutes", DailyUsage.DEFAULT_MINUTES); }
+    int dailyBuffer() {
+        return Math.max(0, preferences.getInt("daily_buffer_minutes", DailyUsage.DEFAULT_BUFFER_MINUTES));
+    }
 
-    void setDailyLimit(boolean enabled, int minutes) {
-        preferences.edit().putBoolean("daily_enabled", enabled).putInt("daily_minutes", minutes).apply();
+    void setDailyLimit(boolean enabled, int minutes, int bufferMinutes) {
+        preferences.edit().putBoolean("daily_enabled", enabled).putInt("daily_minutes", minutes)
+                .putInt("daily_buffer_minutes", Math.max(0, bufferMinutes)).apply();
     }
 
     DailyUsage dailyUsage() {
         long deadline = preferences.getLong("daily_deadline", 0);
-        long clamped = DailyUsage.clampGraceDeadline(deadline, System.currentTimeMillis());
-        // Save the clamped value, or every load would grant a fresh ten minutes.
+        long clamped = DailyUsage.clampGraceDeadline(deadline, System.currentTimeMillis(),
+                dailyBuffer() * TimerSession.MINUTE_MS);
+        // Save the clamped value, or every load would grant a fresh buffer.
         if (clamped != deadline) preferences.edit().putLong("daily_deadline", clamped).commit();
         return new DailyUsage(preferences.getLong("daily_day", Long.MIN_VALUE), preferences.getLong("daily_used", 0),
                 clamped);
@@ -50,21 +63,26 @@ final class TimerPreferences {
 
     BedtimeSchedule bedtime() {
         return new BedtimeSchedule(preferences.getBoolean("bedtime_enabled", false),
-                preferences.getInt("bedtime_start", 22 * 60), preferences.getInt("bedtime_end", 7 * 60));
+                preferences.getInt("bedtime_start", 22 * 60), preferences.getInt("bedtime_end", 7 * 60),
+                Math.max(0, preferences.getInt("bedtime_buffer_minutes", DailyUsage.DEFAULT_BUFFER_MINUTES)));
     }
 
     void setBedtime(BedtimeSchedule schedule) {
         preferences.edit().putBoolean("bedtime_enabled", schedule.enabled)
-                .putInt("bedtime_start", schedule.start).putInt("bedtime_end", schedule.end).apply();
+                .putInt("bedtime_start", schedule.start).putInt("bedtime_end", schedule.end)
+                .putInt("bedtime_buffer_minutes", schedule.bufferMinutes).apply();
     }
 
     long bedtimeDeadline(int window, long wall) {
         if (preferences.getInt("bedtime_window", 0) != window) return 0;
         long stored = preferences.getLong("bedtime_deadline", 0);
+        // Deadlines from before the buffer was configurable were five minutes
+        // after bedtime; shift by the difference from the configured buffer.
         long deadline = stored > 0 && !preferences.getBoolean("bedtime_ten_minutes", false)
-                ? stored + 5 * TimerSession.MINUTE_MS : stored;
-        long clamped = DailyUsage.clampGraceDeadline(deadline, wall);
-        // Save the clamped value, or every read would grant a fresh ten minutes.
+                ? stored + (bedtime().bufferMinutes - 5) * TimerSession.MINUTE_MS : stored;
+        long clamped = DailyUsage.clampGraceDeadline(deadline, wall,
+                bedtime().bufferMinutes * TimerSession.MINUTE_MS);
+        // Save the clamped value, or every read would grant a fresh buffer.
         if (clamped != stored) {
             preferences.edit().putLong("bedtime_deadline", clamped)
                     .putBoolean("bedtime_ten_minutes", true).commit();
@@ -150,9 +168,11 @@ final class TimerPreferences {
         preferences.edit().putBoolean("speak_reminders", enabled).apply();
     }
 
-    void save(int soft, int hard, boolean overlay, boolean watchLimit) {
+    void save(int soft, int buffer, boolean overlay, boolean watchLimit) {
         SharedPreferences.Editor editor = preferences.edit().putInt("soft_minutes", soft)
-                .putInt("hard_minutes", hard).putBoolean("countdown_overlay", overlay)
+                .putInt("session_buffer_minutes", Math.max(0, buffer))
+                // Kept in step so an older build still reads the same cutoff.
+                .putInt("hard_minutes", soft + Math.max(0, buffer)).putBoolean("countdown_overlay", overlay)
                 .putBoolean("watch_limit_enabled", watchLimit);
         // A parent switching the watch limit off ends the turn, as disabling does.
         if (!watchLimit) removeSession(editor);

@@ -10,13 +10,16 @@ internal sealed class LimitNotice
     public readonly long Window;
     public readonly double Remaining;
     public readonly bool Grace;
+    public readonly double BufferSeconds;
 
-    public LimitNotice(LimitKind kind, long window, double untilLimit, double untilCutoff)
+    public LimitNotice(LimitKind kind, long window, double untilLimit, double untilCutoff,
+        double bufferSeconds = DailyUsage.DefaultBufferMinutes * 60)
     {
         Kind = kind;
         Window = window;
         Grace = untilLimit <= 0;
         Remaining = Math.Max(0, Grace ? untilCutoff : untilLimit);
+        BufferSeconds = Math.Max(0, bufferSeconds);
     }
 
     public static LimitNotice Earlier(LimitNotice first, LimitNotice next)
@@ -34,11 +37,21 @@ internal sealed class LimitNotice
             return Remaining <= 10 ? 6 : Remaining <= 60 ? 5 : Remaining <= 300 ? 4 : 3;
         }
     }
+
+    // Monotonic across the limit itself, so the one-minute heads-up before
+    // the limit does not suppress the buffer warnings after it.
+    public int WarningLevel
+    {
+        get {
+            if (!Grace) return Remaining <= 60 ? 3 : Remaining <= 300 ? 2 : Remaining <= 600 ? 1 : 0;
+            return Remaining <= 10 ? 7 : Remaining <= 60 ? 6 : Remaining <= 300 ? 5 : 4;
+        }
+    }
 }
 
 internal sealed class DailyUsage
 {
-    public const int GraceSeconds = 600;
+    public const int DefaultBufferMinutes = 10;
     public const int DefaultMinutes = 120;
     private readonly string path;
     private DateTime date;
@@ -50,7 +63,7 @@ internal sealed class DailyUsage
 
     public double SecondsUsed { get; private set; }
 
-    public DailyUsage(string path)
+    public DailyUsage(string path, int bufferMinutes = DefaultBufferMinutes)
     {
         this.path = path;
         try
@@ -63,9 +76,9 @@ internal sealed class DailyUsage
                 && Int64.TryParse(lines[2], out savedDeadline) && savedDeadline >= 0)
             {
                 SecondsUsed = usage / 1000.0;
-                // A deadline further out than the grace period can only come from a
-                // clock change or tampering while closed; never grant more than grace.
-                deadline = Math.Min(savedDeadline, DateTime.UtcNow.AddSeconds(GraceSeconds).Ticks);
+                // A deadline further out than the buffer can only come from a
+                // clock change or tampering while closed; never grant more than the buffer.
+                deadline = Math.Min(savedDeadline, DateTime.UtcNow.AddSeconds(Math.Max(0, bufferMinutes) * 60).Ticks);
             }
             else SettingsProblems.Report(path, "today's usage starts from zero");
         }
@@ -73,8 +86,10 @@ internal sealed class DailyUsage
         catch (UnauthorizedAccessException) { SettingsProblems.Report(path, "today's usage starts from zero"); }
     }
 
-    public LimitNotice Update(bool active, DateTimeOffset wall, double monotonic, int limitMinutes)
+    public LimitNotice Update(bool active, DateTimeOffset wall, double monotonic, int limitMinutes,
+        int bufferMinutes = DefaultBufferMinutes)
     {
+        int bufferSeconds = Math.Max(0, bufferMinutes) * 60;
         var local = wall.DateTime;
         var utc = wall.UtcDateTime;
         double elapsed = active && wasActive ? Math.Min(2, Math.Max(0, monotonic - previous)) : 0;
@@ -100,34 +115,34 @@ internal sealed class DailyUsage
             deadline = 0;
             dirty = true;
         }
-        if (deadline > utc.AddSeconds(GraceSeconds).Ticks)
+        if (deadline > utc.AddSeconds(bufferSeconds).Ticks)
         {
-            deadline = utc.AddSeconds(GraceSeconds).Ticks;
+            deadline = utc.AddSeconds(bufferSeconds).Ticks;
             dirty = true;
         }
         bool startedGrace = active && untilLimit <= 0 && deadline == 0;
         if (startedGrace)
         {
-            deadline = utc.AddSeconds(GraceSeconds).Ticks;
+            deadline = utc.AddSeconds(bufferSeconds).Ticks;
             dirty = true;
         }
-        else if (deadline > utc.AddSeconds(GraceSeconds).Ticks)
+        else if (deadline > utc.AddSeconds(bufferSeconds).Ticks)
         {
-            // Only a moved clock puts the deadline further away than the grace length.
-            deadline = utc.AddSeconds(GraceSeconds).Ticks;
+            // Only a moved clock puts the deadline further away than the buffer length.
+            deadline = utc.AddSeconds(bufferSeconds).Ticks;
             dirty = true;
         }
         if (dirty && (newDay || stopped || startedGrace || monotonic - lastSave >= 5))
             Save(monotonic);
 
         if (!active) return null;
-        double untilCutoff = Math.Min(GraceSeconds, (deadline - utc.Ticks) / (double)TimeSpan.TicksPerSecond);
-        var notice = new LimitNotice(LimitKind.Daily, date.Ticks, untilLimit, untilCutoff);
+        double untilCutoff = Math.Min(bufferSeconds, (deadline - utc.Ticks) / (double)TimeSpan.TicksPerSecond);
+        var notice = new LimitNotice(LimitKind.Daily, date.Ticks, untilLimit, untilCutoff, bufferSeconds);
         return notice.Remaining < (date.AddDays(1) - local).TotalSeconds ? notice : null;
     }
 
-    // Move the grace deadline with a backwards clock change so the time left
-    // in grace stays the same instead of growing by the size of the jump.
+    // Move the buffer deadline with a backwards clock change so the time left
+    // in the buffer stays the same instead of growing by the size of the jump.
     public void ShiftDeadline(TimeSpan shift, double monotonic)
     {
         if (deadline == 0) return;

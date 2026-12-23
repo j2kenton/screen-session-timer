@@ -8,11 +8,17 @@ final class BedtimeSchedule {
     final boolean enabled;
     final int start;
     final int end;
+    final int bufferMinutes;
 
     BedtimeSchedule(boolean enabled, int start, int end) {
+        this(enabled, start, end, DailyUsage.DEFAULT_BUFFER_MINUTES);
+    }
+
+    BedtimeSchedule(boolean enabled, int start, int end, int bufferMinutes) {
         this.enabled = enabled;
         this.start = start;
         this.end = end;
+        this.bufferMinutes = Math.max(0, bufferMinutes);
     }
 
     boolean includes(LocalTime localTime) {
