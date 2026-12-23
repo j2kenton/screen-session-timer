@@ -1610,6 +1610,7 @@ internal sealed class TimerApp : ApplicationContext
             if (text != lastTickError) Log("Unexpected error in the timer loop: " + error);
             lastTickError = text;
         }
+    }
 
     private void RefreshTamperBaseline(string name)
     {
