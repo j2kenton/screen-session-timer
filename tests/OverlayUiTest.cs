@@ -122,7 +122,7 @@ internal static class OverlayUiTest
                 Save(form, Path.Combine(previewDirectory, "set-time-remaining.png"));
             });
             steps.Enqueue(form => {
-                Check(form.Text == "Default limits", "Expected the defaults dialog.");
+                Check(form.Text == "Session limit", "Expected the session limit dialog.");
                 var fields = form.Controls.OfType<NumericUpDown>().ToArray();
                 Check(fields[0].Value == 60 && fields[1].Value == 10, "Show session time plus buffer, not 60/70.");
                 fields[0].Value = 35;

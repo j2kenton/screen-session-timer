@@ -1,7 +1,7 @@
 package com.j2kenton.screensessiontimer;
 
 /**
- * Alert-sound setting, mirroring the Windows tray menu (Sounds → Off /
+ * Alert-sound setting, mirroring Windows (Alerts & countdown → Off /
  * Key moments / All reminders, default Key moments). A spoken reminder
  * replaces the chime rather than playing over it, as on Windows.
  */

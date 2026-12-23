@@ -280,6 +280,11 @@ public final class TimerService extends AccessibilityService {
         PersistedSession saved = preferences.persistedSession();
         if (saved == null) return;
         long now = SystemClock.elapsedRealtime();
+        if (saved.freshAfterInterruption(System.currentTimeMillis(), now, bootCount())) {
+            preferences.clearSession();
+            log("The timer was off for more than half an hour during a turn. Starting a fresh turn.");
+            return;
+        }
         if (saved.restore(session, System.currentTimeMillis(), now, bootCount())) {
             sessionCutoff.start(now);
             cutoffWarningShown = false;
@@ -403,6 +408,9 @@ public final class TimerService extends AccessibilityService {
             long now = SystemClock.elapsedRealtime();
             boolean hadTurn = session.isArmed() && preferences.watchLimit()
                     && !TimerPreferences.isDisabled(preferences.disabledUntil(), System.currentTimeMillis());
+            // Time remaining goes to zero, buffer included. Once the phone has
+            // locked, unlocking it starts the next turn as after any turn
+            // that ran out.
             if (hadTurn) session.expire(now);
             sessionCutoff.start(now, 3_000);
             remoteStop = true;
@@ -612,7 +620,7 @@ public final class TimerService extends AccessibilityService {
         }
         if (!sessionExpired()) {
             if (session.breakFinished(now)) {
-                log("Five-minute break finished; session reset");
+                log("Break finished; session reset");
                 clearSession();
             }
             if (watchLimit && !session.isArmed() && active) beginSession(false);

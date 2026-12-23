@@ -57,6 +57,11 @@ final class PersistedSession {
         return Math.max(0, wall - savedWall);
     }
 
+    /** True when a running turn was interrupted for too long to carry on. */
+    boolean freshAfterInterruption(long wall, long now, int currentBootCount) {
+        return running && !cutoff && downtime(wall, now, currentBootCount) >= TimerSession.INTERRUPTION_KEEP_MS;
+    }
+
     /** Restores the turn into {@code session}; returns true if it restores as a cutoff. */
     boolean restore(TimerSession session, long wall, long now, int currentBootCount) {
         long restoredSoft = clampLimit(soft);

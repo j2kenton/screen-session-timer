@@ -220,7 +220,7 @@ internal static class TimerSettingsDialog
 
     public static TimerDefaults Defaults(TimerDefaults defaults)
     {
-        using (var form = Create("Default limits", "Changes apply now. Time used still counts. Buffer: extra time before sleep (0 for none)."))
+        using (var form = Create("Session limit", "Changes apply now. Time used still counts. Buffer: extra time before sleep (0 for none)."))
         {
             form.ClientSize = new Size(DialogWidth, 264);
             var enabled = new CheckBox { Text = "Enable watch and play limit", Checked = defaults.Enabled,

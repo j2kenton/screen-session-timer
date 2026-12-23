@@ -17,7 +17,6 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.PowerManager;
 import android.provider.Settings;
 import android.text.InputType;
 import android.text.format.DateFormat;
@@ -35,6 +34,8 @@ import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
 
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Calendar;
 import java.util.HashSet;
 import java.util.List;
@@ -58,6 +59,7 @@ public class MainActivity extends Activity {
 
     private TextView countdown;
     private TextView status;
+    private TextView healthWarning;
     private Button usageAccess;
     private Button setup;
     private Button restrictedSettings;
@@ -66,17 +68,13 @@ public class MainActivity extends Activity {
     private TextView parentLockNotice;
     private Button finishUpdate;
     private boolean awaitingInstallSettings;
+    private boolean awaitingManualUpdate;
     // True while Parent controls is open: the screen lock is confirmed once,
     // when it opens, and not again until it is closed.
     private boolean parentSession;
-    // The landing (Today) or section dialog currently showing, and the section
-    // a child dialog should return to: "Today" for the landing, else a section
-    // name. A dialog named here was dismissed to open the next one, so its
-    // dismiss listener must not navigate again.
-    private AlertDialog parentDialog;
-    private AlertDialog suppressedParentDialog;
-    private AlertDialog suppressedReturnDialog;
-    private String currentParentSection;
+    // The Parent controls section showing, or null for Today; setting
+    // dialogs return to it. The Today status mirrors the main countdown.
+    private String parentSection;
     private TextView parentCountdown;
     private TextView parentStatus;
     private TimerPreferences preferences;
@@ -113,10 +111,12 @@ public class MainActivity extends Activity {
         countdown = addText(card, TimerSession.format(preferences.soft() * TimerSession.MINUTE_MS), 54, TEAL, true);
         status = addText(card, "", 16, INK, false);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        healthWarning = addText(card, "", 15, Color.rgb(140, 60, 20), true);
+        healthWarning.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        healthWarning.setVisibility(View.GONE);
 
-        // Speak reminders lives in Parent controls -> Warnings & display. The
-        // setup buttons stay here so first-time setup works before a parent
-        // screen lock exists; Setup & health mirrors their status.
+        // Alert sounds, the move click and spoken reminders are parent
+        // settings, in Parent controls -> Alerts & countdown.
         usageAccess = button(page, "Allow usage access", 20,
                 view -> startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)));
         setup = button(page, "Enable screen lock", 8,
@@ -154,6 +154,10 @@ public class MainActivity extends Activity {
             awaitingInstallSettings = false;
             if (getPackageManager().canRequestPackageInstalls()) AndroidUpdates.schedule(this, true);
         }
+        if (awaitingManualUpdate) {
+            awaitingManualUpdate = false;
+            if (getPackageManager().canRequestPackageInstalls()) checkForUpdatesNow();
+        }
         boolean secure = getSystemService(KeyguardManager.class).isDeviceSecure();
         parentControls.setCompoundDrawablesRelativeWithIntrinsicBounds(secure ? R.drawable.ic_lock : R.drawable.ic_lock_open, 0, 0, 0);
         parentControls.setContentDescription(secure ? "Parent controls, parent-only device screen lock required"
@@ -174,6 +178,19 @@ public class MainActivity extends Activity {
         boolean hasUsageAccess = ForegroundApp.hasAccess(this);
         boolean canNotify = getSystemService(NotificationManager.class).areNotificationsEnabled();
         boolean armed = connected && service.isArmed();
+        List<TimerHealth.Issue> issues = TimerHealth.evaluate(hasUsageAccess, connected, canNotify, false);
+        if (issues.isEmpty()) {
+            healthWarning.setVisibility(View.GONE);
+        } else {
+            StringBuilder warning = new StringBuilder("Needs attention: ");
+            for (int index = 0; index < issues.size(); index++) {
+                if (index > 0) warning.append("; ");
+                warning.append(healthIssueShort(issues.get(index)));
+            }
+            warning.append(". A parent can check Parent controls \u2192 This device \u2192 Timer health.");
+            setText(healthWarning, warning.toString());
+            healthWarning.setVisibility(View.VISIBLE);
+        }
         usageAccess.setVisibility(hasUsageAccess ? View.GONE : View.VISIBLE);
         setup.setVisibility(connected ? View.GONE : View.VISIBLE);
         restrictedSettings.setVisibility(connected ? View.GONE : View.VISIBLE);
@@ -183,7 +200,7 @@ public class MainActivity extends Activity {
             setText(countdown, "Disabled");
             setText(status, until == TimerPreferences.UNTIL_ENABLED ? "Until you turn it back on"
                     : "Until " + DateUtils.formatDateTime(this, until, DateUtils.FORMAT_SHOW_DATE | DateUtils.FORMAT_SHOW_TIME));
-            updateParentStatus();
+            mirrorParentStatus();
             return;
         }
         boolean watchLimit = preferences.watchLimit();
@@ -198,26 +215,24 @@ public class MainActivity extends Activity {
         else if (overdue && !service.sessionExpired()) message = "Buffer time. Countdown to screen lock.";
         else message = service.status();
         setText(status, message);
-        updateParentStatus();
+        mirrorParentStatus();
     }
 
-    // The Today landing mirrors the main countdown and status while it shows.
-    private void updateParentStatus() {
+    // Parent controls' Today section shows the same countdown and status.
+    private void mirrorParentStatus() {
         if (parentCountdown != null) setText(parentCountdown, countdown.getText().toString());
         if (parentStatus != null) setText(parentStatus, status.getText().toString());
     }
 
-    private boolean startSession(boolean test) {
+    private void startSession(boolean test) {
         TimerService service = TimerService.connected();
         if (service == null || !ForegroundApp.hasAccess(this)) {
             new AlertDialog.Builder(this).setMessage("Finish enabling app detection and screen lock first.")
-                    .setPositiveButton("OK", null)
-                    .setOnDismissListener(dialog -> returnToParentControls()).show();
-            return false;
+                    .setPositiveButton("OK", null).show();
+            return;
         }
         service.arm(test);
         render();
-        return true;
     }
 
     /**
@@ -253,19 +268,21 @@ public class MainActivity extends Activity {
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode != CONFIRM_PARENT) return;
-        if (resultCode == RESULT_OK) { parentSession = true; showParentControls(); }
-        else if (this instanceof OverlayControls) finish();
+        if (resultCode == RESULT_OK) {
+            UsageLog.append(this, "Parent controls unlocked");
+            parentSession = true; parentSection = null; showParentControls();
+        } else {
+            UsageLog.append(this, "Parent controls unlock not completed");
+            if (this instanceof OverlayControls) finish();
+        }
     }
 
     /**
-     * Parent controls opens on Today: status and quick actions, then the
-     * section list (Limits, What counts, Warnings &amp; display, Family,
-     * Setup &amp; health, Admin) in the same order as Windows. Each section is
-     * a sub-screen; Back from a section returns here, and Back or a tap
-     * outside here closes Parent controls, as leaving the old menu did.
-     * Every existing control appears in exactly one section; the setup and
-     * update-approval buttons stay on the main screen (see onCreate), with
-     * their status mirrored in Setup &amp; health and Admin.
+     * Parent controls opens on Today: the status, everyday actions, and the
+     * other sections (Limits, Alerts &amp; countdown, Family, This device),
+     * in the same order as the Windows control panel. Every setting dialog
+     * returns to the section it was opened from. Back or Close on Today
+     * closes Parent controls; Back in a section returns to Today.
      */
     private void showParentControls() {
         // Defence in depth: never show the panel if the lock was removed meanwhile.
@@ -274,177 +291,145 @@ public class MainActivity extends Activity {
             return;
         }
         if (isFinishing() || isDestroyed()) return;
-        currentParentSection = "Today";
-        LinearLayout form = parentForm();
-        addNote(form, "Device screen lock confirmed. It will not be asked again until you close Parent controls.");
-        sectionHeading(form, "Today");
-        parentCountdown = addText(form, countdown.getText().toString(), 40, TEAL, true);
-        parentStatus = addText(form, status.getText().toString(), 16, INK, false);
-        parentStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        TextView todayCountdown = parentCountdown;
-        TextView todayStatus = parentStatus;
+        if (parentSection == null) showParentToday();
+        else showParentSection(parentSection);
+    }
 
-        sectionHeading(form, "Quick actions");
+    private void showParentToday() {
+        parentSection = null;
         TimerService service = TimerService.connected();
         boolean armed = service != null && service.isArmed();
         boolean disabled = TimerPreferences.isDisabled(preferences.disabledUntil(), System.currentTimeMillis());
-        if (armed && !disabled) parentItem(form, "Set time remaining", () -> editRemaining(service));
+        LinearLayout form = parentForm();
+        parentCountdown = addText(form, countdown.getText().toString(), 34, TEAL, true);
+        parentStatus = addText(form, status.getText().toString(), 16, INK, false);
+        parentStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        AlertDialog[] shown = new AlertDialog[1];
+        if (!disabled && armed && preferences.watchLimit())
+            parentItem(form, shown, "Set time remaining", () -> editRemaining(service));
         if (!disabled && preferences.watchLimit())
-            parentItem(form, "Start new turn", () -> { if (startSession(false)) showParentControls(); });
-        if (armed && !disabled) parentItem(form, "End turn now", () -> {
-            TimerService connected = TimerService.connected();
-            if (connected != null) connected.stop();
-            render();
-            showParentControls();
-        });
-        if (disabled) parentItem(form, "Enable timer now", () -> {
+            parentItem(form, shown, "Start new turn", () -> { startSession(false); showParentControls(); });
+        if (!disabled && armed && preferences.watchLimit())
+            parentItem(form, shown, "End turn", () -> {
+                TimerService connected = TimerService.connected();
+                if (connected != null) connected.stop();
+                render();
+                showParentControls();
+            });
+        if (disabled) parentItem(form, shown, "Enable timer now", () -> {
             if (requireScreenLock()) { setTrackingDisabledUntil(0); showParentControls(); }
         });
-        else parentItem(form, "Disable timer", () -> { if (requireScreenLock()) editTrackingDisable(); });
+        else parentItem(form, shown, "Disable timer", () -> { if (requireScreenLock()) editTrackingDisable(); });
+        if (FamilyNetwork.Link.load(this) != null)
+            parentItem(form, shown, "Set time or stop another device", () -> { if (requireScreenLock()) findFamilyDevices(); });
+        parentItem(form, shown, "View usage log", () -> { if (requireScreenLock()) showLogs(); });
 
-        sectionHeading(form, "Sections");
-        addNote(form, "Today — current section");
-        sectionItem(form, "Limits", (preferences.watchLimit()
-                ? "Session " + preferences.soft() + " + " + preferences.sessionBuffer() + " buffer" : "Session off")
-                + " · Daily " + (preferences.dailyEnabled() ? "on" : "off")
-                + " · Bedtime " + (preferences.bedtime().enabled ? "on" : "off"));
-        sectionItem(form, "What counts", "Tracked apps · Free languages");
-        sectionItem(form, "Warnings & display", "Speak reminders · Show countdown");
-        sectionItem(form, "Family", FamilyNetwork.Link.load(this) != null
-                ? "Linked devices · Set time remaining on another device" : "Link family devices");
-        sectionItem(form, "Setup & health", "Permissions · Screen lock · Battery");
-        sectionItem(form, "Admin", "Automatic updates · One-minute test · Close parent controls");
-        addNote(form, this instanceof OverlayControls
-                ? "Back closes Parent controls and returns to the game or video."
-                : "Back or a tap outside closes Parent controls.");
+        sectionHeading(form, "Settings");
+        sectionItem(form, shown, "Limits", (preferences.watchLimit()
+                ? "Session " + preferences.soft() + " + " + preferences.sessionBuffer() + " min" : "Session off")
+                + " \u00b7 Daily " + (preferences.dailyEnabled() ? "on" : "off")
+                + " \u00b7 Bedtime " + (preferences.bedtime().enabled ? "on" : "off"));
+        sectionItem(form, shown, "Alerts & countdown", "Sounds: " + preferences.alertSounds().label
+                + " \u00b7 Countdown " + (preferences.overlay() ? "shown" : "hidden"));
+        sectionItem(form, shown, "Family", FamilyNetwork.Link.load(this) != null ? "Linked" : "Not linked");
+        int health = parentHealthCount();
+        sectionItem(form, shown, "This device", (health == 0 ? "Timer health OK" : health + " to check")
+                + " \u00b7 Updates \u00b7 One-minute test");
 
-        AlertDialog.Builder panel = new AlertDialog.Builder(this).setTitle("Parent controls")
-                .setView(scrolled(form));
+        AlertDialog.Builder panel = new AlertDialog.Builder(this).setTitle("Parent controls").setView(scrolled(form))
+                .setOnCancelListener(dialog -> closeParentControls());
         if (this instanceof OverlayControls)
             panel.setNegativeButton("Back to game or video", (dialog, which) -> closeParentControls());
-        AlertDialog dialog = panel.show();
-        parentDialog = dialog;
-        markHeading(dialog);
-        dialog.setOnDismissListener(dismissed -> {
-            if (parentDialog == dialog) parentDialog = null;
-            if (parentCountdown == todayCountdown) parentCountdown = null;
-            if (parentStatus == todayStatus) parentStatus = null;
-            if (suppressedParentDialog == dialog) { suppressedParentDialog = null; return; }
-            // Back or a tap outside on the landing closes Parent controls.
-            if (parentSession && !isFinishing() && !isDestroyed()) closeParentControls();
+        else panel.setNegativeButton("Close", (dialog, which) -> closeParentControls());
+        shown[0] = panel.show();
+        shown[0].setOnDismissListener(dismissed -> {
+            parentCountdown = null;
+            parentStatus = null;
         });
     }
 
     private void showParentSection(String section) {
-        if (!getSystemService(KeyguardManager.class).isDeviceSecure()) {
-            requireScreenLock();
-            return;
-        }
-        if (isFinishing() || isDestroyed()) return;
-        currentParentSection = section;
+        parentSection = section;
         LinearLayout form = parentForm();
+        AlertDialog[] shown = new AlertDialog[1];
         switch (section) {
             case "Limits":
-                parentItem(form, "Session limit", this::editDefaults);
-                parentItem(form, "Daily limit", this::editDailyLimit);
-                parentItem(form, "Bedtime schedule", this::editBedtime);
-                addNote(form, "A five-minute break away from tracked apps resets the session. The break length is fixed.");
+                parentItem(form, shown, "Session limit", this::editDefaults);
+                parentItem(form, shown, "Daily limit", this::editDailyLimit);
+                parentItem(form, shown, "Bedtime schedule", this::editBedtime);
+                addNote(form, "A break of " + (TimerSession.BREAK_MS / TimerSession.MINUTE_MS)
+                        + " minutes away from tracked apps starts a fresh turn.");
+                sectionHeading(form, "What counts");
+                parentItem(form, shown, "Tracked apps", this::chooseApps);
+                parentItem(form, shown, "Free languages", this::showFreeLanguages);
                 break;
-            case "What counts":
-                parentItem(form, "Choose additional apps", this::chooseApps);
-                parentItem(form, "Free languages", this::showFreeLanguages);
-                break;
-            case "Warnings & display": {
-                Switch voice = new Switch(this);
-                voice.setText("Speak reminders");
-                voice.setMinHeight(dp(48));
-                voice.setChecked(preferences.spoken());
-                voice.setOnCheckedChangeListener((control, enabled) -> {
+            case "Alerts & countdown": {
+                parentItem(form, shown, "Alert sounds: " + preferences.alertSounds().label, this::chooseAlertSounds);
+                Switch move = parentSwitch(form, "Play a click on move", preferences.moveSound(),
+                        enabled -> preferences.setMoveSound(enabled));
+                move.setEnabled(preferences.alertSounds() != AlertSounds.OFF);
+                parentSwitch(form, "Speak reminders", preferences.spoken(), enabled -> {
                     preferences.setSpoken(enabled);
                     TimerService connected = TimerService.connected();
                     if (connected != null) connected.settingsChanged();
                 });
-                add(form, voice, 8);
-                Switch overlay = new Switch(this);
-                overlay.setText("Show countdown over tracked apps");
-                overlay.setMinHeight(dp(48));
-                overlay.setChecked(preferences.overlay());
-                overlay.setOnCheckedChangeListener((control, enabled) -> {
-                    // The overlay flag is saved with the session limits, so
-                    // pass the current limits through unchanged.
+                parentSwitch(form, "Show countdown over tracked apps", preferences.overlay(), enabled -> {
+                    // The countdown flag is saved with the session limits, so
+                    // the current limits pass through unchanged.
                     preferences.save(preferences.soft(), preferences.sessionBuffer(), enabled, preferences.watchLimit());
+                    UsageLog.append(this, enabled ? "Parent showed the countdown over tracked apps"
+                            : "Parent hid the countdown over tracked apps");
                     TimerService connected = TimerService.connected();
                     if (connected != null) connected.settingsChanged();
                     render();
                 });
-                add(form, overlay, 8);
+                addNote(form, "Warnings still show and limits still apply while the countdown is hidden.");
                 break;
             }
-            case "Family":
-                parentItem(form, "Family network", () -> { if (requireScreenLock()) editFamily(); });
-                if (FamilyNetwork.Link.load(this) != null)
-                    parentItem(form, "Set time remaining on another device",
-                            () -> { if (requireScreenLock()) findFamilyDevices(); });
+            case "Family": {
+                FamilyNetwork.Link link = FamilyNetwork.Link.load(this);
+                addNote(form, link != null ? "Linked as " + link.displayName() + "." : "Not linked to a family network.");
+                if (link != null) parentItem(form, shown, "Set time or stop another device",
+                        () -> { if (requireScreenLock()) findFamilyDevices(); });
+                parentItem(form, shown, "Family network", () -> { if (requireScreenLock()) editFamily(); });
                 break;
-            case "Setup & health":
-                addSetupStatus(form);
-                break;
-            case "Admin":
-                parentItem(form, "Automatic updates", () -> { if (requireScreenLock()) editAutomaticUpdates(); });
-                if (AndroidUpdates.pendingApproval(this) != null)
-                    addNote(form, "An app update is waiting for approval. Use Approve app update on the main screen.");
+            }
+            case "This device": {
+                int health = parentHealthCount();
+                parentItem(form, shown, health == 0 ? "Timer health" : "Timer health (" + health + " to check)",
+                        () -> { if (requireScreenLock()) showTimerHealth(); });
                 boolean disabled = TimerPreferences.isDisabled(preferences.disabledUntil(), System.currentTimeMillis());
                 if (!disabled && preferences.watchLimit())
-                    parentItem(form, "Run one-minute test",
-                            () -> { if (startSession(true)) showParentSection("Admin"); });
-                parentItem(form, "Close parent controls", this::closeParentControls);
+                    parentItem(form, shown, "Run one-minute test", () -> { startSession(true); showParentControls(); });
+                parentItem(form, shown, "Automatic updates", () -> { if (requireScreenLock()) editAutomaticUpdates(); });
+                parentItem(form, shown, "Check for updates now", () -> { if (requireScreenLock()) checkForUpdatesNow(); });
                 break;
+            }
             default:
                 break;
         }
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(section).setView(scrolled(form))
-                .setNegativeButton("Back", (window, which) -> replaceParentDialog(this::showParentControls))
+        shown[0] = new AlertDialog.Builder(this).setTitle(section).setView(scrolled(form))
+                .setNegativeButton("Back", (dialog, which) -> showParentToday())
+                .setOnCancelListener(dialog -> showParentToday())
                 .show();
-        parentDialog = dialog;
-        markHeading(dialog);
-        dialog.setOnDismissListener(dismissed -> {
-            if (parentDialog == dialog) parentDialog = null;
-            if (suppressedParentDialog == dialog) { suppressedParentDialog = null; return; }
-            // Back or a tap outside on a section returns to the section list.
-            if (parentSession && !isFinishing() && !isDestroyed()) showParentControls();
-        });
     }
 
-    // Status only: the buttons that fix these stay on the main screen, where
-    // first-time setup can reach them without a parent screen lock.
-    private void addSetupStatus(LinearLayout form) {
-        boolean usage = ForegroundApp.hasAccess(this);
-        addNote(form, usage ? "Usage access: Allowed"
-                : "Usage access: Not allowed — use Allow usage access on the main screen.");
-        boolean connected = TimerService.connected() != null;
-        addNote(form, connected ? "Screen-lock service: On"
-                : "Screen-lock service: Off — use Enable screen lock on the main screen. "
-                        + "If Android blocks it, use App info for restricted settings there first.");
-        boolean notifications = getSystemService(NotificationManager.class).areNotificationsEnabled();
-        addNote(form, notifications ? "Timer notifications: Allowed"
-                : "Timer notifications: Not allowed — use Allow timer notifications on the main screen.");
-        addNote(form, "Device screen lock: Set. Parent controls use it, so it must be a PIN, pattern "
-                + "or password only a parent knows.");
-        boolean automaticTime = Settings.Global.getInt(getContentResolver(), Settings.Global.AUTO_TIME, 0) != 0;
-        addNote(form, "Automatic date and time: " + (automaticTime ? "On" : "Off")
-                + ". Bedtime and the daily reset follow the device clock, so leave automatic date and time turned on.");
-        PowerManager power = getSystemService(PowerManager.class);
-        boolean unrestricted = power != null && power.isIgnoringBatteryOptimizations(getPackageName());
-        addNote(form, unrestricted ? "Battery optimisation: Not restricted for this app."
-                : "Battery optimisation: Restricted — if the countdown stops in the background, "
-                        + "allow Screen Session Timer in Android battery settings.");
-        addNote(form, "If a permission above is turned off, the timer may not detect tracked apps or lock "
-                + "the screen. The main screen shows the setup button again.");
+    private void closeParentControls() {
+        parentSession = false;
+        parentSection = null;
+        parentCountdown = null;
+        parentStatus = null;
+        if (this instanceof OverlayControls) finish();
+    }
+
+    // After a family dialog that ends the flow, back to Parent controls.
+    private void returnToParentControls() {
+        if (parentSession && !isFinishing() && !isDestroyed()) showParentControls();
     }
 
     private LinearLayout parentForm() {
         LinearLayout form = settingsForm();
-        form.setPadding(dp(24), dp(8), dp(24), dp(16));
+        form.setPadding(dp(24), dp(8), dp(24), dp(8));
         return form;
     }
 
@@ -455,72 +440,220 @@ public class MainActivity extends Activity {
     }
 
     private void sectionHeading(LinearLayout form, String text) {
-        TextView heading = addText(form, text, 20, INK, true);
+        TextView heading = addText(form, text, 18, INK, true);
         heading.setAccessibilityHeading(true);
-        heading.setPadding(0, dp(12), 0, 0);
+        heading.setPadding(0, dp(16), 0, 0);
     }
 
     private void addNote(LinearLayout form, String text) {
         addText(form, text, 15, MUTED, false);
     }
 
-    // A control inside Parent controls: the landing or section dialog closes
-    // first, and the child dialog returns to it when it is dismissed.
-    private void parentItem(LinearLayout form, String label, Runnable action) {
-        button(form, label, 8, view -> replaceParentDialog(action));
+    // A control inside Parent controls: its dialog closes first, and the
+    // setting dialog it opens returns to that section when dismissed.
+    private void parentItem(LinearLayout form, AlertDialog[] shown, String label, Runnable action) {
+        Button item = button(form, label, 8, view -> {
+            if (shown[0] != null) shown[0].dismiss();
+            action.run();
+        });
+        item.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        item.setPaddingRelative(dp(16), 0, dp(16), 0);
     }
 
-    private void sectionItem(LinearLayout form, String section, String summary) {
-        Button item = button(form, section + "\n" + summary, 8,
-                view -> replaceParentDialog(() -> showParentSection(section)));
+    private void sectionItem(LinearLayout form, AlertDialog[] shown, String section, String summary) {
+        Button item = button(form, section + "\n" + summary, 8, view -> {
+            if (shown[0] != null) shown[0].dismiss();
+            showParentSection(section);
+        });
+        item.setAllCaps(false);
         item.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         item.setPaddingRelative(dp(16), dp(8), dp(16), dp(8));
+        item.setContentDescription(section + ". " + summary);
     }
 
-    private void replaceParentDialog(Runnable next) {
-        if (parentDialog != null) {
-            suppressedParentDialog = parentDialog;
-            parentDialog.dismiss();
+    private Switch parentSwitch(LinearLayout form, String label, boolean on,
+            java.util.function.Consumer<Boolean> changed) {
+        Switch control = new Switch(this);
+        control.setText(label);
+        control.setMinHeight(dp(48));
+        control.setChecked(on);
+        control.setOnCheckedChangeListener((view, enabled) -> changed.accept(enabled));
+        add(form, control, 4);
+        return control;
+    }
+
+    private void chooseAlertSounds() {
+        AlertSounds current = preferences.alertSounds();
+        String[] labels = new String[AlertSounds.values().length];
+        for (AlertSounds setting : AlertSounds.values()) labels[setting.ordinal()] = setting.label;
+        new AlertDialog.Builder(this).setTitle("Alert sounds")
+                .setMessage("Key moments chimes at Time\u2019s up and the final ten seconds. "
+                        + "All reminders chimes at every reminder. A spoken reminder replaces the chime. "
+                        + "Chimes use the notification sound, so silent mode and Do Not Disturb still apply.")
+                .setSingleChoiceItems(labels, current.ordinal(), (dialog, which) -> {
+                    preferences.setAlertSounds(AlertSounds.values()[which]);
+                    dialog.dismiss();
+                })
+                .setNegativeButton("Cancel", null)
+                .setOnDismissListener(dismissed -> returnToParentControls())
+                .show();
+    }
+
+    private static String healthIssueShort(TimerHealth.Issue issue) {
+        switch (issue) {
+            case USAGE_ACCESS_OFF: return "usage access is off";
+            case ACCESSIBILITY_OFF: return "the accessibility service is off";
+            case NOTIFICATIONS_OFF: return "timer notifications are off";
+            default: return "the timer last stopped without a clean shutdown";
         }
-        next.run();
     }
 
-    private void returnToParentControls() {
-        if (!parentSession || isFinishing() || isDestroyed()) return;
-        if (currentParentSection == null || currentParentSection.equals("Today")) showParentControls();
-        else showParentSection(currentParentSection);
+    /** Current permission problems plus anything recorded for a parent to see. */
+    private int parentHealthCount() {
+        int count = TimerHealth.evaluate(ForegroundApp.hasAccess(this), TimerService.connected() != null,
+                getSystemService(NotificationManager.class).areNotificationsEnabled(), false).size();
+        if (preferences.healthEvent() != null) count++;
+        if (preferences.serviceRunning() && TimerService.connected() == null) count++;
+        return count;
     }
 
-    private void closeParentControls() {
-        parentSession = false;
-        currentParentSection = null;
-        parentCountdown = null;
-        parentStatus = null;
-        if (this instanceof OverlayControls) finish();
-    }
-
-    private void markHeading(AlertDialog dialog) {
-        if (dialog.getWindow() == null) return;
-        View title = dialog.getWindow().findViewById(android.R.id.title);
-        if (title instanceof TextView) title.setAccessibilityHeading(true);
+    private void showTimerHealth() {
+        boolean usageAccess = ForegroundApp.hasAccess(this);
+        boolean connected = TimerService.connected() != null;
+        boolean canNotify = getSystemService(NotificationManager.class).areNotificationsEnabled();
+        boolean unclean = preferences.serviceRunning() && !connected;
+        List<TimerHealth.Issue> issues = TimerHealth.evaluate(usageAccess, connected, canNotify, unclean);
+        StringBuilder message = new StringBuilder();
+        for (TimerHealth.Issue issue : issues) {
+            if (message.length() > 0) message.append("\n\n");
+            switch (issue) {
+                case USAGE_ACCESS_OFF:
+                    message.append("\u2022 Usage access is off, so the timer cannot tell which app is open. "
+                            + "Fix: tap Allow usage access on the main screen, select Screen Session Timer, "
+                            + "and permit usage access.");
+                    break;
+                case ACCESSIBILITY_OFF:
+                    message.append("\u2022 The accessibility service is off, so the countdown overlay and "
+                            + "screen lock are unavailable. Fix: tap Enable screen lock on the main screen, "
+                            + "select Screen Session Timer, and turn the service on. If Android blocks it, "
+                            + "use App info for restricted settings first.");
+                    break;
+                case NOTIFICATIONS_OFF:
+                    message.append("\u2022 Timer notifications are off, so the countdown and warning "
+                            + "notifications (including alert chimes) will not show. Fix: tap Allow timer "
+                            + "notifications on the main screen and allow them.");
+                    break;
+                default:
+                    message.append("\u2022 The timer service is not running and last stopped without a "
+                            + "clean shutdown (device restart, app update, force-stop or crash). Turning "
+                            + "the accessibility service back on restarts it; the current turn is kept.");
+                    break;
+            }
+        }
+        String event = preferences.healthEvent();
+        if (event != null) {
+            if (message.length() > 0) message.append("\n\n");
+            message.append("Recorded ")
+                    .append(DateUtils.formatDateTime(this, preferences.healthEventAt(),
+                            DateUtils.FORMAT_SHOW_DATE | DateUtils.FORMAT_SHOW_TIME))
+                    .append(": ").append(event);
+        }
+        if (message.length() == 0) {
+            message.append("Everything the timer needs is on: usage access, the accessibility service "
+                    + "and timer notifications. Nothing has been recorded since a parent last checked.");
+        }
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("Timer health")
+                .setMessage(message.toString())
+                .setPositiveButton("OK", null)
+                .setOnDismissListener(dismissed -> { if (parentSession) showParentControls(); });
+        if (event != null) {
+            dialog.setNeutralButton("Mark event as seen", (window, which) -> {
+                preferences.clearHealthEvent();
+                render();
+            });
+        }
+        dialog.show();
     }
 
     private void editAutomaticUpdates() {
         boolean enabled = AndroidUpdates.enabled(this);
         boolean installsAllowed = getPackageManager().canRequestPackageInstalls();
-        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("Automatic updates")
-                .setMessage((enabled ? AndroidUpdates.status(this) : "Check GitHub for new versions and install when Android allows it.")
-                        + (enabled && !installsAllowed ? "\n\nAllow installs from this app to continue." : ""))
+        boolean[] returnToPanel = {true};
+        new AlertDialog.Builder(this).setTitle("Automatic updates")
+                .setMessage((enabled ? "Automatic updates are on. " : "Automatic updates are off. "
+                                + "You can still check once now without turning them on. ")
+                        + AndroidUpdates.status(this)
+                        + (!installsAllowed ? "\n\nAllow installs from this app to check for updates." : ""))
                 .setPositiveButton(enabled ? "Turn off" : "Turn on", (window, which) -> {
                     AndroidUpdates.setEnabled(this, !enabled);
-                    if (!enabled && !installsAllowed) openUpdateInstallSettings();
+                    UsageLog.append(this, "Parent set automatic updates " + (!enabled ? "on" : "off"));
+                    if (!enabled && !installsAllowed) {
+                        returnToPanel[0] = false;
+                        openUpdateInstallSettings();
+                    }
                     render();
-                }).setNegativeButton("Close", null);
-        if (enabled) dialog.setNeutralButton(installsAllowed ? "Check now" : "Allow installs", (window, which) -> {
-            if (installsAllowed) AndroidUpdates.schedule(this, true);
-            else openUpdateInstallSettings();
-        });
-        dialog.show().setOnDismissListener(dismissed -> returnToParentControls());
+                })
+                .setNeutralButton(installsAllowed ? "Check for updates now" : "Allow installs",
+                        (window, which) -> {
+                            returnToPanel[0] = false;
+                            checkForUpdatesNow();
+                        })
+                .setNegativeButton("Close", null)
+                .setOnDismissListener(dismissed -> {
+                    if (returnToPanel[0] && parentSession) showParentControls();
+                })
+                .show();
+    }
+
+    /** One-off update check from Parent controls, automatic updates on or off. */
+    private void checkForUpdatesNow() {
+        if (!getPackageManager().canRequestPackageInstalls()) {
+            boolean[] returnToPanel = {true};
+            new AlertDialog.Builder(this).setTitle("Check for updates now")
+                    .setMessage("Android needs you to allow installs from Screen Session Timer first. "
+                            + "The check then runs once; automatic updates stay as they are.")
+                    .setPositiveButton("Allow installs", (window, which) -> {
+                        returnToPanel[0] = false;
+                        awaitingManualUpdate = true;
+                        openUpdateInstallSettings();
+                    })
+                    .setNegativeButton("Cancel", null)
+                    .setOnDismissListener(dismissed -> {
+                        if (returnToPanel[0] && parentSession) showParentControls();
+                    })
+                    .show();
+            return;
+        }
+        AndroidUpdates.CheckResult result = AndroidUpdates.checkNow(this);
+        showUpdateStatus(result == AndroidUpdates.CheckResult.ALREADY_CHECKING
+                ? "A check is already under way.\n\n" : "");
+    }
+
+    private void showUpdateStatus(String prefix) {
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Check for updates now")
+                .setMessage(prefix + AndroidUpdates.status(this))
+                .setPositiveButton("Close", null)
+                .setNeutralButton("Approve install", (window, which) -> {
+                    PendingIntent approval = AndroidUpdates.pendingApproval(this);
+                    if (approval != null) {
+                        try { approval.send(); } catch (PendingIntent.CanceledException expired) { render(); }
+                    }
+                })
+                .setOnDismissListener(dismissed -> { if (parentSession) showParentControls(); })
+                .show();
+        Runnable poll = new Runnable() {
+            @Override public void run() {
+                if (!dialog.isShowing()) return;
+                String automatic = AndroidUpdates.enabled(MainActivity.this)
+                        ? "Automatic updates are on."
+                        : "Automatic updates stay off; this was a one-off check.";
+                dialog.setMessage(prefix + AndroidUpdates.status(MainActivity.this) + "\n\n" + automatic);
+                dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
+                        .setEnabled(AndroidUpdates.pendingApproval(MainActivity.this) != null);
+                handler.postDelayed(this, 1_000);
+            }
+        };
+        poll.run();
     }
 
     private void openUpdateInstallSettings() {
@@ -531,24 +664,19 @@ public class MainActivity extends Activity {
     private void editFamily() {
         FamilyNetwork.Link link = FamilyNetwork.Link.load(this);
         if (link != null) {
-            String[] actions = {"Rename this device", "Copy family code", "Update passphrase on this device", "Leave family"};
-            AlertDialog dialog = new AlertDialog.Builder(this).setTitle(link.displayName())
-                    .setItems(actions, (window, which) -> {
-                        if (which == 0) { suppressedReturnDialog = (AlertDialog) window; renameFamilyDevice(link); }
-                        else if (which == 1) getSystemService(ClipboardManager.class)
+            String[] actions = {"Family devices", "Rename this device", "Copy family code", "Update passphrase on this device", "Leave family"};
+            new AlertDialog.Builder(this).setTitle(link.displayName())
+                    .setItems(actions, (dialog, which) -> {
+                        if (which == 0) findFamilyDevices();
+                        else if (which == 1) renameFamilyDevice(link);
+                        else if (which == 2) getSystemService(ClipboardManager.class)
                                 .setPrimaryClip(ClipData.newPlainText("Screen Session Timer family code", link.code()));
-                        else if (which == 2) { suppressedReturnDialog = (AlertDialog) window; editFamilyPassphrase(link); }
-                        else if (FamilyNetwork.Link.remove(this)) refreshFamilyService();
-                        else {
-                            suppressedReturnDialog = (AlertDialog) window;
-                            familyMessage("The family link could not be removed.", true);
-                        }
+                        else if (which == 3) editFamilyPassphrase(link);
+                        else if (FamilyNetwork.Link.remove(this)) { UsageLog.append(this, "Parent left the family network"); refreshFamilyService(); }
+                        else familyMessage("The family link could not be removed.");
                     })
-                    .setNegativeButton("Close", null).show();
-            dialog.setOnDismissListener(dismissed -> {
-                if (suppressedReturnDialog == dialog) { suppressedReturnDialog = null; return; }
-                returnToParentControls();
-            });
+                    .setNegativeButton("Close", (dialog, which) -> returnToParentControls())
+                    .setOnCancelListener(dialog -> returnToParentControls()).show();
             return;
         }
         editFamilyPassphrase(null);
@@ -567,8 +695,8 @@ public class MainActivity extends Activity {
             try {
                 FamilyNetwork.Link renamed = link.withName(name.getText().toString());
                 if (!renamed.save(this)) { name.setError("The device name could not be saved."); return; }
+                UsageLog.append(this, "Parent renamed this device on the family network");
                 refreshFamilyService();
-                suppressedReturnDialog = dialog;
                 dialog.dismiss();
                 editFamily();
             } catch (IllegalArgumentException invalid) { name.setError(invalid.getMessage()); }
@@ -627,10 +755,10 @@ public class MainActivity extends Activity {
 
     private void saveFamilyLink(FamilyNetwork.Link link, AlertDialog dialog, boolean updated) {
         if (!link.save(this)) { familyMessage("The family link could not be saved."); return; }
+        UsageLog.append(this, updated ? "Parent updated the family passphrase" : "Parent linked this device to the family network");
         refreshFamilyService();
-        suppressedReturnDialog = dialog;
         dialog.dismiss();
-        if (updated) familyMessage("The family passphrase on this device was updated.", true);
+        if (updated) familyMessage("The family passphrase on this device was updated.");
         else editFamily();
     }
 
@@ -685,16 +813,17 @@ public class MainActivity extends Activity {
                 return view;
             }
 
-            @Override public boolean isEnabled(int position) { return getItem(position).status.canEdit(); }
-            @Override public boolean areAllItemsEnabled() { return false; }
+            // Every device can be stopped now, including idle or disabled
+            // ones; only setting time needs a current turn.
+            @Override public boolean isEnabled(int position) { return true; }
+            @Override public boolean areAllItemsEnabled() { return true; }
         };
         list.setAdapter(rows);
         AlertDialog picker = new AlertDialog.Builder(this).setTitle("Choose a family device").setView(panel)
-                .setNegativeButton("Close", null).show();
+                .setNegativeButton("Close", (dialog, which) -> returnToParentControls())
+                .setOnCancelListener(dialog -> returnToParentControls()).show();
         list.setOnItemClickListener((parent, view, position, id) -> {
             FamilyNetwork.Device device = rows.getItem(position);
-            if (!device.status.canEdit()) return;
-            suppressedReturnDialog = picker;
             picker.dismiss();
             editFamilyRemaining(link, device);
         });
@@ -727,23 +856,26 @@ public class MainActivity extends Activity {
                 }, "family-find").start();
             }
         };
-        picker.setOnDismissListener(dialog -> {
-            handler.removeCallbacks(scan);
-            if (suppressedReturnDialog == picker) { suppressedReturnDialog = null; return; }
-            returnToParentControls();
-        });
+        picker.setOnDismissListener(dialog -> handler.removeCallbacks(scan));
         handler.post(scan);
     }
 
     private void editFamilyRemaining(FamilyNetwork.Link link, FamilyNetwork.Device device) {
         LinearLayout form = settingsForm();
         EditText minutes = minutesField(form, "Minutes left in the current turn", 15);
-        AlertDialog dialog = settingsDialog(device.name, form, "Apply");
+        boolean canEdit = device.status.canEdit();
+        minutes.setEnabled(canEdit);
+        if (!canEdit) addText(form, "No current turn to edit. You can still stop this device now.", 15, MUTED, false);
+        Button stop = button(form, "Stop now", 12, null);
+        stop.setContentDescription("Stop " + device.name + " now");
+        AlertDialog dialog = settingsDialog(device.name, form, "Apply", false);
         Button apply = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        apply.setEnabled(canEdit);
         apply.setOnClickListener(view -> {
             int amount = readMinutes(minutes, 0);
             if (amount < 0) return;
             apply.setEnabled(false);
+            stop.setEnabled(false);
             new Thread(() -> {
                 String response;
                 try { response = FamilyNetwork.set(link, device, amount); }
@@ -751,30 +883,54 @@ public class MainActivity extends Activity {
                 String reply = response;
                 runOnUiThread(() -> {
                     if (!dialog.isShowing() || isFinishing()) return;
-                    if (reply.equals("APPLIED")) { suppressedReturnDialog = dialog; dialog.dismiss(); }
-                    else apply.setEnabled(true);
-                    switch (reply) {
-                        case "APPLIED": familyMessage("Applied.", true); break;
-                        case "NO_TURN": familyMessage("This device has no current turn to edit."); break;
-                        case "DENIED": familyMessage("The saved family credentials differ. Set the same passphrase on both devices in Family network."); break;
-                        case "WAIT": familyMessage("Too many attempts. Try again shortly."); break;
-                        default: familyMessage("Device unavailable. No confirmation received."); break;
-                    }
+                    if (reply.equals("APPLIED")) dialog.dismiss();
+                    else { apply.setEnabled(canEdit); stop.setEnabled(true); }
+                    familyReply(reply, false);
                 });
             }, "family-set").start();
         });
+        stop.setOnClickListener(view -> new AlertDialog.Builder(this)
+                .setTitle("Stop " + device.name + " now?")
+                .setMessage("It will sleep or lock in a few seconds, and its time remaining goes to zero with no buffer. After it is unlocked, the next turn can start.")
+                .setPositiveButton("Stop now", (confirm, which) -> {
+                    apply.setEnabled(false);
+                    stop.setEnabled(false);
+                    new Thread(() -> {
+                        String response;
+                        try { response = FamilyNetwork.stop(link, device); }
+                        catch (Exception unavailable) { response = "UNAVAILABLE"; }
+                        String reply = response;
+                        runOnUiThread(() -> {
+                            if (!dialog.isShowing() || isFinishing()) return;
+                            if (reply.equals("APPLIED")) dialog.dismiss();
+                            else { apply.setEnabled(canEdit); stop.setEnabled(true); }
+                            familyReply(reply, true);
+                        });
+                    }, "family-stop").start();
+                })
+                .setNegativeButton("Cancel", null)
+                .show());
+    }
+
+    private void familyReply(String reply, boolean stopping) {
+        switch (reply) {
+            case "APPLIED":
+                // The device dialog has closed, so this ends the flow.
+                new AlertDialog.Builder(this).setTitle("Family network")
+                        .setMessage(stopping ? "Stopped. The device confirmed it is sleeping or locking now." : "Applied.")
+                        .setPositiveButton("OK", null)
+                        .setOnDismissListener(dismissed -> returnToParentControls()).show();
+                break;
+            case "NO_TURN": familyMessage("This device has no current turn to edit."); break;
+            case "BUSY": familyMessage("That device is in parent settings right now. Nothing was queued; try again in a moment."); break;
+            case "DENIED": familyMessage("The saved family credentials differ. Set the same passphrase on both devices in Family network."); break;
+            case "WAIT": familyMessage("Too many attempts. Try again shortly."); break;
+            default: familyMessage("Device unavailable or needs an update. No confirmation received; nothing was queued."); break;
+        }
     }
 
     private void familyMessage(String message) {
-        familyMessage(message, false);
-    }
-
-    // returnAfter is for terminal messages; the rest sit over a dialog that
-    // is still open, which returns to its section itself when dismissed.
-    private void familyMessage(String message, boolean returnAfter) {
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Family network")
-                .setMessage(message).setPositiveButton("OK", null).show();
-        if (returnAfter) dialog.setOnDismissListener(dismissed -> returnToParentControls());
+        new AlertDialog.Builder(this).setTitle("Family network").setMessage(message).setPositiveButton("OK", null).show();
     }
 
     private boolean requireScreenLock() {
@@ -828,6 +984,10 @@ public class MainActivity extends Activity {
             }
             int bufferMinutes = enabled.isChecked() ? readMinutes(buffer, 0) : saved.bufferMinutes;
             if (bufferMinutes < 0) return;
+            UsageLog.append(this, enabled.isChecked()
+                    ? "Parent set bedtime " + bedtimeTimeLabel("", minutes[0]).trim() + "-"
+                        + bedtimeTimeLabel("", minutes[1]).trim() + " + " + bufferMinutes + " buffer"
+                    : "Parent disabled bedtime");
             preferences.setBedtime(enabled.isChecked()
                     ? new BedtimeSchedule(true, minutes[0], minutes[1], bufferMinutes)
                     : new BedtimeSchedule(false, saved.start, saved.end, saved.bufferMinutes));
@@ -875,6 +1035,9 @@ public class MainActivity extends Activity {
             }
             int bufferMinutes = enabled.isChecked() ? readMinutes(buffer, 0) : preferences.dailyBuffer();
             if (bufferMinutes < 0) return;
+            UsageLog.append(this, enabled.isChecked()
+                    ? "Parent set daily limit " + minutes + " minutes + " + bufferMinutes + " buffer"
+                    : "Parent disabled the daily limit");
             preferences.setDailyLimit(enabled.isChecked(), minutes, bufferMinutes);
             TimerService service = TimerService.connected();
             if (service != null) service.dailySettingsChanged();
@@ -947,6 +1110,10 @@ public class MainActivity extends Activity {
                     .setPositiveButton("OK", null).show();
             return false;
         }
+        UsageLog.append(this, until == 0 ? "Parent enabled the timer"
+                : until == TimerPreferences.UNTIL_ENABLED ? "Parent disabled the timer until turned back on"
+                : "Parent disabled the timer until " + DateUtils.formatDateTime(this, until,
+                        DateUtils.FORMAT_SHOW_DATE | DateUtils.FORMAT_SHOW_TIME));
         TimerService service = TimerService.connected();
         if (service != null) service.settingsChanged();
         render();
@@ -989,6 +1156,9 @@ public class MainActivity extends Activity {
                 return;
             }
             boolean limitsChanged = first != preferences.soft() || bufferMinutes != preferences.sessionBuffer();
+            UsageLog.append(this, watchLimit
+                    ? "Parent set session limit " + first + " minutes + " + bufferMinutes + " buffer"
+                    : "Parent disabled the watch and play limit");
             preferences.save(first, bufferMinutes, preferences.overlay(), watchLimit);
             TimerService service = TimerService.connected();
             if (service != null) {
@@ -1022,28 +1192,31 @@ public class MainActivity extends Activity {
     }
 
     private AlertDialog settingsDialog(String title, LinearLayout form, String positive) {
+        return settingsDialog(title, form, positive, true);
+    }
+
+    private AlertDialog settingsDialog(String title, LinearLayout form, String positive, boolean returnToPanel) {
         ScrollView scroll = new ScrollView(this);
         scroll.addView(form);
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle(title).setView(scroll)
                 .setPositiveButton(positive, null).setNegativeButton("Cancel", null).show();
-        // Back to the section it came from afterwards, without confirming the
-        // screen lock again. A dialog that chains into the next one (the
-        // family dialogs) names itself in suppressedReturnDialog first.
-        dialog.setOnDismissListener(dismissed -> {
-            if (suppressedReturnDialog == dialog) { suppressedReturnDialog = null; return; }
-            returnToParentControls();
-        });
+        // Back to Parent controls afterwards, without confirming the screen
+        // lock again. Family dialogs chain into each other, so they opt out.
+        if (returnToPanel && parentSession && !title.equals("Family network")
+                && !title.equals("Rename this device") && !title.equals("Update family passphrase"))
+            dialog.setOnDismissListener(dismissed -> { if (parentSession) showParentControls(); });
         return dialog;
     }
 
     private void showFreeLanguages() {
         new AlertDialog.Builder(this).setTitle("Free languages")
-                .setMessage("Free languages are set on Windows, in Parent control panel \u2192 What counts \u2192 Free languages, "
+                .setMessage("Free languages are set on Windows, in Parent control panel \u2192 Free languages: "
+                        + "start typing a language name or code there and choose a suggestion. That is "
                         + "where the Chrome extension can tell which language a video is in.\n\n"
                         + "On Android the timer only knows which app is in the foreground, not the language "
                         + "of a video inside it, so videos here always count.")
                 .setPositiveButton("OK", null)
-                .setOnDismissListener(dismissed -> returnToParentControls())
+                .setOnDismissListener(dismissed -> { if (parentSession) showParentControls(); })
                 .show();
     }
 
@@ -1067,6 +1240,56 @@ public class MainActivity extends Activity {
         return -1;
     }
 
+    /** The usage log viewer, inside the credential-gated Parent controls. */
+    private void showLogs() {
+        TextView text = new TextView(this);
+        text.setText(logViewText());
+        text.setTextSize(13);
+        text.setTypeface(Typeface.MONOSPACE);
+        text.setTextIsSelectable(true);
+        text.setContentDescription("Usage log entries, oldest first");
+        text.setPadding(dp(16), dp(12), dp(16), dp(12));
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(text);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Usage log")
+                .setView(scroll)
+                .setPositiveButton("Close", null)
+                .setNeutralButton("Copy log", (window, which) -> {
+                    try {
+                        getSystemService(ClipboardManager.class).setPrimaryClip(
+                                ClipData.newPlainText("Screen Session Timer usage log", text.getText()));
+                    } catch (RuntimeException error) {
+                        new AlertDialog.Builder(this).setMessage("The log could not be copied.")
+                                .setPositiveButton("OK", null).show();
+                    }
+                })
+                .setNegativeButton("Clear log", null)
+                .setOnDismissListener(dismissed -> { if (parentSession) showParentControls(); })
+                .create();
+        dialog.show();
+        // Newest entries are at the bottom; open scrolled to them.
+        scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(view ->
+                new AlertDialog.Builder(this)
+                        .setMessage("Clear the whole usage log on this device?")
+                        .setPositiveButton("Clear log", (window, which) -> {
+                            UsageLog.clear(this);
+                            UsageLog.append(this, "Parent cleared the usage log");
+                            text.setText(logViewText());
+                        })
+                        .setNegativeButton("Cancel", null)
+                        .show());
+    }
+
+    private String logViewText() {
+        String entries = UsageLog.readAll(this);
+        if (entries.isEmpty()) return "No log entries yet.";
+        String shown = UsageLog.recent(entries, UsageLog.VIEW_CHARS);
+        return shown.length() == entries.length() ? shown
+                : "Showing the most recent entries. Older entries stay on this device.\n\n" + shown;
+    }
+
     private void chooseApps() {
         TrackedApps tracked = new TrackedApps(this);
         List<ApplicationInfo> available = tracked.selectableApps();
@@ -1079,15 +1302,18 @@ public class MainActivity extends Activity {
             checked[i] = selected.contains(app.packageName);
         }
         new AlertDialog.Builder(this)
-                .setTitle("Choose additional apps")
+                .setTitle("Tracked apps")
                 .setMultiChoiceItems(labels, checked, (dialog, which, isChecked) -> {
                     String app = available.get(which).packageName;
                     if (isChecked) selected.add(app);
                     else selected.remove(app);
                 })
-                .setPositiveButton("Save", (dialog, which) -> tracked.saveExtras(selected))
+                .setPositiveButton("Save", (dialog, which) -> {
+                    tracked.saveExtras(selected);
+                    UsageLog.append(this, "Parent changed additional tracked apps (" + selected.size() + " chosen)");
+                })
                 .setNegativeButton("Cancel", null)
-                .setOnDismissListener(dismissed -> returnToParentControls())
+                .setOnDismissListener(dismissed -> { if (parentSession) showParentControls(); })
                 .show();
     }
 
