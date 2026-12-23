@@ -4,7 +4,7 @@ package com.j2kenton.screensessiontimer;
  * A snapshot of the current turn, saved so that force-stopping the app, toggling
  * Accessibility, rebooting or updating cannot hand out a fresh turn. Restoring is
  * conservative: time while the service was down counts against a turn that was
- * running, a paused turn gets no break credit for the downtime (the 30-minute
+ * running, a paused turn gets no break credit for the downtime (the five-minute
  * break must be observed by the running service), and a pending cutoff restores
  * as a cutoff.
  */
@@ -55,6 +55,11 @@ final class PersistedSession {
     long downtime(long wall, long now, int currentBootCount) {
         if (bootCount >= 0 && currentBootCount == bootCount) return Math.max(0, now - savedElapsed);
         return Math.max(0, wall - savedWall);
+    }
+
+    /** True when a running turn was interrupted for too long to carry on. */
+    boolean freshAfterInterruption(long wall, long now, int currentBootCount) {
+        return running && !cutoff && downtime(wall, now, currentBootCount) >= TimerSession.INTERRUPTION_KEEP_MS;
     }
 
     /** Restores the turn into {@code session}; returns true if it restores as a cutoff. */

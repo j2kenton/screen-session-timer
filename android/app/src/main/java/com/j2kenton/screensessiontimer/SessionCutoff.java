@@ -41,11 +41,6 @@ final class SessionCutoff {
         return false;
     }
 
-    /** A parent's Stop now holds the used-up turn until {@code until}. */
-    static boolean stopHoldsTurn(long until, long now) {
-        return until > 0 && now < until;
-    }
-
     long remaining(long now) {
         return Math.max(0, retryAt - now);
     }

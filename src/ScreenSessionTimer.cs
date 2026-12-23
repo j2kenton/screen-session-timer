@@ -1049,11 +1049,15 @@ internal sealed class TimerApp : ApplicationContext
     // A parent stopped this device from another family device: sleep even
     // though no tracked activity is running, and say so on the overlay.
     private bool remoteStop;
-    // After a parent's Stop now, the used-up turn is held until this time
-    // (a full break after the stop) unless a parent starts a new turn first.
-    private double parentStopUntil;
     // A break this long starts a fresh turn; back sooner, the turn carries on.
-    internal const double BreakSeconds = 30 * 60;
+    internal const double BreakSeconds = 5 * 60;
+    // A turn interrupted mid-play (the PC slept, or the timer crashed or
+    // restarted) carries on if it comes back within this long; after a
+    // longer interruption the next turn starts fresh.
+    internal const double InterruptionKeepSeconds = 30 * 60;
+    // Set on the first tick after waking when a turn was playing as the PC
+    // went to sleep for at least InterruptionKeepSeconds.
+    private bool longInterruption;
     private double nextOverduePulse;
     private TimerDefaults defaults;
     private bool editingTime;
@@ -1753,7 +1757,6 @@ internal sealed class TimerApp : ApplicationContext
         visibility.ShowNow();
         sessionCutoff.Clear();
         remoteStop = false;
-        parentStopUntil = 0;
         // A legitimately ended or restarted turn clears the saved state at
         // once; EndTurn saves its waiting state through here too.
         PersistSession(clock.Elapsed.TotalSeconds, true);
@@ -1820,7 +1823,6 @@ internal sealed class TimerApp : ApplicationContext
         session.SetRemaining(clock.Elapsed.TotalSeconds, seconds);
         sessionCutoff.Clear();
         remoteStop = false;
-        parentStopUntil = 0;
         PersistSession(clock.Elapsed.TotalSeconds, true);
         Log("Parent set remaining time to " + FormatClock(seconds));
     }
@@ -1947,14 +1949,10 @@ internal sealed class TimerApp : ApplicationContext
                 CancelTest("a parent stopped this device from another family device");
                 bool hadTurn = defaults.Enabled && !nextTurn.Waiting
                     && (session.Elapsed > 0 || state == PlayerState.Playing || sessionCutoff.Pending);
-                if (hadTurn)
-                {
-                    // Time remaining goes to zero, buffer included, and the
-                    // turn stays used up: waking and unlocking do not start a
-                    // fresh turn until a full break has passed since the stop.
-                    session.Expire();
-                    parentStopUntil = now + BreakSeconds;
-                }
+                // Time remaining goes to zero, buffer included. Once the PC has
+                // slept, waking and unlocking start the next turn as after any
+                // turn that ran out.
+                if (hadTurn) session.Expire();
                 if (speech != null) speech.SpeakAsyncCancelAll();
                 if (preferences.SpeakReminders) SpeakReminder("Stopped by a parent. The computer will go to sleep now.");
                 sessionCutoff.Start(now, 3);
@@ -1997,7 +1995,7 @@ internal sealed class TimerApp : ApplicationContext
             {
                 CancelTest("the default limits changed");
                 session.ApplyLimits(defaults.StartingMinutes * 60, defaults.SleepAfterMinutes * 60);
-                if (!session.Finished) { sessionCutoff.Clear(); remoteStop = false; parentStopUntil = 0; }
+                if (!session.Finished) { sessionCutoff.Clear(); remoteStop = false; }
                 PersistSession(clock.Elapsed.TotalSeconds, true);
                 if (speech != null) speech.SpeakAsyncCancelAll();
                 visibility.ShowNow();
@@ -2183,6 +2181,20 @@ internal sealed class TimerApp : ApplicationContext
             };
             Log("Tamper check: the saved session state was unreadable. Treating the turn as expired.");
         }
+        if (!invalid && saved.Playing && !saved.Cutoff && !saved.Waiting)
+        {
+            double downSeconds = -1;
+            try { downSeconds = (DateTime.UtcNow - File.GetLastWriteTimeUtc(sessionStatePath)).TotalSeconds; }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            if (FreshAfterInterruption(true, downSeconds))
+            {
+                // The timer was down for more than half an hour mid-turn.
+                SessionState.Clear(sessionStatePath);
+                Log("The timer was closed for more than half an hour during a turn. Starting a fresh turn.");
+                return;
+            }
+        }
         session.Restore(saved, now);
         nextTurn.Restore(saved.Waiting, saved.NeedsHome);
         state = saved.Playing ? PlayerState.Playing : PlayerState.Closed;
@@ -2258,6 +2270,9 @@ internal sealed class TimerApp : ApplicationContext
     private void DetectClockJump(double now)
     {
         DateTime wallUtc = DateTime.UtcNow;
+        if (lastTickMonotonic >= 0 && resumedSinceLastTick
+            && FreshAfterInterruption(state == PlayerState.Playing, (wallUtc - lastTickWallUtc).TotalSeconds))
+            longInterruption = true;
         if (lastTickMonotonic >= 0 && !resumedSinceLastTick)
         {
             double drift = (wallUtc - lastTickWallUtc).TotalSeconds - (now - lastTickMonotonic);
@@ -2352,6 +2367,17 @@ internal sealed class TimerApp : ApplicationContext
         double now = clock.Elapsed.TotalSeconds;
         if ((replay && now > 45) || (preview && !replay && now > 180)) { ExitThread(); return; }
         DetectClockJump(now);
+        if (longInterruption)
+        {
+            longInterruption = false;
+            if (defaults.Enabled && !sessionCutoff.Pending && !nextTurn.Waiting && testSnapshot == null
+                && session.Elapsed > 0 && !session.Finished)
+            {
+                nextTurn.StartNow();
+                ResetTurn(false);
+                Log("Windows slept for more than half an hour during a turn. Started a new turn.");
+            }
+        }
         PersistSession(now, false);
         RetryFamilyNetwork(now);
         if (tamperWatch != null && now >= nextTamperCheck)
@@ -2419,30 +2445,12 @@ internal sealed class TimerApp : ApplicationContext
                 PersistSession(now, true);
                 Log("Windows woke and was unlocked after a remote stop. Still waiting for the next turn.");
             }
-            else if (StopHoldsTurn(parentStopUntil, now))
-            {
-                // A parent stopped this turn: it stays used up. Tracked play
-                // sleeps the PC again; a parent can start a new turn.
-                sessionCutoff.Start(now);
-                remoteStop = false;
-                PersistSession(now, true);
-                Log("Windows woke and was unlocked after a parent's stop. The turn stays used up for "
-                    + FormatClock((int)Math.Ceiling(parentStopUntil - now)) + " more, or until a parent starts a new turn.");
-            }
             else
             {
                 nextTurn.StartNow();
                 ResetTurn(state == PlayerState.Playing);
                 Log("Windows woke and was unlocked after the session cutoff. Started a new turn.");
             }
-        }
-        if (parentStopUntil > 0 && !StopHoldsTurn(parentStopUntil, now) && !remoteStop && sessionCutoff.Pending
-            && !nextTurn.Waiting && testSnapshot == null)
-        {
-            // A full break has passed since a parent's stop.
-            nextTurn.StartNow();
-            ResetTurn(state == PlayerState.Playing);
-            Log("A full break has passed since a parent stopped this device. Started a new turn.");
         }
         // A test that never reaches its cutoff (nothing playing) restores
         // the previous turn by itself rather than replacing it for good.
@@ -2586,11 +2594,11 @@ internal sealed class TimerApp : ApplicationContext
         return null;
     }
 
-    // A parent's Stop now holds the used-up turn until a full break has
-    // passed since the stop.
-    internal static bool StopHoldsTurn(double parentStopUntil, double now)
+    // A turn interrupted mid-play carries on if it comes back within half an
+    // hour; a longer interruption starts the next turn fresh.
+    internal static bool FreshAfterInterruption(bool wasPlaying, double gapSeconds)
     {
-        return parentStopUntil > 0 && now < parentStopUntil;
+        return wasPlaying && gapSeconds >= InterruptionKeepSeconds;
     }
 
     internal static bool CountsForDayLimits(PlayerState state)
@@ -2866,7 +2874,7 @@ internal static class Program
         Assert(!timer.Loading, "A missed sample should not grant a new grace");
         timer.Update(PlayerState.Home, 70);
         timer.Update(PlayerState.Home, 370);
-        Assert(timer.Elapsed == 0, "A full break away resets time");
+        Assert(timer.Elapsed == 0, "Five minutes away resets time");
         timer.Update(PlayerState.Playing, 371);
         timer.Reset(372, true);
         timer.Update(PlayerState.Playing, 373);
@@ -2918,36 +2926,26 @@ internal static class Program
         remote.Expire();
         Assert(remote.Finished && remote.Elapsed == 4200 && remote.SecondsRemaining == 0
             && remote.SecondsUntilSleep == 0, "A remote stop expires the turn including its buffer");
-        Assert(TimerApp.StopHoldsTurn(1000 + TimerApp.BreakSeconds, 1000)
-            && TimerApp.StopHoldsTurn(1000 + TimerApp.BreakSeconds, 1000 + TimerApp.BreakSeconds - 1)
-            && !TimerApp.StopHoldsTurn(1000 + TimerApp.BreakSeconds, 1000 + TimerApp.BreakSeconds)
-            && !TimerApp.StopHoldsTurn(0, 1000),
-            "A parent's stop holds the used-up turn for a full break, not a fresh turn on wake");
-        // Jonathan's example: an hour's turn from 1:00, paused at 1:20, back
-        // at 1:30. It carries on with 40 minutes and ends at 2:10.
+        Assert(TimerApp.BreakSeconds == 300, "A five-minute break starts a fresh turn");
+        Assert(!TimerApp.FreshAfterInterruption(true, 10 * 60)
+            && !TimerApp.FreshAfterInterruption(true, 30 * 60 - 1)
+            && TimerApp.FreshAfterInterruption(true, 30 * 60)
+            && !TimerApp.FreshAfterInterruption(false, 3600)
+            && !TimerApp.FreshAfterInterruption(true, -1),
+            "A turn interrupted mid-play carries on within half an hour and starts fresh after it");
+        // Jonathan's example: an hour's turn from 1:00, the PC sleeps at 1:20
+        // mid-turn and is back at 1:30. It carries on and ends at 2:10.
         var example = new SessionTimer(0, TimerApp.BreakSeconds, 3600, 3600);
         example.Reset(0, true);
         for (int tick = 1; tick <= 1200; tick++) example.Update(PlayerState.Playing, tick);
-        example.Update(PlayerState.Closed, 1201);
         example.Update(PlayerState.Playing, 1800);
-        for (int tick = 1801; tick <= 4199; tick++) example.Update(PlayerState.Playing, tick);
-        Assert(!example.Finished, "Back within half an hour, the turn carries on with the time it had left");
-        example.Update(PlayerState.Playing, 4200);
-        Assert(example.Finished, "Paused 1:20 to 1:30, an hour's turn from 1:00 runs out at 2:10");
-        var resumed = new SessionTimer(0, TimerApp.BreakSeconds, 3600, 3600);
-        resumed.Reset(0, true);
-        for (int tick = 1; tick <= 1200; tick++) resumed.Update(PlayerState.Playing, tick);
-        resumed.Update(PlayerState.Closed, 1201);
-        resumed.Update(PlayerState.Playing, 1800);
-        resumed.Update(PlayerState.Playing, 1801);
-        Assert(resumed.SecondsRemaining == 2399, "A ten-minute pause keeps the turn's remaining time");
-        var away = new SessionTimer(0, TimerApp.BreakSeconds, 3600, 3600);
-        away.Reset(0, true);
-        for (int tick = 1; tick <= 1200; tick++) away.Update(PlayerState.Playing, tick);
-        away.Update(PlayerState.Closed, 1201);
-        away.Update(PlayerState.Playing, 1201 + TimerApp.BreakSeconds);
-        away.Update(PlayerState.Playing, 1202 + TimerApp.BreakSeconds);
-        Assert(away.SecondsRemaining == 3599, "A break of half an hour or more starts a fresh turn");
+        // The wake tick counts at most two seconds, never the time asleep.
+        Assert(!example.Finished && example.SecondsRemaining == 2398,
+            "Back within half an hour of a mid-turn sleep, the turn carries on with the time it had left");
+        for (int tick = 1801; tick <= 4197; tick++) example.Update(PlayerState.Playing, tick);
+        Assert(!example.Finished, "The carried-on turn keeps counting down");
+        example.Update(PlayerState.Playing, 4198);
+        Assert(example.Finished, "Asleep 1:20 to 1:30, an hour's turn from 1:00 runs out at about 2:10");
         var remoteCutoff = new SessionCutoff();
         remoteCutoff.Start(1000, 3);
         Assert(remoteCutoff.Pending && !remoteCutoff.ShouldSleep(1002.9, true, false)

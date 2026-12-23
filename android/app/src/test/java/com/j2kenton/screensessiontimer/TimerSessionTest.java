@@ -72,33 +72,21 @@ public final class TimerSessionTest {
         assertEquals(0, restored.lockRemaining(900_000));
     }
 
-    @Test public void parentStopHoldsTheUsedUpTurnForAFullBreak() {
-        long until = 1_000 + TimerSession.BREAK_MS;
-        assertTrue(SessionCutoff.stopHoldsTurn(until, 1_000));
-        assertTrue(SessionCutoff.stopHoldsTurn(until, until - 1));
-        assertFalse(SessionCutoff.stopHoldsTurn(until, until));
-        assertFalse(SessionCutoff.stopHoldsTurn(0, 1_000));
-    }
-
-    @Test public void pauseOfTenMinutesKeepsTheTurnAndHalfAnHourStartsAFreshOne() {
+    @Test public void interruptedTurnCarriesOnWithinHalfAnHourAndStartsFreshAfter() {
         long minute = TimerSession.MINUTE_MS;
-        assertEquals(30 * minute, TimerSession.BREAK_MS);
-        // An hour's turn from 1:00, paused at 1:20, back at 1:30: ends at 2:10.
+        assertEquals(5 * minute, TimerSession.BREAK_MS);
         TimerSession session = new TimerSession();
         session.arm(60, 0);
         session.update(true, 0);
+        PersistedSession saved = PersistedSession.of(session, false, 20 * minute, 1_000_000, 3);
+        // Rebooted: back 10 minutes later carries on, 30 minutes or more is fresh.
+        assertFalse(saved.freshAfterInterruption(1_000_000 + 10 * minute, 5_000, 4));
+        assertFalse(saved.freshAfterInterruption(1_000_000 + 30 * minute - 1, 5_000, 4));
+        assertTrue(saved.freshAfterInterruption(1_000_000 + 30 * minute, 5_000, 4));
+        // A paused turn is not mid-play: its five-minute break rule stands.
         session.update(false, 20 * minute);
-        session.update(true, 30 * minute);
-        assertEquals(40 * minute, session.remaining(30 * minute));
-        assertEquals(minute, session.remaining(69 * minute));
-        assertEquals(0, session.lockRemaining(70 * minute));
-        // Away for half an hour or more: a fresh turn.
-        TimerSession away = new TimerSession();
-        away.arm(60, 0);
-        away.update(true, 0);
-        away.update(false, 20 * minute);
-        away.update(true, 50 * minute);
-        assertEquals(60 * minute, away.remaining(50 * minute));
+        PersistedSession paused = PersistedSession.of(session, false, 20 * minute, 1_000_000, 3);
+        assertFalse(paused.freshAfterInterruption(1_000_000 + 60 * minute, 5_000, 4));
     }
 
     @Test public void remoteStopCutoffWaitsForItsNotice() {
