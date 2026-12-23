@@ -72,6 +72,35 @@ public final class TimerSessionTest {
         assertEquals(0, restored.lockRemaining(900_000));
     }
 
+    @Test public void parentStopHoldsTheUsedUpTurnForAFullBreak() {
+        long until = 1_000 + TimerSession.BREAK_MS;
+        assertTrue(SessionCutoff.stopHoldsTurn(until, 1_000));
+        assertTrue(SessionCutoff.stopHoldsTurn(until, until - 1));
+        assertFalse(SessionCutoff.stopHoldsTurn(until, until));
+        assertFalse(SessionCutoff.stopHoldsTurn(0, 1_000));
+    }
+
+    @Test public void pauseOfTenMinutesKeepsTheTurnAndHalfAnHourStartsAFreshOne() {
+        long minute = TimerSession.MINUTE_MS;
+        assertEquals(30 * minute, TimerSession.BREAK_MS);
+        // An hour's turn from 1:00, paused at 1:20, back at 1:30: ends at 2:10.
+        TimerSession session = new TimerSession();
+        session.arm(60, 0);
+        session.update(true, 0);
+        session.update(false, 20 * minute);
+        session.update(true, 30 * minute);
+        assertEquals(40 * minute, session.remaining(30 * minute));
+        assertEquals(minute, session.remaining(69 * minute));
+        assertEquals(0, session.lockRemaining(70 * minute));
+        // Away for half an hour or more: a fresh turn.
+        TimerSession away = new TimerSession();
+        away.arm(60, 0);
+        away.update(true, 0);
+        away.update(false, 20 * minute);
+        away.update(true, 50 * minute);
+        assertEquals(60 * minute, away.remaining(50 * minute));
+    }
+
     @Test public void remoteStopCutoffWaitsForItsNotice() {
         SessionCutoff cutoff = new SessionCutoff();
         cutoff.start(1_000, 3_000);
@@ -157,15 +186,15 @@ public final class TimerSessionTest {
         assertEquals(0, timer.remaining(71_000));
     }
 
-    @Test public void fiveMinuteBreakRefillsTheBudgetEvenWhenTheNextEventIsResume() {
+    @Test public void fullBreakRefillsTheBudgetEvenWhenTheNextEventIsResume() {
         TimerSession timer = new TimerSession();
         timer.arm(1, 0);
         timer.update(true, 1_000);
         timer.update(false, 51_000);
-        assertEquals(300_000, timer.nextUpdateIn(51_000));
-        timer.update(true, 351_000);
+        assertEquals(TimerSession.BREAK_MS, timer.nextUpdateIn(51_000));
+        timer.update(true, 51_000 + TimerSession.BREAK_MS);
         assertTrue(timer.isRunning());
-        assertEquals(60_000, timer.remaining(351_000));
+        assertEquals(60_000, timer.remaining(51_000 + TimerSession.BREAK_MS));
     }
 
     @Test public void stopDisarmsUntilExplicitlyArmedAgain() {
@@ -207,9 +236,9 @@ public final class TimerSessionTest {
         assertEquals(5 * minute, timer.lockRemaining(minute));
         timer.update(false, 2 * minute);
         assertEquals(1 * minute, timer.remaining(3 * minute));
-        timer.update(true, 7 * minute);
-        assertEquals(20 * minute, timer.remaining(7 * minute));
-        assertEquals(23 * minute, timer.lockRemaining(7 * minute));
+        timer.update(true, 2 * minute + TimerSession.BREAK_MS);
+        assertEquals(20 * minute, timer.remaining(2 * minute + TimerSession.BREAK_MS));
+        assertEquals(23 * minute, timer.lockRemaining(2 * minute + TimerSession.BREAK_MS));
     }
 
     @Test public void persistedRunningTurnCountsDowntimeAndIgnoresClockChanges() {

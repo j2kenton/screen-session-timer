@@ -8,7 +8,8 @@ import java.util.Locale;
 final class TimerSession {
     static final long MINUTE_MS = 60_000;
     static final long WARNING_MS = 10_000;
-    static final long BREAK_MS = 5 * MINUTE_MS;
+    /** A break this long starts a fresh turn; back sooner, the turn carries on. */
+    static final long BREAK_MS = 30 * MINUTE_MS;
     static final int DEFAULT_SOFT = 60;
     static final int DEFAULT_BUFFER = 10;
     static final int DEFAULT_HARD = DEFAULT_SOFT + DEFAULT_BUFFER;

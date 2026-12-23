@@ -763,7 +763,7 @@ public class MainActivity extends Activity {
         });
         stop.setOnClickListener(view -> new AlertDialog.Builder(this)
                 .setTitle("Stop " + device.name + " now?")
-                .setMessage("It will sleep or lock immediately, ending its current turn. Any buffer does not apply.")
+                .setMessage("It will sleep or lock in a few seconds. Its time remaining goes to zero, with no buffer, and a new turn can only start after a 30-minute break or when a parent starts one.")
                 .setPositiveButton("Stop now", (confirm, which) -> {
                     apply.setEnabled(false);
                     stop.setEnabled(false);

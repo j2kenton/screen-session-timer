@@ -180,8 +180,8 @@ internal static class FamilyControls
                 var device = selected();
                 if (device == null) return;
                 if (MessageBox.Show(form,
-                    "Stop " + device.Name + " now?\n\nIt will sleep or lock immediately, ending its current turn. "
-                    + "Any buffer does not apply.",
+                    "Stop " + device.Name + " now?\n\nIt will sleep or lock in a few seconds. Its time remaining goes to zero, "
+                    + "with no buffer, and a new turn can only start after a 30-minute break or when a parent starts one.",
                     "Stop device now", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
                     MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
                 sending = true;

@@ -4,7 +4,7 @@ package com.j2kenton.screensessiontimer;
  * A snapshot of the current turn, saved so that force-stopping the app, toggling
  * Accessibility, rebooting or updating cannot hand out a fresh turn. Restoring is
  * conservative: time while the service was down counts against a turn that was
- * running, a paused turn gets no break credit for the downtime (the five-minute
+ * running, a paused turn gets no break credit for the downtime (the 30-minute
  * break must be observed by the running service), and a pending cutoff restores
  * as a cutoff.
  */

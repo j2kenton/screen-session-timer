@@ -86,6 +86,9 @@ public final class TimerService extends AccessibilityService {
     // A parent stopped this device from another family device: lock even
     // though no tracked app is in the foreground, and say so.
     private boolean remoteStop;
+    // After a parent's Stop now, the used-up turn is held until this time
+    // (a full break after the stop) unless a parent starts a new turn first.
+    private long parentStopUntil;
     private final EnumMap<LimitNotice.Kind, LimitNotice> limitWarnings = new EnumMap<>(LimitNotice.Kind.class);
     private boolean showingOtherLimit;
     private long cutoffRetryAt;
@@ -403,7 +406,12 @@ public final class TimerService extends AccessibilityService {
             long now = SystemClock.elapsedRealtime();
             boolean hadTurn = session.isArmed() && preferences.watchLimit()
                     && !TimerPreferences.isDisabled(preferences.disabledUntil(), System.currentTimeMillis());
-            if (hadTurn) session.expire(now);
+            if (hadTurn) {
+                // Time remaining goes to zero, buffer included, and the turn
+                // stays used up until a full break has passed since the stop.
+                session.expire(now);
+                parentStopUntil = now + TimerSession.BREAK_MS;
+            }
             sessionCutoff.start(now, 3_000);
             remoteStop = true;
             cutoffWarningShown = true;
@@ -450,7 +458,7 @@ public final class TimerService extends AccessibilityService {
         spoken.stop();
         long now = SystemClock.elapsedRealtime();
         session.setRemaining(minutes, now);
-        if (session.lockRemaining(now) > 0) { sessionCutoff.clear(); remoteStop = false; }
+        if (session.lockRemaining(now) > 0) { sessionCutoff.clear(); remoteStop = false; parentStopUntil = 0; }
         persistSession(true);
         overlay.restore();
     }
@@ -466,11 +474,26 @@ public final class TimerService extends AccessibilityService {
         clearSession();
     }
 
+    /**
+     * A parent stopped this turn: after the lock and unlock it stays used up.
+     * Opening a tracked app locks the phone again; a parent can start a new
+     * turn from Parent controls.
+     */
+    private void holdStoppedTurn(long now) {
+        sessionCutoff.start(now);
+        remoteStop = false;
+        cutoffWarningShown = false;
+        persistSession(true);
+        log("Phone unlocked after a parent's stop. The turn stays used up for "
+                + TimerSession.format(parentStopUntil - now) + " more, or until a parent starts a new turn.");
+    }
+
     /** A legitimate turn end or parent reset: the persisted turn goes too. */
     private void clearSession() {
         session.stop();
         sessionCutoff.clear();
         remoteStop = false;
+        parentStopUntil = 0;
         cutoffWarningShown = false;
         if (preferences != null) preferences.clearSession();
         lastSessionSaveAt = -5_000;
@@ -525,7 +548,8 @@ public final class TimerService extends AccessibilityService {
         if (remoteStop && sessionCutoff.pending()) {
             boolean visible = power.isInteractive() && !keyguard.isKeyguardLocked();
             if (sessionCutoff.observe(now, visible, keyguard.isDeviceSecure(), keyguard.isDeviceLocked())) {
-                clearSession();
+                if (SessionCutoff.stopHoldsTurn(parentStopUntil, now)) holdStoppedTurn(now);
+                else clearSession();
                 schedulePoll(power.isInteractive(), -1);
                 return;
             }
@@ -583,6 +607,10 @@ public final class TimerService extends AccessibilityService {
             if (session.isArmed()) clearSession();
         }
         if (sessionExpired() && sessionCutoff.observe(now, visible, keyguard.isDeviceSecure(), keyguard.isDeviceLocked())) {
+            if (SessionCutoff.stopHoldsTurn(parentStopUntil, now)) holdStoppedTurn(now);
+            else clearSession();
+        } else if (parentStopUntil > 0 && !SessionCutoff.stopHoldsTurn(parentStopUntil, now) && sessionExpired()) {
+            log("A full break has passed since a parent stopped this device; session reset");
             clearSession();
         }
         if (!visible) foreground.clearWindows();
@@ -612,7 +640,7 @@ public final class TimerService extends AccessibilityService {
         }
         if (!sessionExpired()) {
             if (session.breakFinished(now)) {
-                log("Five-minute break finished; session reset");
+                log("Break finished; session reset");
                 clearSession();
             }
             if (watchLimit && !session.isArmed() && active) beginSession(false);
