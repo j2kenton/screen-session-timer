@@ -71,9 +71,9 @@ Chrome's `ExtensionInstallForcelist` policy can force-install an extension and s
 
 #### Update on Windows
 
-To opt in, right-click the tray icon, open **Parent control panel**, enter the parent PIN once, and choose **Automatic updates**. The updater checks after at least five minutes between turns and rechecks activity before restarting. ZIP installations use versioned GitHub releases and verify the download. Git clones automatically fast-forward a clean `master` checkout from the official `origin`. If the Chrome extension changes, reload it from `chrome://extensions` after updating.
+To opt in, click the tray icon, open **Parent control panel**, enter the parent PIN once, and choose **Automatic updates**. The updater checks after at least five minutes between turns and rechecks activity before restarting. ZIP installations use versioned GitHub releases and verify the download. Git clones automatically fast-forward a clean `master` checkout from the official `origin`. If the Chrome extension changes, reload it from `chrome://extensions` after updating.
 
-1. Right-click the stopwatch in the Windows tray and choose **Parent control panel → Update…**. If the timer is closed or its tray menu is from an older version, open **Update Screen Session Timer.exe** from the timer folder.
+1. Click the stopwatch in the Windows tray and choose **Parent control panel → Update…**. If the timer is closed or its tray menu is from an older version, open **Update Screen Session Timer.exe** from the timer folder.
 2. If the timer is open and needs to restart, enter your parent PIN when it prompts you.
 3. The updater installs the latest release and reopens the timer. If it asks you to exit Chrome to update the bridge, close Chrome and run the updater again. If the extension changed, reload **Screen Session Timer** at `chrome://extensions` and refresh open video tabs.
 
@@ -83,7 +83,7 @@ Your PIN, limits, daily total, overlay position, and sound preferences are saved
 
 ### Use the timer
 
-The tray groups overlay and sound controls above a divider. Below it, **Parent control panel** carries a padlock: enter the parent PIN once and every parent control is in that one panel, with no further PIN prompts until you close it.
+Left-click or right-click the tray icon to open its menu. It groups overlay and sound controls above a divider. Below it, **Parent control panel** carries a padlock: enter the parent PIN once and every parent control is in that one panel, with no further PIN prompts until you close it.
 
 | To do this | Use this control |
 | --- | --- |

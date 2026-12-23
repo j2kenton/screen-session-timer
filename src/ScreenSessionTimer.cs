@@ -981,6 +981,9 @@ internal sealed class TimerApp : ApplicationContext
         tray.Icon = trayIcon;
         tray.Text = preview ? AppInfo.Name + " · test" : AppInfo.Name;
         tray.ContextMenuStrip = menu;
+        tray.MouseUp += delegate(object sender, MouseEventArgs click) {
+            if (click.Button == MouseButtons.Left) ShowTrayMenu();
+        };
         menu.ShowCheckMargin = true;
         var hideOverlay = new ToolStripMenuItem("Hide overlay for 5 minutes", null, delegate {
             visibility.HideForFiveMinutes(clock.Elapsed.TotalSeconds);
@@ -1650,6 +1653,14 @@ internal sealed class TimerApp : ApplicationContext
         if (pin.Matches(value)) return true;
         MessageBox.Show("Incorrect parent PIN.", AppInfo.Name);
         return false;
+    }
+
+    // Windows Forms opens the tray menu only for a right-click. This is the method it uses, so a left-click
+    // places, focuses and closes the menu in exactly the same way.
+    private void ShowTrayMenu()
+    {
+        typeof(NotifyIcon).GetMethod("ShowContextMenu",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).Invoke(tray, null);
     }
 
     // An unexpected error in one tick must not reach Windows Forms' crash dialog,
