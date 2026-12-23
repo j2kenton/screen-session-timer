@@ -36,9 +36,10 @@ internal static class ChromeTimerBridge
                 if (message == null) continue;
                 var lines = new List<string>();
                 object value;
-                if (message.TryGetValue("entries", out value) && value is System.Collections.ArrayList)
+                // JavaScriptSerializer returns JSON arrays as object[], so accept any list.
+                if (message.TryGetValue("entries", out value) && value is System.Collections.IList)
                 {
-                    foreach (object item in (System.Collections.ArrayList)value)
+                    foreach (object item in (System.Collections.IList)value)
                     {
                         var entry = item as Dictionary<string, object>;
                         object siteValue, languageValue;
@@ -50,8 +51,15 @@ internal static class ChromeTimerBridge
                         lines.Add(language == "" ? entrySite : entrySite + "|" + language);
                     }
                 }
-                else if (message.TryGetValue("site", out value) && ChromePlayback.IsSupported(value as string))
-                    lines.Add(value as string);
+                else if (message.TryGetValue("site", out value))
+                {
+                    // Older extensions send one site; "" means stopped, and an
+                    // unfamiliar site is ignored rather than clearing playback.
+                    string site = value as string;
+                    if (ChromePlayback.IsSupported(site)) lines.Add(site);
+                    else if (site != "") continue;
+                }
+                else continue;
                 if (lines.Count == 0) Clear(output);
                 else
                 {
