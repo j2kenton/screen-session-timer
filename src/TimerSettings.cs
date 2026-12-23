@@ -98,7 +98,7 @@ internal static class TimerSettingsDialog
 
     public static DailyLimitSettings DailyLimit(DailyLimitSettings current)
     {
-        using (var form = Create("Daily limit", "Total game and video time resets at midnight. The buffer is extra time after the limit before sleep; 0 means no buffer."))
+        using (var form = Create("Daily limit", "Total game and video time resets at midnight. Buffer: extra time before sleep (0 for none)."))
         {
             form.ClientSize = new Size(DialogWidth, 278);
             var enabled = new CheckBox { Text = "Enable daily limit", Checked = current.Enabled,
@@ -108,7 +108,7 @@ internal static class TimerSettingsDialog
             hours.Minimum = 0.02m;
             hours.Increment = 0.25m;
             hours.Value = Math.Round(current.Minutes / 60m, 2);
-            var buffer = Number(form, "Buffer after limit (+ minutes)", 148, 0, TimerDefaults.MaxMinutes, current.BufferMinutes);
+            var buffer = Number(form, "Buffer (minutes)", 148, 0, TimerDefaults.MaxMinutes, current.BufferMinutes);
             hours.Enabled = buffer.Enabled = enabled.Checked;
             enabled.CheckedChanged += delegate { hours.Enabled = buffer.Enabled = enabled.Checked; };
             form.Controls.Add(enabled);
@@ -126,14 +126,14 @@ internal static class TimerSettingsDialog
 
     public static BedtimeSchedule Bedtime(BedtimeSchedule current)
     {
-        using (var form = Create("Bedtime schedule", "Use local time in 24-hour format, such as 22:00. The buffer is extra time after bedtime starts before sleep; 0 means no buffer."))
+        using (var form = Create("Bedtime schedule", "Use 24-hour local time, such as 22:00. Buffer: extra time before sleep (0 for none)."))
         {
             form.ClientSize = new Size(DialogWidth, 320);
             var enabled = new CheckBox { Text = "Enable bedtime schedule", Checked = current.Enabled,
                 Left = 16, Top = 62, Width = ContentWidth, Height = 30 };
             var start = Time(form, "Start", 101, current.Start);
             var end = Time(form, "End", 140, current.End);
-            var buffer = Number(form, "Buffer after bedtime (+ minutes)", 179, 0, TimerDefaults.MaxMinutes, current.BufferMinutes);
+            var buffer = Number(form, "Buffer (minutes)", 179, 0, TimerDefaults.MaxMinutes, current.BufferMinutes);
             start.Enabled = end.Enabled = buffer.Enabled = enabled.Checked;
             enabled.CheckedChanged += delegate { start.Enabled = end.Enabled = buffer.Enabled = enabled.Checked; };
             form.Controls.Add(enabled);
@@ -219,14 +219,14 @@ internal static class TimerSettingsDialog
 
     public static TimerDefaults Defaults(TimerDefaults defaults)
     {
-        using (var form = Create("Default limits", "Changes apply now. Time already used still counts. The buffer is extra time after Time’s up before sleep; 0 means no buffer."))
+        using (var form = Create("Default limits", "Changes apply now. Time used still counts. Buffer: extra time before sleep (0 for none)."))
         {
             form.ClientSize = new Size(DialogWidth, 264);
             var enabled = new CheckBox { Text = "Enable watch and play limit", Checked = defaults.Enabled,
                 Left = 16, Top = 62, Width = ContentWidth, Height = 30 };
             form.Controls.Add(enabled);
             var starting = Number(form, "Session time (minutes)", 103, 1, TimerDefaults.MaxMinutes, defaults.StartingMinutes);
-            var buffer = Number(form, "Buffer after Time’s up (+ minutes)", 145, 0, TimerDefaults.MaxMinutes, defaults.BufferMinutes);
+            var buffer = Number(form, "Buffer (minutes)", 145, 0, TimerDefaults.MaxMinutes, defaults.BufferMinutes);
             starting.Enabled = buffer.Enabled = enabled.Checked;
             enabled.CheckedChanged += delegate { starting.Enabled = buffer.Enabled = enabled.Checked; };
             TimerDefaults result = null;

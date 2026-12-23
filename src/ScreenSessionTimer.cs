@@ -1926,7 +1926,8 @@ internal sealed class TimerApp : ApplicationContext
                     : state == PlayerState.Home ? (lastActivityWasChrome ? "Paused" : "Paused on Home")
                     : state == PlayerState.Unknown ? "Checking Roblox"
                     : session.Loading ? "Loading"
-                    : session.TimeUp ? "Buffer time — sleep in " + FormatClock((int)Math.Ceiling(session.SecondsUntilSleep))
+                    : session.TimeUp ? (session.Finished || session.BufferSeconds <= 0 ? "Time to stop"
+                        : "Buffer time — sleep in " + FormatClock((int)Math.Ceiling(session.SecondsUntilSleep)))
                     : chromePlaying ? "Watching in Chrome"
                     : freeChromeSite != "" ? "Free language — not counting" : "In experience";
             string heading = realSleepTest ? "Sleep test"
