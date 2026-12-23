@@ -1,0 +1,18 @@
+# Runs the test gate on every pull request. Merges to master run the
+# same gate inside release.yml, so it is not repeated here.
+name: CI
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    uses: ./.github/workflows/tests.yml
