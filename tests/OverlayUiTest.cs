@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Windows.Forms;
@@ -227,6 +228,13 @@ internal static class OverlayUiTest
             File.Delete(schedulePath);
             BedtimeSchedule.Load(schedulePath);
             Check(SettingsProblems.Drain().Count == 0, "A missing settings file is not a problem.");
+            File.WriteAllLines(gracePath, new[] { key.ToString(CultureInfo.InvariantCulture),
+                DateTime.UtcNow.AddHours(1).Ticks.ToString(CultureInfo.InvariantCulture), "10-minute grace" });
+            var clampedGrace = new BedtimeGrace(gracePath);
+            clampedGrace.Start(key, DateTime.UtcNow);
+            Check(clampedGrace.SecondsRemaining(DateTime.UtcNow) <= 600
+                && clampedGrace.SecondsRemaining(DateTime.UtcNow) > 590,
+                "A bedtime grace deadline further out than ten minutes is clamped on load.");
         }
         finally
         {
@@ -269,6 +277,8 @@ internal static class OverlayUiTest
             var reset = usage.Update(true, before.AddSeconds(1), 20, 1);
             Check(!reset.Grace && usage.SecondsUsed == 0.5 && reset.Remaining == 59.5,
                 "Only usage after midnight counts toward the new day.");
+            usage.Update(true, wall, 21, 1);
+            Check(usage.SecondsUsed == 1.5, "Setting the clock back must not reset the daily total.");
             File.WriteAllLines(usagePath, new[] { "20250101", "61000", wall.UtcDateTime.AddYears(1).Ticks.ToString() });
             usage = new DailyUsage(usagePath);
             var pinned = usage.Update(true, wall, 30, 1);
@@ -280,6 +290,12 @@ internal static class OverlayUiTest
             var fallback = DailyLimitSettings.Load(settingsPath);
             Check(fallback.Enabled && fallback.Minutes == DailyUsage.DefaultMinutes && SettingsProblems.Drain().Count == 1,
                 "An unreadable daily limit file turns the default daily limit on and is reported.");
+            var now = DateTimeOffset.Now;
+            File.WriteAllLines(usagePath, new[] { now.DateTime.ToString("yyyyMMdd", CultureInfo.InvariantCulture), "61000",
+                now.UtcDateTime.AddHours(1).Ticks.ToString(CultureInfo.InvariantCulture) });
+            var clamped = new DailyUsage(usagePath).Update(true, now, 100, 1);
+            Check(clamped.Grace && clamped.Remaining <= 600 && clamped.Remaining > 590,
+                "A daily grace deadline further out than ten minutes is clamped on load.");
         }
         finally
         {
@@ -309,6 +325,12 @@ internal static class OverlayUiTest
             Check(new TrackingDisable(path).IsDisabled(now.AddYears(10)), "Indefinite disable must survive a restart without expiring.");
             reopened.Set(0, now);
             Check(!new TrackingDisable(path).IsDisabled(now), "Manual re-enable must survive a restart.");
+            reopened.Set(2, now);
+            reopened.ShiftDeadline(TimeSpan.FromHours(-1));
+            Check(reopened.IsDisabled(now.AddMinutes(59)) && !reopened.IsDisabled(now.AddMinutes(61)),
+                "A backwards clock change must not stretch a timed disable.");
+            Check(reopened.HasExpiredDisable(now.AddHours(2)) && !reopened.HasExpiredDisable(now),
+                "An expired timed disable is recognisable after a restart.");
         }
         finally { File.Delete(path); }
 

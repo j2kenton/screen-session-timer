@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -24,6 +25,7 @@ internal sealed class NextTurn
 {
     private bool needsHome;
     public bool Waiting { get; private set; }
+    public bool NeedsHome { get { return needsHome; } }
 
     public void End(PlayerState state)
     {
@@ -32,6 +34,12 @@ internal sealed class NextTurn
     }
 
     public void StartNow() { Waiting = false; }
+
+    public void Restore(bool waiting, bool needsHome)
+    {
+        Waiting = waiting;
+        this.needsHome = needsHome;
+    }
 
     public bool CanTrack(PlayerState state)
     {
@@ -100,6 +108,79 @@ internal sealed class SessionCutoff
             sleepAt = Math.Max(sleepAt, now + RetrySeconds);
         }
         noticeUntil = now + 10;
+    }
+}
+
+// The current turn on disk, so restarting or killing the timer resumes the
+// turn instead of granting a fresh one. Time while the app was closed never
+// counts as a break and never reduces Elapsed: a mid-turn restore keeps the
+// saved elapsed time exactly, a paused turn restarts its break clock at
+// startup, and a pending cutoff is restored as a cutoff.
+internal sealed class SessionState
+{
+    private const long MaxMilliseconds = 7L * 24 * 3600 * 1000;
+    public double Elapsed, StopAt, Limit;
+    public bool Waiting, NeedsHome, Cutoff, Paused, Playing, RobloxPlaying;
+
+    public string[] Lines()
+    {
+        return new[] {
+            Milliseconds(Elapsed), Milliseconds(StopAt), Milliseconds(Limit),
+            Waiting.ToString(), NeedsHome.ToString(), Cutoff.ToString(),
+            Paused.ToString(), Playing.ToString(), RobloxPlaying.ToString()
+        };
+    }
+
+    public void Save(string path) { DailyUsage.Write(path, Lines()); }
+
+    public static void Clear(string path)
+    {
+        if (path == null) return;
+        try { File.Delete(path); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    // Null with invalid false means no saved turn. Null with invalid true
+    // means a file was there but unreadable, which the caller treats as an
+    // expired turn rather than a fresh one.
+    public static SessionState Load(string path, out bool invalid)
+    {
+        invalid = false;
+        if (path == null || !File.Exists(path)) return null;
+        try
+        {
+            string[] lines = File.ReadAllLines(path);
+            long elapsed, stopAt, limit;
+            var state = new SessionState();
+            if (lines.Length != 9
+                || !ReadMilliseconds(lines[0], out elapsed) || !ReadMilliseconds(lines[1], out stopAt)
+                || !ReadMilliseconds(lines[2], out limit) || limit < stopAt
+                || !Boolean.TryParse(lines[3], out state.Waiting) || !Boolean.TryParse(lines[4], out state.NeedsHome)
+                || !Boolean.TryParse(lines[5], out state.Cutoff) || !Boolean.TryParse(lines[6], out state.Paused)
+                || !Boolean.TryParse(lines[7], out state.Playing) || !Boolean.TryParse(lines[8], out state.RobloxPlaying))
+            {
+                invalid = true;
+                return null;
+            }
+            state.Elapsed = elapsed / 1000.0;
+            state.StopAt = stopAt / 1000.0;
+            state.Limit = limit / 1000.0;
+            return state;
+        }
+        catch (IOException) { invalid = true; return null; }
+        catch (UnauthorizedAccessException) { invalid = true; return null; }
+    }
+
+    private static string Milliseconds(double seconds)
+    {
+        return ((long)Math.Round(seconds * 1000)).ToString(CultureInfo.InvariantCulture);
+    }
+
+    private static bool ReadMilliseconds(string text, out long value)
+    {
+        return Int64.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out value)
+            && value >= 0 && value <= MaxMilliseconds;
     }
 }
 
@@ -181,6 +262,8 @@ internal sealed class SessionTimer
     public int SecondsRemaining { get { return (int)Math.Ceiling(Math.Max(0, stopAt - Elapsed)); } }
     public double UntilTimeUp { get { return Math.Max(0, stopAt - Elapsed); } }
     public double SecondsUntilSleep { get { return Math.Max(0, limit - Elapsed); } }
+    public double StopAt { get { return stopAt; } }
+    public double Limit { get { return limit; } }
     public bool Finished { get; private set; }
     public bool SleepRequested { get; private set; }
     public int Countdown { get; private set; }
@@ -273,6 +356,27 @@ internal sealed class SessionTimer
         graceEnd = now;
         previous = now;
         lastState = alreadyPlaying ? PlayerState.Playing : PlayerState.Closed;
+    }
+
+    // Resume a saved turn without granting anything: elapsed and schedule are
+    // restored as saved, warnings already passed stay passed, a paused turn
+    // must still take its full break from now, and activity that was running
+    // gets no new loading grace.
+    public void Restore(SessionState state, double now)
+    {
+        Elapsed = state.Elapsed;
+        SetSchedule(state.StopAt, state.Limit);
+        ClearAlerts();
+        Finished = Elapsed >= limit;
+        Message = Finished ? "Time is up" : "";
+        Event = "";
+        Loading = false;
+        breakStart = state.Paused ? (double?)now : null;
+        inExperience = state.Playing;
+        inRoblox = state.RobloxPlaying;
+        graceEnd = now;
+        previous = now;
+        lastState = state.Playing ? PlayerState.Playing : PlayerState.Closed;
     }
 
     private void ClearAlerts()
@@ -500,6 +604,7 @@ internal sealed class ParentPin
     private static extern IntPtr GetForegroundWindow();
 
     public ParentPin(string file) { this.file = file; }
+    public string FilePath { get { return file; } }
     public bool Exists { get { return File.Exists(file); } }
 
     public void Save(string pin)
@@ -592,6 +697,141 @@ internal sealed class ParentPin
     }
 }
 
+// Tamper evidence, not prevention: fingerprints of the settings a parent
+// controls (a null path means the Start with Windows registry value) are kept
+// in a baseline file. Changes made while the timer was closed, or outside it
+// while it runs, are written to the events log. The timer's own changes call
+// Refresh so they are not reported.
+internal sealed class TamperWatch
+{
+    private readonly string baselinePath;
+    private readonly string[] names, paths;
+    private Dictionary<string, string> baseline;
+
+    public TamperWatch(string baselinePath, string[] names, string[] paths)
+    {
+        this.baselinePath = baselinePath;
+        this.names = names;
+        this.paths = paths;
+    }
+
+    public void CheckAtStartup(Action<string> log)
+    {
+        baseline = ReadBaseline();
+        if (baseline == null)
+            log("Tamper check: no settings fingerprint found (first run of this version, or it was deleted). Recording one now.");
+        else Compare(Current(), "changed while the timer was not running", log);
+        Refresh(log);
+    }
+
+    public void CheckWhileRunning(Action<string> log)
+    {
+        if (baseline == null) return;
+        var current = Current();
+        if (Compare(current, "changed outside the timer while it was running", log))
+        {
+            baseline = current;
+            WriteBaseline(log);
+        }
+    }
+
+    public void Refresh(Action<string> log)
+    {
+        baseline = Current();
+        WriteBaseline(log);
+    }
+
+    // Accept the timer's own change to one entry without absorbing any
+    // unrelated change made at the same moment.
+    public void RefreshOne(string name, Action<string> log)
+    {
+        if (baseline == null) { Refresh(log); return; }
+        baseline[name] = Current()[name];
+        WriteBaseline(log);
+    }
+
+    private bool Compare(Dictionary<string, string> current, string when, Action<string> log)
+    {
+        bool changed = false;
+        foreach (string name in names)
+        {
+            string before, after;
+            if (!baseline.TryGetValue(name, out before)) before = "missing";
+            if (!current.TryGetValue(name, out after)) after = "missing";
+            if (before == after) continue;
+            changed = true;
+            string detail = after == "missing" ? "is now missing"
+                : before == "missing" ? "appeared" : "changed";
+            log("Tamper check: " + name + " " + detail + " (" + when + ").");
+        }
+        return changed;
+    }
+
+    private Dictionary<string, string> Current()
+    {
+        var current = new Dictionary<string, string>();
+        for (int index = 0; index < names.Length; index++)
+            current[names[index]] = paths[index] == null ? StartupFingerprint() : FileFingerprint(paths[index]);
+        return current;
+    }
+
+    private static string FileFingerprint(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return "missing";
+            using (var sha = SHA256.Create())
+                return BitConverter.ToString(sha.ComputeHash(File.ReadAllBytes(path))).Replace("-", "");
+        }
+        catch (IOException) { return "unreadable"; }
+        catch (UnauthorizedAccessException) { return "unreadable"; }
+    }
+
+    private static string StartupFingerprint()
+    {
+        try
+        {
+            using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
+            {
+                string value = key == null ? null : key.GetValue("RobloxTimerMvp") as string;
+                return value ?? "missing";
+            }
+        }
+        catch (System.Security.SecurityException) { return "unreadable"; }
+        catch (IOException) { return "unreadable"; }
+        catch (UnauthorizedAccessException) { return "unreadable"; }
+    }
+
+    private Dictionary<string, string> ReadBaseline()
+    {
+        try
+        {
+            if (!File.Exists(baselinePath)) return null;
+            var saved = new Dictionary<string, string>();
+            foreach (string line in File.ReadAllLines(baselinePath))
+            {
+                int split = line.IndexOf('=');
+                if (split > 0) saved[line.Substring(0, split)] = line.Substring(split + 1);
+            }
+            return saved.Count == 0 ? null : saved;
+        }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+    }
+
+    private void WriteBaseline(Action<string> log)
+    {
+        try
+        {
+            var lines = new List<string>();
+            foreach (string name in names) lines.Add(name + "=" + baseline[name]);
+            DailyUsage.Write(baselinePath, lines.ToArray());
+        }
+        catch (IOException error) { log("Tamper check: could not save the settings fingerprint: " + error.Message); }
+        catch (UnauthorizedAccessException error) { log("Tamper check: could not save the settings fingerprint: " + error.Message); }
+    }
+}
+
 internal sealed class TimerApp : ApplicationContext
 {
     private readonly Stopwatch clock = Stopwatch.StartNew();
@@ -650,6 +890,19 @@ internal sealed class TimerApp : ApplicationContext
     private System.Threading.EventWaitHandle automaticRequest, automaticDecline;
     private double? updateIdleSince;
     private double nextAutomaticCheck, automaticRequestExpires;
+    private readonly string sessionStatePath;
+    private readonly TamperWatch tamperWatch;
+    private readonly string runningMarkerPath;
+    private string savedSessionSignature;
+    private double lastSessionSave = -5;
+    private bool sessionSaveFailed;
+    private double nextTamperCheck = 60;
+    private double lastTickMonotonic = -1;
+    private DateTime lastTickWallUtc;
+    private bool resumedSinceLastTick;
+    private double nextHeartbeatCheck;
+    private double? chromeSeenSince;
+    private bool heartbeatWarned;
 
     public TimerApp(ParentPin pin, string logPath, string preferencesPath, string defaultsPath, string chromeDirectory, bool preview, bool replay, bool realSleepTest)
     {
@@ -663,9 +916,11 @@ internal sealed class TimerApp : ApplicationContext
         this.preview = preview;
         this.replay = replay;
         this.realSleepTest = realSleepTest;
-        trackingDisable = new TrackingDisable(defaultsPath == null ? null
-            : Path.Combine(Path.GetDirectoryName(defaultsPath), "tracking-disabled.settings"));
         string settingsFolder = defaultsPath == null ? null : Path.GetDirectoryName(defaultsPath);
+        string trackingPath = settingsFolder == null ? null : Path.Combine(settingsFolder, "tracking-disabled.settings");
+        trackingDisable = new TrackingDisable(trackingPath);
+        sessionStatePath = settingsFolder == null ? null : Path.Combine(settingsFolder, "session-state.settings");
+        runningMarkerPath = settingsFolder == null ? null : Path.Combine(settingsFolder, "running.marker");
         automaticUpdatePath = settingsFolder == null ? null : Path.Combine(settingsFolder, "automatic-updates.enabled");
         familyPath = settingsFolder == null ? null : Path.Combine(settingsFolder, "family-network.settings");
         bedtimePath = settingsFolder == null ? null : Path.Combine(settingsFolder, "bedtime.settings");
@@ -676,6 +931,13 @@ internal sealed class TimerApp : ApplicationContext
         freeLanguages = FreeLanguages.Load(freeLanguagesPath);
         dailyLimit = DailyLimitSettings.Load(dailyLimitPath);
         dailyUsage = new DailyUsage(settingsFolder == null ? null : Path.Combine(settingsFolder, "daily-usage.settings"));
+        tamperWatch = settingsFolder == null ? null : new TamperWatch(
+            Path.Combine(settingsFolder, "tamper-baseline.settings"),
+            new[] { "parent PIN file", "timer limits", "bedtime schedule", "daily limit",
+                "tracking disable setting", "family network settings", "automatic updates setting", "free languages setting",
+                "Start with Windows setting" },
+            new[] { pin.FilePath, defaultsPath, bedtimePath, dailyLimitPath, trackingPath,
+                familyPath, automaticUpdatePath, freeLanguagesPath, null });
         preferences = new OverlayPreferences(preferencesPath);
         overlay = new TimerOverlay(preferences.Corner);
         overlay.HideRequested += delegate {
@@ -696,6 +958,17 @@ internal sealed class TimerApp : ApplicationContext
         defaults = TimerDefaults.Load(defaultsPath);
         session = replay ? new SessionTimer(3, 5, 12, 36, true)
                          : new SessionTimer(30, 300, defaults.StartingMinutes * 60, defaults.SleepAfterMinutes * 60);
+        if (tamperWatch != null)
+        {
+            if (File.Exists(runningMarkerPath))
+                Log("Previous run did not shut down cleanly (crash, kill, or power loss).");
+            tamperWatch.CheckAtStartup(Log);
+            try { File.WriteAllText(runningMarkerPath,
+                Process.GetCurrentProcess().Id + " " + DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture)); }
+            catch (IOException error) { Log("Could not write the running marker: " + error.Message); }
+            catch (UnauthorizedAccessException error) { Log("Could not write the running marker: " + error.Message); }
+        }
+        RestoreSession();
         tray.Icon = trayIcon;
         tray.Text = preview ? AppInfo.Name + " · test" : AppInfo.Name;
         tray.ContextMenuStrip = menu;
@@ -737,7 +1010,7 @@ internal sealed class TimerApp : ApplicationContext
             catch (Exception error) { Log("Family network settings unavailable: " + error.Message); }
         }
         windowsEvents = new WindowsSessionEvents(
-            delegate { sessionCutoff.Resume(clock.Elapsed.TotalSeconds); },
+            delegate { resumedSinceLastTick = true; sessionCutoff.Resume(clock.Elapsed.TotalSeconds); },
             delegate(bool locked) {
                 screenLocked = locked;
                 if (locked) overlay.Hide();
@@ -870,7 +1143,7 @@ internal sealed class TimerApp : ApplicationContext
     {
         if (!Authorize()) return;
         string replacement = ParentPin.Prompt("Change parent PIN", "Enter and confirm a PIN with 4 to 12 digits.", true);
-        if (replacement != null) pin.Save(replacement);
+        if (replacement != null) { pin.Save(replacement); RefreshTamperBaseline("parent PIN file"); }
     }
 
     private string StartupLabel()
@@ -886,6 +1159,7 @@ internal sealed class TimerApp : ApplicationContext
             if (StartsWithWindows()) key.DeleteValue("RobloxTimerMvp", false);
             else key.SetValue("RobloxTimerMvp", StartupCommand());
         }
+        RefreshTamperBaseline("Start with Windows setting");
     }
 
     private string AutomaticLabel()
@@ -900,6 +1174,7 @@ internal sealed class TimerApp : ApplicationContext
         {
             if (AutomaticUpdatesEnabled()) File.Delete(automaticUpdatePath);
             else File.WriteAllText(automaticUpdatePath, "enabled");
+            RefreshTamperBaseline("automatic updates setting");
             nextAutomaticCheck = 0;
         }
         catch (IOException error) { MessageBox.Show(error.Message, AppInfo.Name); }
@@ -916,6 +1191,7 @@ internal sealed class TimerApp : ApplicationContext
             if (choice == null) return;
             choice.Save(freeLanguagesPath);
             freeLanguages = choice;
+            RefreshTamperBaseline("free languages setting");
             Log(freeLanguages.Enabled
                 ? "Free languages: " + String.Join(", ", freeLanguages.Codes.ToArray())
                 : "Free languages off");
@@ -1025,6 +1301,9 @@ internal sealed class TimerApp : ApplicationContext
         lastActivityWasChrome = alreadyPlaying && chromeSite != "";
         visibility.ShowNow();
         sessionCutoff.Clear();
+        // A legitimately ended or restarted turn clears the saved state at
+        // once; EndTurn saves its waiting state through here too.
+        PersistSession(clock.Elapsed.TotalSeconds, true);
     }
 
     private void ChangeTrackingDisable()
@@ -1035,6 +1314,7 @@ internal sealed class TimerApp : ApplicationContext
         try
         {
             trackingDisable.Set(hours.Value, DateTime.UtcNow);
+            RefreshTamperBaseline("tracking disable setting");
             RefreshTrackingDisable();
         }
         catch (IOException error) { MessageBox.Show(error.Message, AppInfo.Name); }
@@ -1046,6 +1326,14 @@ internal sealed class TimerApp : ApplicationContext
         bool disabled = trackingDisable.IsDisabled(DateTime.UtcNow);
         if (disabled == wasDisabled) return disabled;
         wasDisabled = disabled;
+        if (!disabled && trackingDisable.HasExpiredDisable(DateTime.UtcNow))
+        {
+            // Clear the expired deadline so it is only honoured once, even
+            // across restarts.
+            try { trackingDisable.Set(0, DateTime.UtcNow); RefreshTamperBaseline("tracking disable setting"); }
+            catch (IOException error) { Log("Could not clear the expired timer pause: " + error.Message); }
+            catch (UnauthorizedAccessException error) { Log("Could not clear the expired timer pause: " + error.Message); }
+        }
         state = robloxState = candidate = PlayerState.Closed;
         chromeSite = "";
         displayedLimit = null;
@@ -1077,6 +1365,7 @@ internal sealed class TimerApp : ApplicationContext
         if (speech != null) speech.SpeakAsyncCancelAll();
         session.SetRemaining(clock.Elapsed.TotalSeconds, seconds);
         sessionCutoff.Clear();
+        PersistSession(clock.Elapsed.TotalSeconds, true);
         Log("Parent set remaining time to " + FormatClock(seconds));
     }
 
@@ -1091,6 +1380,7 @@ internal sealed class TimerApp : ApplicationContext
         {
             if (selected == null) File.Delete(familyPath);
             else selected.Save(familyPath);
+            RefreshTamperBaseline("family network settings");
             StartFamily(selected);
             if (selected != null) MessageBox.Show(renamed ? "This device now appears as " + selected.DisplayName + "." : linked ? "The family passphrase on this device was updated."
                 : "This device is linked. Open Family network to copy its code.", "Family network");
@@ -1162,6 +1452,7 @@ internal sealed class TimerApp : ApplicationContext
             TimerDefaults newDefaults = TimerSettingsDialog.Defaults(defaults);
             if (newDefaults == null) return;
             newDefaults.Save(defaultsPath);
+            RefreshTamperBaseline("timer limits");
             bool enabledChanged = defaults.Enabled != newDefaults.Enabled;
             bool limitsChanged = defaults.StartingMinutes != newDefaults.StartingMinutes
                 || defaults.SleepAfterMinutes != newDefaults.SleepAfterMinutes;
@@ -1177,6 +1468,7 @@ internal sealed class TimerApp : ApplicationContext
             {
                 session.ApplyLimits(defaults.StartingMinutes * 60, defaults.SleepAfterMinutes * 60);
                 if (!session.Finished) sessionCutoff.Clear();
+                PersistSession(clock.Elapsed.TotalSeconds, true);
                 if (speech != null) speech.SpeakAsyncCancelAll();
                 visibility.ShowNow();
             }
@@ -1197,6 +1489,7 @@ internal sealed class TimerApp : ApplicationContext
             var choice = TimerSettingsDialog.Bedtime(bedtime);
             if (choice == null) return;
             choice.Save(bedtimePath);
+            RefreshTamperBaseline("bedtime schedule");
             bedtime = choice;
         }
         catch (IOException error) { MessageBox.Show(error.Message, AppInfo.Name); }
@@ -1213,6 +1506,7 @@ internal sealed class TimerApp : ApplicationContext
             var choice = TimerSettingsDialog.DailyLimit(dailyLimit);
             if (choice == null) return;
             choice.Save(dailyLimitPath);
+            RefreshTamperBaseline("daily limit");
             dailyLimit = choice;
             limitWarnings.Remove(LimitKind.Daily);
             UpdateDaily(false, DateTimeOffset.Now, clock.Elapsed.TotalSeconds);
@@ -1318,6 +1612,179 @@ internal sealed class TimerApp : ApplicationContext
         }
     }
 
+    private void RefreshTamperBaseline(string name)
+    {
+        if (tamperWatch != null) tamperWatch.RefreshOne(name, Log);
+    }
+
+    private void RestoreSession()
+    {
+        if (sessionStatePath == null) return;
+        if (trackingDisable.HasExpiredDisable(DateTime.UtcNow))
+        {
+            // The pause ended while the timer was closed, which starts a
+            // fresh turn just as it does while running.
+            try { trackingDisable.Set(0, DateTime.UtcNow); RefreshTamperBaseline("tracking disable setting"); }
+            catch (IOException error) { Log("Could not clear the expired timer pause: " + error.Message); }
+            catch (UnauthorizedAccessException error) { Log("Could not clear the expired timer pause: " + error.Message); }
+            SessionState.Clear(sessionStatePath);
+            Log("Timer pause ended while the timer was closed. Starting a fresh turn.");
+            return;
+        }
+        if (!defaults.Enabled || trackingDisable.IsDisabled(DateTime.UtcNow)) return;
+        bool invalid;
+        var saved = SessionState.Load(sessionStatePath, out invalid);
+        if (saved == null && !invalid) return;
+        double now = clock.Elapsed.TotalSeconds;
+        if (invalid)
+        {
+            // An unreadable saved turn must not become a fresh turn.
+            saved = new SessionState {
+                Elapsed = defaults.SleepAfterMinutes * 60, StopAt = defaults.StartingMinutes * 60,
+                Limit = defaults.SleepAfterMinutes * 60, Cutoff = true
+            };
+            Log("Tamper check: the saved session state was unreadable. Treating the turn as expired.");
+        }
+        session.Restore(saved, now);
+        nextTurn.Restore(saved.Waiting, saved.NeedsHome);
+        state = saved.Playing ? PlayerState.Playing : PlayerState.Closed;
+        robloxState = candidate = saved.RobloxPlaying ? PlayerState.Playing : PlayerState.Closed;
+        lastActivityWasChrome = saved.Playing && !saved.RobloxPlaying;
+        if (saved.Cutoff || session.Finished)
+        {
+            // A fresh cutoff state: only a sleep followed by wake and unlock,
+            // or a parent starting a new turn, can renew this turn.
+            sessionCutoff.Start(now);
+            Log("Restored an expired turn after restart. Waiting for a parent or a confirmed wake and unlock.");
+        }
+        else if (saved.Waiting)
+            Log("Restored the wait for the next turn after restart.");
+        else
+            Log("Restored the current turn after restart: " + FormatClock((int)session.Elapsed)
+                + " used, " + FormatClock(session.SecondsRemaining) + " remaining.");
+    }
+
+    private void PersistSession(double now, bool force)
+    {
+        if (sessionStatePath == null || !defaults.Enabled
+            || trackingDisable.IsDisabled(DateTime.UtcNow)) return;
+        bool worthSaving = nextTurn.Waiting || sessionCutoff.Pending || session.Elapsed > 0
+            || session.StopAt != defaults.StartingMinutes * 60
+            || session.Limit != defaults.SleepAfterMinutes * 60;
+        if (!worthSaving)
+        {
+            if (savedSessionSignature != "")
+            {
+                SessionState.Clear(sessionStatePath);
+                savedSessionSignature = "";
+            }
+            return;
+        }
+        var saved = new SessionState {
+            Elapsed = session.Elapsed, StopAt = session.StopAt, Limit = session.Limit,
+            Waiting = nextTurn.Waiting, NeedsHome = nextTurn.NeedsHome,
+            Cutoff = sessionCutoff.Pending,
+            Playing = state == PlayerState.Playing && !nextTurn.Waiting && !sessionCutoff.Pending,
+            RobloxPlaying = robloxState == PlayerState.Playing && !nextTurn.Waiting && !sessionCutoff.Pending
+        };
+        saved.Paused = !saved.Playing && !saved.Waiting && !saved.Cutoff && session.Elapsed > 0;
+        string signature = String.Join("\n", saved.Lines());
+        if (signature == savedSessionSignature) return;
+        if (!force && now - lastSessionSave < 5) return;
+        try
+        {
+            saved.Save(sessionStatePath);
+            savedSessionSignature = signature;
+            lastSessionSave = now;
+            sessionSaveFailed = false;
+        }
+        catch (IOException error) { ReportSessionSaveFailure(error); }
+        catch (UnauthorizedAccessException error) { ReportSessionSaveFailure(error); }
+    }
+
+    private void ReportSessionSaveFailure(Exception error)
+    {
+        if (sessionSaveFailed) return;
+        sessionSaveFailed = true;
+        Log("Could not save the current turn: " + error.Message);
+    }
+
+    // The session clock is monotonic, but grace and pause deadlines are wall
+    // clock. If the clock jumps backwards while running, move those deadlines
+    // with it so no extra time appears. Forward jumps only bring deadlines
+    // closer, and a jump reported with a wake from sleep is left alone (the
+    // grace clamps still bound it).
+    private void DetectClockJump(double now)
+    {
+        DateTime wallUtc = DateTime.UtcNow;
+        if (lastTickMonotonic >= 0 && !resumedSinceLastTick)
+        {
+            double drift = (wallUtc - lastTickWallUtc).TotalSeconds - (now - lastTickMonotonic);
+            if (drift < -10)
+            {
+                var shift = TimeSpan.FromSeconds(drift);
+                try
+                {
+                    dailyUsage.ShiftDeadline(shift, now);
+                    bedtimeGrace.ShiftDeadline(shift);
+                    trackingDisable.ShiftDeadline(shift);
+                    RefreshTamperBaseline("tracking disable setting");
+                }
+                catch (IOException error) { Log("Could not adjust deadlines after a clock change: " + error.Message); }
+                catch (UnauthorizedAccessException error) { Log("Could not adjust deadlines after a clock change: " + error.Message); }
+                Log("System clock moved backwards by " + (int)Math.Round(-drift)
+                    + " seconds. Stored deadlines were adjusted so no extra time is granted.");
+            }
+        }
+        lastTickMonotonic = now;
+        lastTickWallUtc = wallUtc;
+        resumedSinceLastTick = false;
+    }
+
+    // Warn once per episode when Chrome is running but the extension has not
+    // reported a heartbeat (or playback) for over 90 seconds, allowing the
+    // same 90 seconds after Chrome or the timer starts for it to appear.
+    private void CheckChromeHeartbeat(double now, string site)
+    {
+        if (preview || screenLocked || now < nextHeartbeatCheck) return;
+        nextHeartbeatCheck = now + 5;
+        bool relevant = !trackingDisable.IsDisabled(DateTime.UtcNow)
+            && (defaults.Enabled || bedtime.Enabled || dailyLimit.Enabled);
+        if (!relevant || !ChromeRunning())
+        {
+            chromeSeenSince = null;
+            heartbeatWarned = false;
+            return;
+        }
+        if (!chromeSeenSince.HasValue) chromeSeenSince = now;
+        DateTime utcNow = DateTime.UtcNow;
+        DateTime? beat = site != "" ? utcNow : ChromePlayback.LastHeartbeat(chromeDirectory, utcNow);
+        if (beat.HasValue && (utcNow - beat.Value).TotalSeconds <= 90)
+        {
+            heartbeatWarned = false;
+            return;
+        }
+        if (heartbeatWarned || now - chromeSeenSince.Value < 90) return;
+        heartbeatWarned = true;
+        Log("Chrome is running but the extension has not reported in for over 90 seconds. It may be disabled.");
+        tray.ShowBalloonTip(10000, "Chrome extension not reporting",
+            "Chrome is running, but the Screen Session Timer extension has not reported in. "
+            + "It may be disabled or need reloading at chrome://extensions. Videos in Chrome may not be counted.",
+            ToolTipIcon.Warning);
+    }
+
+    private static bool ChromeRunning()
+    {
+        bool found = false;
+        try
+        {
+            foreach (var process in Process.GetProcessesByName("chrome"))
+                using (process) found = true;
+        }
+        catch (Win32Exception) { }
+        return found;
+    }
+
     private void Tick()
     {
         if (!updatePromptOpen && requestUpdate.WaitOne(0))
@@ -1341,6 +1808,13 @@ internal sealed class TimerApp : ApplicationContext
         }
         double now = clock.Elapsed.TotalSeconds;
         if ((replay && now > 45) || (preview && !replay && now > 180)) { ExitThread(); return; }
+        DetectClockJump(now);
+        PersistSession(now, false);
+        if (tamperWatch != null && now >= nextTamperCheck)
+        {
+            nextTamperCheck = now + 60;
+            tamperWatch.CheckWhileRunning(Log);
+        }
         // While the timer is disabled nothing is being enforced, so restarting it
         // for an update can't cut into a turn: let automatic updates run.
         if (RefreshTrackingDisable()) { CheckAutomaticUpdate(now, false); return; }
@@ -1370,6 +1844,7 @@ internal sealed class TimerApp : ApplicationContext
         }
         bool chromePlaying = site != "" && !screenLocked;
         state = screenLocked ? PlayerState.Closed : chromePlaying ? PlayerState.Playing : robloxState;
+        CheckChromeHeartbeat(now, site);
         if (CheckAutomaticUpdate(now, site != "" || observed == PlayerState.Playing || observed == PlayerState.Unknown)) return;
         if (sessionCutoff.CanRestart)
         {
@@ -1395,6 +1870,7 @@ internal sealed class TimerApp : ApplicationContext
             if (session.SleepRequested)
             {
                 sessionCutoff.Start(now);
+                PersistSession(now, true);
                 Log("Session sleep cutoff reached");
             }
         }
@@ -1604,6 +2080,17 @@ internal sealed class TimerApp : ApplicationContext
         familyLink = null;
         if (familyNetwork != null) familyNetwork.Dispose();
         UpdateDaily(false, DateTimeOffset.Now, clock.Elapsed.TotalSeconds);
+        // Clean shutdown keeps the current turn for the next start and
+        // removes the running marker. The fingerprint is deliberately not
+        // refreshed here, so a change made outside the timer shortly before
+        // exit is still reported at the next start.
+        PersistSession(clock.Elapsed.TotalSeconds, true);
+        if (runningMarkerPath != null)
+        {
+            try { File.Delete(runningMarkerPath); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
         polling.Dispose();
         windowsEvents.Dispose();
         requestUpdate.Dispose();
@@ -1656,6 +2143,8 @@ internal static class Program
                 var pin = new ParentPin(Path.Combine(directory, "parent.pin"));
                 if (!preview && !pin.Exists)
                 {
+                    if (Directory.Exists(directory) && Directory.GetFiles(directory).Length > 0)
+                        Log(log, "Tamper check: the parent PIN file was missing although timer data already existed. A new PIN was requested.");
                     string initial = ParentPin.Prompt("Set parent PIN", "Enter and confirm a PIN with 4 to 12 digits.", true);
                     if (initial == null) return 0;
                     Directory.CreateDirectory(directory);
@@ -1937,6 +2426,60 @@ internal static class Program
             Assert(new OverlayPreferences(settingsPath).Corner == OverlayCorner.TopRight, "A second move must update the saved corner");
         }
         finally { if (File.Exists(settingsPath)) File.Delete(settingsPath); }
-        Log(log, "PASSED: shared activity, configurable limits, manual extensions, warning schedules, grace, break, PIN, sleep request, overlay, and preferences.");
+
+        string sessionPath = log + ".test-session";
+        string baselinePath = log + ".test-baseline";
+        try
+        {
+            if (File.Exists(sessionPath)) File.Delete(sessionPath);
+            if (File.Exists(baselinePath)) File.Delete(baselinePath);
+            bool invalid;
+            Assert(SessionState.Load(sessionPath, out invalid) == null && !invalid,
+                "No saved turn is a fresh start, not tampering");
+            new SessionState { Elapsed = 3500, StopAt = 3600, Limit = 4200, Paused = true }.Save(sessionPath);
+            var saved = SessionState.Load(sessionPath, out invalid);
+            Assert(!invalid && saved.Elapsed == 3500 && saved.Paused, "A saved turn must survive a restart");
+            var restored = new SessionTimer(30, 300, 3600, 4200);
+            restored.Restore(saved, 1000);
+            Assert(restored.Elapsed == 3500 && restored.SecondsRemaining == 100,
+                "Restarting must resume the turn, not grant a fresh one");
+            restored.Update(PlayerState.Closed, 1299);
+            Assert(restored.Elapsed == 3500, "Time closed does not count as a break");
+            restored.Update(PlayerState.Closed, 1300);
+            Assert(restored.Elapsed == 0, "A full break after restarting still resets the turn");
+            restored.Restore(new SessionState { Elapsed = 4200, StopAt = 3600, Limit = 4200, Cutoff = true }, 2000);
+            Assert(restored.Finished && restored.SecondsRemaining == 0, "A saved cutoff restores as expired");
+            var waiting = new NextTurn();
+            waiting.Restore(true, true);
+            Assert(!waiting.CanTrack(PlayerState.Playing) && !waiting.CanTrack(PlayerState.Home)
+                && waiting.CanTrack(PlayerState.Playing), "A saved wait for the next turn must survive a restart");
+            File.WriteAllText(sessionPath, "tampered");
+            Assert(SessionState.Load(sessionPath, out invalid) == null && invalid,
+                "An unreadable saved turn is reported, not treated as fresh");
+            SessionState.Clear(sessionPath);
+            Assert(!File.Exists(sessionPath), "Ending a turn clears its saved state");
+
+            var tamperLog = new List<string>();
+            File.WriteAllText(sessionPath, "original");
+            var watch = new TamperWatch(baselinePath, new[] { "test setting" }, new[] { sessionPath });
+            watch.CheckAtStartup(tamperLog.Add);
+            Assert(tamperLog.Count == 1, "A missing fingerprint is recorded once");
+            watch.CheckWhileRunning(tamperLog.Add);
+            Assert(tamperLog.Count == 1, "Unchanged settings are not reported");
+            File.WriteAllText(sessionPath, "changed");
+            watch.CheckWhileRunning(tamperLog.Add);
+            Assert(tamperLog.Count == 2 && tamperLog[1].Contains("test setting"),
+                "A settings change outside the timer is logged");
+            File.Delete(sessionPath);
+            watch.CheckWhileRunning(tamperLog.Add);
+            Assert(tamperLog.Count == 3 && tamperLog[2].Contains("missing"),
+                "A deleted settings file is logged");
+        }
+        finally
+        {
+            if (File.Exists(sessionPath)) File.Delete(sessionPath);
+            if (File.Exists(baselinePath)) File.Delete(baselinePath);
+        }
+        Log(log, "PASSED: shared activity, configurable limits, manual extensions, warning schedules, grace, break, PIN, sleep request, overlay, preferences, session restore, and tamper checks.");
     }
 }

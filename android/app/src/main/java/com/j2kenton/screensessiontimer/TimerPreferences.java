@@ -34,13 +34,18 @@ final class TimerPreferences {
     }
 
     DailyUsage dailyUsage() {
+        long deadline = preferences.getLong("daily_deadline", 0);
+        long clamped = DailyUsage.clampGraceDeadline(deadline, System.currentTimeMillis());
+        // Save the clamped value, or every load would grant a fresh ten minutes.
+        if (clamped != deadline) preferences.edit().putLong("daily_deadline", clamped).commit();
         return new DailyUsage(preferences.getLong("daily_day", Long.MIN_VALUE), preferences.getLong("daily_used", 0),
-                preferences.getLong("daily_deadline", 0));
+                clamped);
     }
 
     void saveDailyUsage(DailyUsage usage) {
+        // commit(), as in saveSession: a force-stop must not lose the daily total.
         preferences.edit().putLong("daily_day", usage.day).putLong("daily_used", usage.used)
-                .putLong("daily_deadline", usage.deadline).apply();
+                .putLong("daily_deadline", usage.deadline).commit();
     }
 
     BedtimeSchedule bedtime() {
@@ -53,22 +58,92 @@ final class TimerPreferences {
                 .putInt("bedtime_start", schedule.start).putInt("bedtime_end", schedule.end).apply();
     }
 
-    long bedtimeDeadline(int window) {
+    long bedtimeDeadline(int window, long wall) {
         if (preferences.getInt("bedtime_window", 0) != window) return 0;
-        long deadline = preferences.getLong("bedtime_deadline", 0);
-        return deadline > 0 && !preferences.getBoolean("bedtime_ten_minutes", false)
-                ? deadline + 5 * TimerSession.MINUTE_MS : deadline;
+        long stored = preferences.getLong("bedtime_deadline", 0);
+        long deadline = stored > 0 && !preferences.getBoolean("bedtime_ten_minutes", false)
+                ? stored + 5 * TimerSession.MINUTE_MS : stored;
+        long clamped = DailyUsage.clampGraceDeadline(deadline, wall);
+        // Save the clamped value, or every read would grant a fresh ten minutes.
+        if (clamped != stored) {
+            preferences.edit().putLong("bedtime_deadline", clamped)
+                    .putBoolean("bedtime_ten_minutes", true).commit();
+        }
+        return clamped;
     }
 
     void startBedtimeGrace(int window, long deadline) {
         preferences.edit().putInt("bedtime_window", window).putLong("bedtime_deadline", deadline)
-                .putBoolean("bedtime_ten_minutes", true).apply();
+                .putBoolean("bedtime_ten_minutes", true).commit();
     }
 
     static boolean isDisabled(long until, long now) { return until == UNTIL_ENABLED || until > now; }
 
     boolean setDisabledUntil(long until) {
-        return preferences.edit().putLong("tracking_disabled_until", until).commit();
+        SharedPreferences.Editor editor = preferences.edit().putLong("tracking_disabled_until", until);
+        // A parent disabling the timer ends the turn; the next enable starts fresh,
+        // even if the service never ran while disabled.
+        if (until != 0) removeSession(editor);
+        return editor.commit();
+    }
+
+    /** Shifts stored wall-clock deadlines by a detected device-clock change. */
+    void adjustClockChange(long deltaMs) {
+        SharedPreferences.Editor editor = preferences.edit();
+        boolean changed = false;
+        long bedtimeDeadline = preferences.getLong("bedtime_deadline", 0);
+        if (bedtimeDeadline > 0) {
+            editor.putLong("bedtime_deadline", bedtimeDeadline + deltaMs);
+            changed = true;
+        }
+        long disabledUntil = disabledUntil();
+        if (disabledUntil > 0) {
+            editor.putLong("tracking_disabled_until", disabledUntil + deltaMs);
+            changed = true;
+        }
+        if (changed) editor.commit();
+    }
+
+    PersistedSession persistedSession() {
+        if (!preferences.getBoolean("session_saved", false)) return null;
+        return new PersistedSession(preferences.getLong("session_soft", 0),
+                preferences.getLong("session_hard", 0),
+                preferences.getLong("session_default_soft", 0),
+                preferences.getLong("session_default_hard", 0),
+                preferences.getLong("session_elapsed", 0),
+                preferences.getBoolean("session_running", false),
+                preferences.getBoolean("session_paused", false),
+                preferences.getBoolean("session_cutoff", false),
+                preferences.getLong("session_saved_wall", 0),
+                preferences.getLong("session_saved_elapsed", 0),
+                preferences.getInt("session_boot_count", -1));
+    }
+
+    void saveSession(PersistedSession session) {
+        // commit(), not apply(): a force-stop right after saving must not lose it.
+        preferences.edit().putBoolean("session_saved", true)
+                .putLong("session_soft", session.soft).putLong("session_hard", session.hard)
+                .putLong("session_default_soft", session.defaultSoft)
+                .putLong("session_default_hard", session.defaultHard)
+                .putLong("session_elapsed", session.elapsed)
+                .putBoolean("session_running", session.running)
+                .putBoolean("session_paused", session.paused)
+                .putBoolean("session_cutoff", session.cutoff)
+                .putLong("session_saved_wall", session.savedWall)
+                .putLong("session_saved_elapsed", session.savedElapsed)
+                .putInt("session_boot_count", session.bootCount).commit();
+    }
+
+    void clearSession() {
+        removeSession(preferences.edit()).commit();
+    }
+
+    private SharedPreferences.Editor removeSession(SharedPreferences.Editor editor) {
+        return editor.remove("session_saved").remove("session_soft").remove("session_hard")
+                .remove("session_default_soft").remove("session_default_hard")
+                .remove("session_elapsed").remove("session_running").remove("session_paused")
+                .remove("session_cutoff").remove("session_saved_wall")
+                .remove("session_saved_elapsed").remove("session_boot_count");
     }
 
     void setSpoken(boolean enabled) {
@@ -76,7 +151,11 @@ final class TimerPreferences {
     }
 
     void save(int soft, int hard, boolean overlay, boolean watchLimit) {
-        preferences.edit().putInt("soft_minutes", soft).putInt("hard_minutes", hard)
-                .putBoolean("countdown_overlay", overlay).putBoolean("watch_limit_enabled", watchLimit).apply();
+        SharedPreferences.Editor editor = preferences.edit().putInt("soft_minutes", soft)
+                .putInt("hard_minutes", hard).putBoolean("countdown_overlay", overlay)
+                .putBoolean("watch_limit_enabled", watchLimit);
+        // A parent switching the watch limit off ends the turn, as disabling does.
+        if (!watchLimit) removeSession(editor);
+        editor.apply();
     }
 }

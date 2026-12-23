@@ -1,6 +1,7 @@
 package com.j2kenton.screensessiontimer;
 
 import java.time.LocalDateTime;
+import java.util.Collections;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
@@ -186,5 +187,135 @@ public final class TimerSessionTest {
         timer.update(true, 7 * minute);
         assertEquals(20 * minute, timer.remaining(7 * minute));
         assertEquals(23 * minute, timer.lockRemaining(7 * minute));
+    }
+
+    @Test public void persistedRunningTurnCountsDowntimeAndIgnoresClockChanges() {
+        TimerSession session = new TimerSession();
+        session.arm(60, 70);
+        session.update(true, 1_000);
+        PersistedSession saved = PersistedSession.of(session, false, 61_000, 1_000_000, 3);
+        TimerSession restored = new TimerSession();
+        // Same boot, wall clock moved back an hour: monotonic downtime still counts.
+        assertFalse(saved.restore(restored, 1_000_000 - 3_600_000, 121_000, 3));
+        assertTrue(restored.isArmed());
+        assertFalse(restored.isRunning());
+        assertEquals(58 * TimerSession.MINUTE_MS, restored.remaining(121_000));
+        restored.update(true, 121_000);
+        assertEquals(57 * TimerSession.MINUTE_MS, restored.remaining(181_000));
+    }
+
+    @Test public void persistedPausedTurnGetsNoBreakCreditForDowntime() {
+        TimerSession session = new TimerSession();
+        session.arm(60, 70);
+        session.update(true, 0);
+        session.update(false, 60_000);
+        PersistedSession saved = PersistedSession.of(session, false, 60_000, 1_000_000, 3);
+        TimerSession restored = new TimerSession();
+        long restoredAt = 60_000 + 10 * TimerSession.MINUTE_MS;
+        assertFalse(saved.restore(restored, 1_000_000 + 600_000, restoredAt, 3));
+        assertEquals(59 * TimerSession.MINUTE_MS, restored.remaining(restoredAt));
+        assertFalse(restored.breakFinished(restoredAt + TimerSession.BREAK_MS - 1));
+        assertTrue(restored.breakFinished(restoredAt + TimerSession.BREAK_MS));
+    }
+
+    @Test public void persistedCutoffAndOverrunRestoreAsCutoff() {
+        TimerSession session = new TimerSession();
+        session.arm(1, 1);
+        session.update(true, 0);
+        PersistedSession cutoff = PersistedSession.of(session, true, 60_000, 1_000_000, 3);
+        TimerSession restored = new TimerSession();
+        assertTrue(cutoff.restore(restored, 2_000_000, 900_000, 3));
+        assertEquals(0, restored.remaining(900_000));
+        assertEquals(0, restored.lockRemaining(900_000));
+
+        PersistedSession overrun = PersistedSession.of(session, false, 30_000, 1_000_000, 3);
+        // Rebooted (boot count changed) and the wall clock shows an hour down.
+        assertTrue(overrun.restore(restored, 1_000_000 + 3_600_000, 5_000, 4));
+        assertEquals(0, restored.lockRemaining(5_000));
+        // A wall clock moved backwards across a reboot never credits time back.
+        assertFalse(overrun.restore(restored, 500_000, 5_000, 4));
+        assertEquals(30_000, restored.remaining(5_000));
+    }
+
+    @Test public void persistedWaitingTurnStaysWaiting() {
+        TimerSession session = new TimerSession();
+        session.arm(60, 70);
+        PersistedSession saved = PersistedSession.of(session, false, 0, 1_000_000, 3);
+        TimerSession restored = new TimerSession();
+        assertFalse(saved.restore(restored, 2_000_000, 900_000, 3));
+        assertFalse(restored.isPaused());
+        assertEquals(60 * TimerSession.MINUTE_MS, restored.remaining(900_000));
+        restored.update(true, 900_000);
+        assertTrue(restored.isRunning());
+    }
+
+    @Test public void suspendHoldsTheBreakWithoutLosingElapsedTime() {
+        TimerSession session = new TimerSession();
+        session.arm(60, 70);
+        session.update(true, 0);
+        session.suspend(60_000);
+        session.suspend(120_000);
+        assertFalse(session.isRunning());
+        assertEquals(59 * TimerSession.MINUTE_MS, session.remaining(120_000));
+        assertFalse(session.breakFinished(120_000 + TimerSession.BREAK_MS - 1));
+    }
+
+    @Test public void visibleAppsKeepSplitScreenAndPictureInPicture() {
+        VisibleApps visible = new VisibleApps();
+        visible.resumed("com.example.game", "GameActivity");
+        visible.resumed("com.example.chat", "ChatActivity");
+        assertTrue(visible.packages().contains("com.example.game"));
+        assertTrue(visible.packages().contains("com.example.chat"));
+        visible.paused("com.example.game", "GameActivity");
+        assertFalse(visible.packages().contains("com.example.game"));
+        assertTrue(visible.packages().contains("com.example.chat"));
+
+        // Picture-in-picture: paused, but its window is still on screen.
+        visible.windowShown(7, "com.example.video");
+        assertTrue(visible.packages().contains("com.example.video"));
+        visible.windowRemoved(7);
+        assertFalse(visible.packages().contains("com.example.video"));
+
+        // A missed removal is pruned against the windows Android still reports.
+        visible.windowShown(1, "com.example.game");
+        visible.windowShown(2, "com.example.video");
+        visible.retainWindows(Collections.singleton(2));
+        assertFalse(visible.packages().contains("com.example.game"));
+        assertTrue(visible.packages().contains("com.example.video"));
+        visible.clearWindows();
+        assertFalse(visible.packages().contains("com.example.video"));
+    }
+
+    @Test public void dailyUsageDoesNotResetWhenTheDateMovesBackwards() {
+        LocalDateTime january2 = LocalDateTime.of(2025, 1, 2, 22, 0);
+        DailyUsage usage = new DailyUsage(january2.toLocalDate().toEpochDay(), 50 * 60_000, 0);
+        LimitNotice notice = usage.update(true, january2.minusDays(1), 1_000_000, 10_000, 60);
+        assertEquals(january2.toLocalDate().toEpochDay(), usage.day);
+        assertEquals(50 * 60_000, usage.used);
+        assertFalse(notice.grace);
+        assertEquals(10 * 60_000, notice.remaining);
+    }
+
+    @Test public void graceDeadlinesAreClampedAndShiftWithClockChanges() {
+        assertEquals(0, DailyUsage.clampGraceDeadline(0, 1_000_000));
+        assertEquals(900_000, DailyUsage.clampGraceDeadline(900_000, 1_000_000));
+        assertEquals(1_600_000, DailyUsage.clampGraceDeadline(9_000_000, 1_000_000));
+
+        LocalDateTime evening = LocalDateTime.of(2025, 1, 1, 22, 0);
+        long wall = 10_000_000;
+        DailyUsage usage = new DailyUsage(evening.toLocalDate().toEpochDay(), 60 * 60_000, wall + 3_600_000);
+        LimitNotice notice = usage.update(true, evening, wall, 10_000, 60);
+        assertTrue(notice.grace);
+        assertEquals(600_000, notice.remaining);
+        assertEquals(wall + 600_000, usage.deadline);
+        assertTrue(usage.shouldSave());
+
+        // A detected clock jump shifts the day and deadline instead of resetting.
+        usage.adjustClockChange(86_400_000, 1);
+        assertEquals(evening.toLocalDate().toEpochDay() + 1, usage.day);
+        assertEquals(wall + 600_000 + 86_400_000, usage.deadline);
+        LimitNotice nextDay = usage.update(true, evening.plusDays(1), wall + 86_400_000, 10_000, 60);
+        assertTrue(nextDay.grace);
+        assertEquals(60 * 60_000, usage.used);
     }
 }

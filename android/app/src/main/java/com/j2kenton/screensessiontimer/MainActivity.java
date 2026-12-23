@@ -64,6 +64,7 @@ public class MainActivity extends Activity {
     private Button restrictedSettings;
     private Button notifications;
     private Button parentControls;
+    private TextView parentLockNotice;
     private Button finishUpdate;
     private boolean awaitingInstallSettings;
     // True while Parent controls is open: the screen lock is confirmed once,
@@ -138,6 +139,10 @@ public class MainActivity extends Activity {
         parentControls.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         parentControls.setPaddingRelative(dp(16), 0, dp(16), 0);
         parentControls.setCompoundDrawablePadding(dp(10));
+        parentLockNotice = addText(page,
+                "Parent controls are unavailable until a parent-only device PIN or screen lock is set.",
+                15, MUTED, false);
+        parentLockNotice.setVisibility(View.GONE);
         if (state == null && this instanceof OverlayControls) authenticateParent();
     }
 
@@ -149,8 +154,9 @@ public class MainActivity extends Activity {
         }
         boolean secure = getSystemService(KeyguardManager.class).isDeviceSecure();
         parentControls.setCompoundDrawablesRelativeWithIntrinsicBounds(secure ? R.drawable.ic_lock : R.drawable.ic_lock_open, 0, 0, 0);
-        parentControls.setContentDescription(secure ? "Parent controls, device screen lock required"
-                : "Parent controls, device screen lock not set");
+        parentControls.setContentDescription(secure ? "Parent controls, parent-only device screen lock required"
+                : "Parent controls unavailable, parent-only device screen lock not set");
+        parentLockNotice.setVisibility(secure ? View.GONE : View.VISIBLE);
         updateScreen.run();
     }
 
@@ -202,17 +208,34 @@ public class MainActivity extends Activity {
         render();
     }
 
+    /**
+     * The whole parent menu is gated on the device credential, and fails closed:
+     * with no secure screen lock, or if Android cannot offer a credential prompt,
+     * parent controls stay unavailable. The device PIN/pattern/password therefore
+     * has to be one only a parent knows; a lock the child knows protects nothing.
+     * There is deliberately no separate in-app parent PIN.
+     */
     private void authenticateParent() {
-        Intent unlock = getSystemService(KeyguardManager.class)
-                .createConfirmDeviceCredentialIntent("Parent controls", "Unlock to manage Screen Session Timer.");
-        if (unlock != null) {
-            startActivityForResult(unlock, CONFIRM_PARENT);
+        if (!getSystemService(KeyguardManager.class).isDeviceSecure()) {
+            requireScreenLock();
             return;
         }
-        TimerService service = TimerService.connected();
-        if (service != null && service.sessionExpired() && !requireScreenLock()) return;
-        parentSession = true;
-        showParentControls();
+        Intent unlock = getSystemService(KeyguardManager.class)
+                .createConfirmDeviceCredentialIntent("Parent controls", "Unlock to manage Screen Session Timer.");
+        if (unlock == null) {
+            new AlertDialog.Builder(this).setTitle("Parent controls unavailable")
+                    .setMessage("Android could not ask for the device screen lock, so parent controls stay locked. "
+                            + "Check that a parent-only device PIN or screen lock is set, then try again.")
+                    .setPositiveButton("OK", (dialog, which) -> {
+                        if (this instanceof OverlayControls) finish();
+                    })
+                    .setOnCancelListener(dialog -> {
+                        if (this instanceof OverlayControls) finish();
+                    })
+                    .show();
+            return;
+        }
+        startActivityForResult(unlock, CONFIRM_PARENT);
     }
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
@@ -223,6 +246,11 @@ public class MainActivity extends Activity {
     }
 
     private void showParentControls() {
+        // Defence in depth: never show the menu if the lock was removed meanwhile.
+        if (!getSystemService(KeyguardManager.class).isDeviceSecure()) {
+            requireScreenLock();
+            return;
+        }
         TimerService service = TimerService.connected();
         boolean armed = service != null && service.isArmed();
         boolean disabled = TimerPreferences.isDisabled(preferences.disabledUntil(), System.currentTimeMillis());
@@ -527,9 +555,21 @@ public class MainActivity extends Activity {
 
     private boolean requireScreenLock() {
         if (!getSystemService(KeyguardManager.class).isDeviceSecure()) {
-            new AlertDialog.Builder(this).setMessage("Set a screen lock in Android Settings to protect these parent settings.")
-                    .setPositiveButton("Open settings", (dialog, which) -> startActivity(new Intent(Settings.ACTION_SECURITY_SETTINGS)))
-                    .setNegativeButton("Cancel", null).show();
+            new AlertDialog.Builder(this).setTitle("Parent controls unavailable")
+                    .setMessage("Parent controls need a device screen lock (PIN, pattern or password) "
+                            + "that only a parent knows. Set one in Android Settings, then try again. "
+                            + "Without it, parent controls stay unavailable.")
+                    .setPositiveButton("Open settings", (dialog, which) -> {
+                        startActivity(new Intent(Settings.ACTION_SECURITY_SETTINGS));
+                        if (this instanceof OverlayControls) finish();
+                    })
+                    .setNegativeButton("Cancel", (dialog, which) -> {
+                        if (this instanceof OverlayControls) finish();
+                    })
+                    .setOnCancelListener(dialog -> {
+                        if (this instanceof OverlayControls) finish();
+                    })
+                    .show();
             return false;
         }
         return true;

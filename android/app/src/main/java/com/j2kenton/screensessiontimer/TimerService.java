@@ -16,11 +16,19 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityWindowInfo;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
+import java.util.Collections;
 import java.util.EnumMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.FutureTask;
@@ -76,6 +84,10 @@ public final class TimerService extends AccessibilityService {
     private long notifiedRemaining = -1;
     private Countdown notifiedCountdown;
     private boolean notifiedCanRestore;
+    private long lastSessionSaveAt = -5_000;
+    private boolean persistedCutoff;
+    private long lastSampleWall;
+    private long lastSampleElapsed;
     private volatile FamilyNetwork.Link familyLink;
     private FamilyNetwork familyNetwork;
     private final Runnable retryFamily = () -> configureFamily(familyLink);
@@ -115,11 +127,61 @@ public final class TimerService extends AccessibilityService {
             registerReceiver(display, filter);
         }
         connected = this;
+        restoreSession();
         familySettingsChanged();
         refresh();
     }
 
-    @Override public void onAccessibilityEvent(AccessibilityEvent event) { }
+    /**
+     * Window events only: which packages have a window on screen. This is what
+     * lets a paused-but-visible split-screen pane or picture-in-picture window
+     * keep counting; Usage Access alone only reports resumed activities. Window
+     * content is never read (canRetrieveWindowContent stays off), so a window is
+     * identified by the package on its event and pruned by window id against the
+     * application windows Android still reports. Limits: a window that appears
+     * while the service is off is only picked up on its next window change, and
+     * some devices may not report every removal, in which case pruning is the
+     * backstop and a stale entry can keep counting until the screen turns off.
+     */
+    @Override public void onAccessibilityEvent(AccessibilityEvent event) {
+        if (foreground == null || connected != this) return;
+        CharSequence packageName = event.getPackageName();
+        String app = packageName == null ? null : packageName.toString();
+        if (app != null && app.equals(getPackageName())) app = null;
+        boolean changed = false;
+        if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            foreground.windowShown(event.getWindowId(), app);
+            changed = true;
+        } else if (event.getEventType() == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            int changes = event.getWindowChanges();
+            if ((changes & AccessibilityEvent.WINDOWS_CHANGE_REMOVED) != 0) {
+                foreground.windowRemoved(event.getWindowId());
+            } else if ((changes & (AccessibilityEvent.WINDOWS_CHANGE_ADDED
+                    | AccessibilityEvent.WINDOWS_CHANGE_PIP
+                    | AccessibilityEvent.WINDOWS_CHANGE_ACTIVE
+                    | AccessibilityEvent.WINDOWS_CHANGE_FOCUSED)) != 0) {
+                foreground.windowShown(event.getWindowId(), app);
+            }
+            pruneWindows();
+            changed = (changes & (AccessibilityEvent.WINDOWS_CHANGE_REMOVED
+                    | AccessibilityEvent.WINDOWS_CHANGE_ADDED
+                    | AccessibilityEvent.WINDOWS_CHANGE_PIP)) != 0;
+        }
+        if (changed) refresh();
+    }
+
+    private void pruneWindows() {
+        List<AccessibilityWindowInfo> windows = getWindows();
+        if (windows == null) return;
+        Set<Integer> applicationWindows = new HashSet<>();
+        for (AccessibilityWindowInfo window : windows) {
+            if (window.getType() == AccessibilityWindowInfo.TYPE_APPLICATION) {
+                applicationWindows.add(window.getId());
+            }
+        }
+        foreground.retainWindows(applicationWindows);
+    }
+
     @Override public void onInterrupt() { }
 
     @Override public boolean onUnbind(Intent intent) {
@@ -138,7 +200,13 @@ public final class TimerService extends AccessibilityService {
         configureFamily(null);
         handler.removeCallbacks(updateTimer);
         if (dailyUsage.isDirty()) preferences.saveDailyUsage(dailyUsage);
-        clearSession();
+        // Persist, do not clear: toggling Accessibility or force-stopping the app
+        // must not hand out a fresh turn when the service comes back.
+        persistSession(true);
+        session.stop();
+        sessionCutoff.clear();
+        cutoffWarningShown = false;
+        clearCountdown();
         spoken.release();
         unregisterReceiver(display);
     }
@@ -154,6 +222,40 @@ public final class TimerService extends AccessibilityService {
     private void beginSession(boolean test) {
         if (preferences.spoken()) spoken.prepare();
         session.arm(test ? 1 : preferences.soft(), test ? 1 : preferences.hard());
+        persistSession(true);
+    }
+
+    private void restoreSession() {
+        PersistedSession saved = preferences.persistedSession();
+        if (saved == null) return;
+        long now = SystemClock.elapsedRealtime();
+        if (saved.restore(session, System.currentTimeMillis(), now, bootCount())) {
+            sessionCutoff.start(now);
+            cutoffWarningShown = false;
+        }
+        persistedCutoff = sessionCutoff.pending();
+        // The first refresh re-saves with fresh timestamps, so a second restart
+        // measures downtime from here, not from before this restore.
+        lastSessionSaveAt = -5_000;
+    }
+
+    /** Saves the turn about every five seconds, and immediately on cutoff changes. */
+    private void persistSession(boolean force) {
+        if (preferences == null || (!session.isArmed() && !sessionCutoff.pending())) return;
+        long now = SystemClock.elapsedRealtime();
+        if (!force && sessionCutoff.pending() == persistedCutoff && now - lastSessionSaveAt < 5_000) return;
+        preferences.saveSession(PersistedSession.of(session, sessionCutoff.pending(), now,
+                System.currentTimeMillis(), bootCount()));
+        lastSessionSaveAt = now;
+        persistedCutoff = sessionCutoff.pending();
+    }
+
+    private int bootCount() {
+        try {
+            return Settings.Global.getInt(getContentResolver(), Settings.Global.BOOT_COUNT);
+        } catch (Settings.SettingNotFoundException unavailable) {
+            return -1;
+        }
     }
 
     void settingsChanged() {
@@ -236,6 +338,7 @@ public final class TimerService extends AccessibilityService {
             spoken.stop();
             session.applyLimits(preferences.soft(), preferences.hard(), now);
             if (session.lockRemaining(now) > 0) sessionCutoff.clear();
+            persistSession(true);
         }
         settingsChanged();
     }
@@ -251,6 +354,7 @@ public final class TimerService extends AccessibilityService {
         long now = SystemClock.elapsedRealtime();
         session.setRemaining(minutes, now);
         if (session.lockRemaining(now) > 0) sessionCutoff.clear();
+        persistSession(true);
         overlay.restore();
     }
 
@@ -264,10 +368,14 @@ public final class TimerService extends AccessibilityService {
         clearSession();
     }
 
+    /** A legitimate turn end or parent reset: the persisted turn goes too. */
     private void clearSession() {
         session.stop();
         sessionCutoff.clear();
         cutoffWarningShown = false;
+        if (preferences != null) preferences.clearSession();
+        lastSessionSaveAt = -5_000;
+        persistedCutoff = false;
         clearCountdown();
     }
 
@@ -303,11 +411,17 @@ public final class TimerService extends AccessibilityService {
     }
 
     private void refresh() {
+        refreshInternal();
+        persistSession(false);
+    }
+
+    private void refreshInternal() {
         handler.removeCallbacks(updateTimer);
         if (connected != this) return;
         long wallTime = System.currentTimeMillis();
         long now = SystemClock.elapsedRealtime();
         LocalDateTime localNow = LocalDateTime.now();
+        adjustClockChange(wallTime, now, localNow);
         long disabledUntil = preferences.disabledUntil();
         if (TimerPreferences.isDisabled(disabledUntil, wallTime)) {
             updateDaily(false, localNow, wallTime, now);
@@ -322,8 +436,10 @@ public final class TimerService extends AccessibilityService {
         boolean visible = interactive && !keyguard.isKeyguardLocked();
         if (!ForegroundApp.hasAccess(this)) {
             updateDaily(false, localNow, wallTime, now);
-            if (sessionExpired()) clearCountdown();
-            else if (session.isArmed() || showingOtherLimit) clearSession();
+            // Revoking Usage Access suspends the turn; it must not clear it, or
+            // toggling the permission would hand out a fresh turn.
+            if (session.isArmed()) session.suspend(now);
+            if (sessionExpired() || session.isArmed() || showingOtherLimit) clearCountdown();
             cutoffRetryAt = 0;
             schedulePoll(interactive, -1);
             return;
@@ -336,12 +452,16 @@ public final class TimerService extends AccessibilityService {
         if (sessionExpired() && sessionCutoff.observe(now, visible, keyguard.isDeviceSecure(), keyguard.isDeviceLocked())) {
             clearSession();
         }
-        String app = visible ? foreground.read() : null;
-        boolean active = tracked.contains(app);
+        if (!visible) foreground.clearWindows();
+        Set<String> apps = visible ? foreground.read() : Collections.emptySet();
+        boolean active = false;
+        for (String app : apps) {
+            if (tracked.contains(app)) { active = true; break; }
+        }
         LimitNotice daily = updateDaily(active, localNow, wallTime, now);
         LimitNotice bedtime = active ? bedtimeNotice(localNow, wallTime) : null;
         if (!active) {
-            if (visible && app != null) cutoffRetryAt = 0;
+            if (visible && !apps.isEmpty()) cutoffRetryAt = 0;
             else if (!visible && cutoffRetryAt > 0) cutoffRetryAt = -1;
         }
         if (!sessionExpired()) {
@@ -416,6 +536,34 @@ public final class TimerService extends AccessibilityService {
         schedulePoll(interactive, remaining > 0 ? remaining : -1);
     }
 
+    /**
+     * The display receiver already wakes the service on ACTION_TIME_CHANGED and
+     * ACTION_TIMEZONE_CHANGED; comparing wall time with the monotonic clock here
+     * also catches a change the broadcast missed. A jump shifts the stored daily
+     * day, grace deadlines and any parent disable by the same amount, so moving
+     * the clock neither resets the daily total nor stretches a deadline. A pure
+     * timezone change does not move wall time and is left to DailyUsage, which
+     * only resets on a later local date. Grace deadlines are also clamped on
+     * load (TimerPreferences/DailyUsage) for changes made while the service was
+     * down. The session itself runs on the monotonic clock and needs no shift.
+     */
+    private void adjustClockChange(long wall, long now, LocalDateTime local) {
+        if (lastSampleWall != 0) {
+            long expectedWall = lastSampleWall + (now - lastSampleElapsed);
+            long delta = wall - expectedWall;
+            if (Math.abs(delta) > 2_000) {
+                long dayDelta = local.toLocalDate().toEpochDay() - LocalDateTime
+                        .ofInstant(Instant.ofEpochMilli(expectedWall), ZoneId.systemDefault())
+                        .toLocalDate().toEpochDay();
+                dailyUsage.adjustClockChange(delta, dayDelta);
+                preferences.adjustClockChange(delta);
+                foreground.resetAfterClockChange();
+            }
+        }
+        lastSampleWall = wall;
+        lastSampleElapsed = now;
+    }
+
     private LimitNotice updateDaily(boolean active, LocalDateTime local, long wall, long now) {
         boolean enabled = preferences.dailyEnabled();
         LimitNotice notice = dailyUsage.update(active && enabled, local, wall, now, enabled ? preferences.dailyMinutes() : 0);
@@ -435,7 +583,7 @@ public final class TimerService extends AccessibilityService {
                     Math.max(1, ChronoUnit.MILLIS.between(local, start)), 0);
         }
 
-        long deadline = preferences.bedtimeDeadline(window);
+        long deadline = preferences.bedtimeDeadline(window, wall);
         if (deadline == 0) {
             deadline = wall + DailyUsage.GRACE_MS;
             preferences.startBedtimeGrace(window, deadline);

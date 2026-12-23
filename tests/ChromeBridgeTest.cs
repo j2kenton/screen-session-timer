@@ -10,8 +10,18 @@ internal static class ChromeBridgeTest
         string folder = Path.Combine(args[0], "chrome-bridge-test");
         Directory.CreateDirectory(folder);
         string file = Path.Combine(folder, "test.state");
+        string heartbeat = ChromePlayback.HeartbeatPath(file);
+        if (File.Exists(file)) File.Delete(file);
+        if (File.Exists(heartbeat)) File.Delete(heartbeat);
         try
         {
+            Assert(ChromePlayback.LastHeartbeat(folder, DateTime.UtcNow) == null,
+                "No heartbeat before the extension reports in");
+            Send(file, "{\"type\":\"heartbeat\"}");
+            Assert(ChromePlayback.LastHeartbeat(folder, DateTime.UtcNow).HasValue && !File.Exists(file),
+                "A heartbeat proves the extension is alive without claiming playback");
+            Send(file, "{\"type\":\"something-else\"}");
+            Assert(!File.Exists(file), "Ignore unknown message types");
             Send(file, "{\"site\":\"youtube-kids\"}");
             Assert(ChromePlayback.Read(folder, DateTime.UtcNow) == "youtube-kids", "Publish supported playback");
             Send(file, "{\"site\":\"meet\"}");
@@ -34,11 +44,24 @@ internal static class ChromeBridgeTest
                 "A counted video wins over a free-language one");
             Send(file, "{\"entries\":[]}");
             Assert(!File.Exists(file), "Clear when nothing is playing");
-            Console.WriteLine("PASSED: native messaging, allowed sites, pause, heartbeat expiry, and free languages.");
+            Assert(ChromePlayback.LastHeartbeat(folder, DateTime.UtcNow).HasValue,
+                "Stopping playback does not erase the extension heartbeat");
+            File.SetLastWriteTimeUtc(heartbeat, DateTime.UtcNow.AddSeconds(-120));
+            var last = ChromePlayback.LastHeartbeat(folder, DateTime.UtcNow);
+            Assert(last.HasValue && (DateTime.UtcNow - last.Value).TotalSeconds > 90,
+                "A stale heartbeat is visible as stale");
+            File.SetLastWriteTimeUtc(heartbeat, DateTime.UtcNow.AddHours(1));
+            Assert(ChromePlayback.LastHeartbeat(folder, DateTime.UtcNow) == null,
+                "A heartbeat timestamp from the future is ignored");
+            Console.WriteLine("PASSED: native messaging, allowed sites, pause, playback and heartbeat expiry, and free languages.");
             return 0;
         }
         catch (Exception error) { Console.Error.WriteLine(error); return 1; }
-        finally { if (File.Exists(file)) File.Delete(file); }
+        finally
+        {
+            if (File.Exists(file)) File.Delete(file);
+            if (File.Exists(heartbeat)) File.Delete(heartbeat);
+        }
     }
 
     private static void Send(string file, string message)
