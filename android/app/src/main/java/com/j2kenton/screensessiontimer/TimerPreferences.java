@@ -7,10 +7,15 @@ final class TimerPreferences {
     static final long UNTIL_ENABLED = -1;
     static final int MAX_DISABLE_HOURS = 24 * 365;
     private final SharedPreferences preferences;
-    private boolean bedtimeClampUnsaved;
 
     TimerPreferences(Context context) {
         preferences = context.getSharedPreferences("timer", Context.MODE_PRIVATE);
+        // Before Alert sounds existed every reminder chimed. An install that
+        // already has settings keeps that; only a new install starts on Key
+        // moments, the Windows default. Decided once and stored.
+        if (!preferences.contains("alert_sounds")) {
+            setAlertSounds(AlertSounds.initial(!preferences.getAll().isEmpty()));
+        }
     }
 
     int soft() { return preferences.getInt("soft_minutes", TimerSession.DEFAULT_SOFT); }
@@ -25,6 +30,41 @@ final class TimerPreferences {
     }
     boolean watchLimit() { return preferences.getBoolean("watch_limit_enabled", true); }
     boolean spoken() { return preferences.getBoolean("speak_reminders", false); }
+    AlertSounds alertSounds() { return AlertSounds.parse(preferences.getString("alert_sounds", null)); }
+    boolean moveSound() { return preferences.getBoolean("move_sound", false); }
+
+    void setAlertSounds(AlertSounds sounds) {
+        preferences.edit().putString("alert_sounds", sounds.name()).apply();
+    }
+
+    void setMoveSound(boolean enabled) {
+        preferences.edit().putBoolean("move_sound", enabled).apply();
+    }
+
+    /**
+     * Set while the accessibility service is connected and cleared on a clean
+     * disconnect, so a later start can tell a force-stop, crash or restart
+     * from a parent turning the service off. commit(): the marker has to
+     * survive the process being killed, which is the case it exists for.
+     */
+    boolean serviceRunning() { return preferences.getBoolean("service_running", false); }
+
+    void setServiceRunning(boolean running) {
+        preferences.edit().putBoolean("service_running", running).commit();
+    }
+
+    /** Latest parent-facing health event (permission lost, unclean shutdown). */
+    String healthEvent() { return preferences.getString("health_event", null); }
+    long healthEventAt() { return preferences.getLong("health_event_at", 0); }
+
+    void recordHealthEvent(String event) {
+        preferences.edit().putString("health_event", event)
+                .putLong("health_event_at", System.currentTimeMillis()).commit();
+    }
+
+    void clearHealthEvent() {
+        preferences.edit().remove("health_event").remove("health_event_at").commit();
+    }
     boolean overlay() { return preferences.getBoolean("countdown_overlay", true); }
     OverlayCorner overlayCorner() {
         try { return OverlayCorner.valueOf(preferences.getString("overlay_corner", OverlayCorner.TOP_RIGHT.name())); }
@@ -56,11 +96,9 @@ final class TimerPreferences {
                 clamped);
     }
 
-    boolean saveDailyUsage(DailyUsage usage) {
+    void saveDailyUsage(DailyUsage usage) {
         // commit(), as in saveSession: a force-stop must not lose the daily total.
-        // The caller retries while this returns false, or a restart could
-        // renew the daily buffer.
-        return preferences.edit().putLong("daily_day", usage.day).putLong("daily_used", usage.used)
+        preferences.edit().putLong("daily_day", usage.day).putLong("daily_used", usage.used)
                 .putLong("daily_deadline", usage.deadline).commit();
     }
 
@@ -86,16 +124,15 @@ final class TimerPreferences {
         long clamped = DailyUsage.clampGraceDeadline(deadline, wall,
                 bedtime().bufferMinutes * TimerSession.MINUTE_MS);
         // Save the clamped value, or every read would grant a fresh buffer.
-        // Retry on later reads while the commit keeps failing.
-        if (clamped != stored || bedtimeClampUnsaved) {
-            bedtimeClampUnsaved = !preferences.edit().putLong("bedtime_deadline", clamped)
+        if (clamped != stored) {
+            preferences.edit().putLong("bedtime_deadline", clamped)
                     .putBoolean("bedtime_ten_minutes", true).commit();
         }
         return clamped;
     }
 
-    boolean startBedtimeGrace(int window, long deadline) {
-        return preferences.edit().putInt("bedtime_window", window).putLong("bedtime_deadline", deadline)
+    void startBedtimeGrace(int window, long deadline) {
+        preferences.edit().putInt("bedtime_window", window).putLong("bedtime_deadline", deadline)
                 .putBoolean("bedtime_ten_minutes", true).commit();
     }
 

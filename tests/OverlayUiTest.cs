@@ -38,12 +38,18 @@ internal static class OverlayUiTest
                 var close = buttons["End turn (parent PIN)"];
                 Check(minimize.Width >= 32 && minimize.Height >= 26 && close.Width >= 32,
                     "The two window controls should have generous click targets.");
-                int hides = 0, ends = 0;
+                int hides = 0, ends = 0, panels = 0;
                 overlay.HideRequested += delegate { hides++; };
                 overlay.EndTurnRequested += delegate { ends++; };
+                overlay.PanelRequested += delegate { panels++; };
                 minimize.PerformClick();
                 close.PerformClick();
                 Check(hides == 1 && ends == 1, "Minimize and close should send distinct actions.");
+                Check(panels == 0, "The window buttons must not also open the parent panel.");
+                Check(buttons.Values.All(button => button.TabStop),
+                    "Overlay buttons stay in the tab order for keyboard and screen-reader users.");
+                Check(overlay.AccessibleName.Contains("parent controls"),
+                    "The countdown itself announces that clicking it opens parent controls.");
                 Save(overlay, args[0]);
                 var area = Screen.PrimaryScreen.WorkingArea;
                 var start = overlay.Location;
@@ -310,6 +316,22 @@ internal static class OverlayUiTest
             Check(customGrace.SecondsRemaining(firstUse) == 180, "A three-minute bedtime buffer counts three minutes.");
             customGrace.SetBufferMinutes(0);
             Check(customGrace.SecondsRemaining(firstUse) == 0, "Shortening the bedtime buffer to zero ends the buffer.");
+
+            // A file where the settings folder should be makes the first save fail.
+            var blocker = Path.Combine(directory, Guid.NewGuid().ToString());
+            File.WriteAllText(blocker, "");
+            var retryPath = Path.Combine(blocker, "bedtime-grace.settings");
+            var retryGrace = new BedtimeGrace(retryPath);
+            bool firstSaveFailed = false;
+            try { retryGrace.Start(key, firstUse); }
+            catch (IOException) { firstSaveFailed = true; }
+            File.Delete(blocker);
+            retryGrace.Start(key, firstUse.AddMinutes(1));
+            Check(firstSaveFailed && File.Exists(retryPath)
+                && new BedtimeGrace(retryPath).SecondsRemaining(firstUse.AddMinutes(1)) == 540,
+                "A bedtime deadline that failed to save is saved on a later tick, so a restart keeps it.");
+            File.Delete(retryPath);
+            Directory.Delete(blocker);
         }
         finally
         {

@@ -11,11 +11,28 @@ assert.equal(watchSite("https://www.youtube.com/"), "youtube");
 assert.equal(watchSite("https://www.youtube.com/feed/subscriptions"), "youtube");
 assert.equal(watchSite("https://www.youtube.com/results?search_query=example"), "youtube");
 assert.equal(watchSite("https://studio.youtube.com/"), "");
-assert.equal(watchSite("https://music.youtube.com/watch?v=abc"), "");
-assert.equal(watchSite("https://tv.youtube.com/watch?v=abc"), "");
+assert.equal(watchSite("https://music.youtube.com/watch?v=abc"), "youtube");
+assert.equal(watchSite("https://tv.youtube.com/watch?v=abc"), "youtube");
 assert.equal(watchSite("https://www.youtubekids.com/watch?v=abc"), "youtube-kids");
 assert.equal(watchSite("https://www.netflix.com/watch/123"), "netflix");
 assert.equal(watchSite("https://www.netflix.com/browse"), "");
+assert.equal(watchSite("https://www.disneyplus.com/video/1234abcd-5678-90ab-cdef-1234567890ab"), "disney-plus");
+assert.equal(watchSite("https://www.disneyplus.com/play/1234abcd-5678-90ab-cdef-1234567890ab"), "disney-plus");
+assert.equal(watchSite("https://www.disneyplus.com/browse/entity-1234"), "", "Disney+ browsing and trailers do not count");
+assert.equal(watchSite("https://disneyplus.com.example.com/video/123"), "");
+assert.equal(watchSite("https://www.disneyplus.com/en-gb/video/1234abcd"), "disney-plus");
+assert.equal(watchSite("https://www.primevideo.com/detail/0ABC123/ref=atv_dp"), "prime-video");
+assert.equal(watchSite("https://www.primevideo.com/storefront"), "", "Prime Video browsing does not count");
+assert.equal(watchSite("https://www.amazon.com/gp/video/detail/B0123"), "",
+  "The amazon.* shops are not matched; Prime Video there is not counted");
+assert.equal(watchSite("https://www.twitch.tv/somechannel"), "twitch");
+assert.equal(watchSite("https://www.twitch.tv/videos/123456"), "twitch");
+assert.equal(watchSite("https://www.twitch.tv/somechannel/clip/FunnyClipSlug"), "twitch");
+assert.equal(watchSite("https://clips.twitch.tv/FunnyClipSlug"), "twitch");
+assert.equal(watchSite("https://www.twitch.tv/"), "", "The Twitch home page's featured stream does not count");
+assert.equal(watchSite("https://www.twitch.tv/directory"), "", "Twitch directory previews do not count");
+assert.equal(watchSite("https://www.twitch.tv/settings/profile"), "");
+assert.equal(watchSite("https://twitch.tv.example.com/somechannel"), "");
 assert.equal(watchSite("https://meet.google.com/abc"), "");
 assert.equal(watchSite("https://youtube.com.example.com/watch?v=abc"), "");
 assert.equal(isAdvancing({ paused: false, readyState: 4, videoWidth: 720 }, { advancedAt: 1000 }, 1500), true);
@@ -121,7 +138,9 @@ async function workerTest() {
   const kids = { id: 9, url: "https://www.youtubekids.com/watch?v=abc", active: false };
   const netflix = { id: 10, url: "https://www.netflix.com/watch/123", active: false };
   const feed = { id: 11, url: "https://www.youtube.com/", active: true };
-  const tabs = new Map([youtube, meet, kids, netflix, feed].map(tab => [tab.id, tab]));
+  const disney = { id: 12, url: "https://www.disneyplus.com/video/1234abcd", active: false };
+  const music = { id: 13, url: "https://music.youtube.com/watch?v=abc", active: false };
+  const tabs = new Map([youtube, meet, kids, netflix, feed, disney, music].map(tab => [tab.id, tab]));
   let now = 1000;
   const context = vm.createContext({
     URL,
@@ -156,6 +175,10 @@ async function workerTest() {
   assert.deepEqual(heartbeats.map(message => ({ ...message })), [{ type: "heartbeat" }], "Worker start should send one site-less heartbeat");
   const manifest = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8"));
   assert.deepEqual(manifest.permissions, ["nativeMessaging", "alarms"]);
+  for (const host of ["disneyplus.com", "primevideo.com", "twitch.tv"]) {
+    assert.ok(manifest.host_permissions.includes("https://*." + host + "/*"), host + " host permission");
+    assert.ok(manifest.content_scripts[0].matches.includes("https://*." + host + "/*"), host + " content script");
+  }
   await update("alarm", { name: "other" });
   assert.equal(heartbeats.length, 1, "Unrelated alarms must not send a heartbeat");
   await update("alarm", { name: "heartbeat" });
@@ -184,6 +207,15 @@ async function workerTest() {
   assert.equal(sent.at(-1).length, 0);
   await update("message", playing, { tab: netflix, frameId: 0 });
   assert.deepEqual(sites(), ["netflix"]);
+  await update("message", { type: "playback", playing: true, language: "he" }, { tab: disney, frameId: 0 });
+  assert.deepEqual(sites(), ["disney-plus", "netflix"], "Disney+ playback reports with its language, like YouTube");
+  await update("message", { type: "playback", playing: false }, { tab: netflix, frameId: 0 });
+  await update("message", playing, { tab: music, frameId: 0 });
+  assert.deepEqual(sites(), ["disney-plus", "youtube"], "YouTube Music counts as YouTube");
+  await update("message", { type: "playback", playing: false }, { tab: disney, frameId: 0 });
+  await update("message", { type: "playback", playing: false }, { tab: music, frameId: 0 });
+  await update("message", playing, { tab: netflix, frameId: 0 });
+  assert.deepEqual(sites(), ["netflix"]);
   now += 30000;
   await update("alarm", { name: "heartbeat" });
   assert.deepEqual(sites(), ["netflix"], "A heartbeat during playback must not clear the counted site");
@@ -192,7 +224,7 @@ async function workerTest() {
   assert.equal(sent.at(-1).length, 0);
 }
 
-hiddenContentTest().then(workerTest).then(() => console.log("PASSED: YouTube inline playback, idle thumbnails, foreground and background playback, pause, call exclusion, expiry, language detection, and extension heartbeat."), error => {
+hiddenContentTest().then(workerTest).then(() => console.log("PASSED: YouTube (incl. Music/TV) inline playback, idle thumbnails, foreground and background playback, pause, call exclusion, Netflix/Disney+/Prime Video/Twitch sites, expiry, language detection, and extension heartbeat."), error => {
   console.error(error);
   process.exitCode = 1;
 });

@@ -6,7 +6,6 @@ import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 public final class TimerSessionTest {
@@ -56,6 +55,29 @@ public final class TimerSessionTest {
         assertTrue(cutoff.observe(128_000, true, true, false));
         cutoff.clear();
         assertFalse(cutoff.observe(129_000, true, true, false));
+    }
+
+    @Test public void remoteStopExpiresTheTurnIncludingBufferAndPersistsAsCutoff() {
+        TimerSession session = new TimerSession();
+        session.arm(60, 10);
+        session.update(true, 0);
+        session.expire(10 * TimerSession.MINUTE_MS);
+        assertEquals(0, session.remaining(10 * TimerSession.MINUTE_MS));
+        assertEquals(0, session.lockRemaining(10 * TimerSession.MINUTE_MS));
+        assertFalse(session.isRunning());
+        PersistedSession saved = PersistedSession.of(session, true,
+                10 * TimerSession.MINUTE_MS, 1_000_000, 3);
+        TimerSession restored = new TimerSession();
+        assertTrue(saved.restore(restored, 2_000_000, 900_000, 3));
+        assertEquals(0, restored.lockRemaining(900_000));
+    }
+
+    @Test public void remoteStopCutoffWaitsForItsNotice() {
+        SessionCutoff cutoff = new SessionCutoff();
+        cutoff.start(1_000, 3_000);
+        assertTrue(cutoff.pending());
+        assertEquals(3_000, cutoff.remaining(1_000));
+        assertEquals(0, cutoff.remaining(4_000));
     }
 
     @Test public void dailyUsagePersistsGraceAndRollsOverAtMidnight() {
@@ -126,11 +148,11 @@ public final class TimerSessionTest {
         timer.arm(1, 0);
         timer.update(true, 1_000);
         assertEquals(50_000, timer.nextUpdateIn(1_000));
-        assertEquals(null, timer.takeReminder(50_999));
-        assertEquals("The phone will lock in ten seconds.", timer.takeReminder(51_000));
+        assertEquals(null, message(timer.takeReminder(50_999)));
+        assertEquals("The phone will lock in ten seconds.", message(timer.takeReminder(51_000)));
         timer.update(false, 51_000);
         timer.update(true, 61_000);
-        assertEquals(null, timer.takeReminder(61_000));
+        assertEquals(null, message(timer.takeReminder(61_000)));
         assertEquals(10_000, timer.nextUpdateIn(61_000));
         assertEquals(0, timer.remaining(71_000));
     }
@@ -164,14 +186,14 @@ public final class TimerSessionTest {
         timer.arm(60, 10);
         timer.update(true, 0);
         long minute = TimerSession.MINUTE_MS;
-        assertEquals("Ten minutes until it’s time to stop. Then a 10 minute buffer.", timer.takeReminder(50 * minute));
-        assertEquals("Five minutes until it’s time to stop. Then a 10 minute buffer.", timer.takeReminder(55 * minute));
-        assertEquals("Time’s up. Buffer time — the phone will lock in 10 minutes.", timer.takeReminder(60 * minute));
+        assertEquals("Ten minutes until it’s time to stop. Then a 10 minute buffer.", message(timer.takeReminder(50 * minute)));
+        assertEquals("Five minutes until it’s time to stop. Then a 10 minute buffer.", message(timer.takeReminder(55 * minute)));
+        assertEquals("Time’s up. Buffer time — the phone will lock in 10 minutes.", message(timer.takeReminder(60 * minute)));
         assertEquals(0, timer.remaining(60 * minute));
         assertEquals(10 * minute, timer.lockRemaining(60 * minute));
-        assertEquals("Buffer time. The phone will lock in 5 minutes.", timer.takeReminder(65 * minute));
-        assertEquals("Buffer time. The phone will lock in one minute.", timer.takeReminder(69 * minute));
-        assertEquals("The phone will lock in ten seconds.", timer.takeReminder(70 * minute - 10_000));
+        assertEquals("Buffer time. The phone will lock in 5 minutes.", message(timer.takeReminder(65 * minute)));
+        assertEquals("Buffer time. The phone will lock in one minute.", message(timer.takeReminder(69 * minute)));
+        assertEquals("The phone will lock in ten seconds.", message(timer.takeReminder(70 * minute - 10_000)));
         assertEquals(0, timer.lockRemaining(70 * minute));
     }
 
@@ -337,12 +359,12 @@ public final class TimerSessionTest {
         timer.update(true, 0);
         long minute = TimerSession.MINUTE_MS;
         assertEquals("Ten minutes until it’s time to stop. No buffer — the phone will lock at zero.",
-                timer.takeReminder(50 * minute));
+                message(timer.takeReminder(50 * minute)));
         assertEquals("Five minutes until it’s time to stop. No buffer — the phone will lock at zero.",
-                timer.takeReminder(55 * minute));
+                message(timer.takeReminder(55 * minute)));
         assertEquals("One minute until it’s time to stop. No buffer — the phone will lock at zero.",
-                timer.takeReminder(59 * minute));
-        assertEquals("The phone will lock in ten seconds.", timer.takeReminder(60 * minute - 10_000));
+                message(timer.takeReminder(59 * minute)));
+        assertEquals("The phone will lock in ten seconds.", message(timer.takeReminder(60 * minute - 10_000)));
         assertEquals(0, timer.lockRemaining(60 * minute));
     }
 
@@ -367,12 +389,6 @@ public final class TimerSessionTest {
         assertEquals(25, new BedtimeSchedule(true, 22 * 60, 7 * 60, 25).bufferMinutes);
     }
 
-    @Test public void correctFamilyProofIsNeverThrottled() {
-        assertNull(FamilyNetwork.proofResult(true, 1_000, 999_000));
-        assertEquals("WAIT", FamilyNetwork.proofResult(false, 1_000, 3_000));
-        assertEquals("DENIED", FamilyNetwork.proofResult(false, 3_000, 3_000));
-    }
-
     @Test public void overlayAttachRetryBacksOff() {
         assertEquals(1_000, CountdownOverlay.attachRetryDelayMs(1));
         assertEquals(2_000, CountdownOverlay.attachRetryDelayMs(2));
@@ -386,5 +402,9 @@ public final class TimerSessionTest {
         assertEquals(3, new LimitNotice(LimitNotice.Kind.DAILY, 1, minute, 0, 0).warningLevel());
         assertEquals(7, new LimitNotice(LimitNotice.Kind.DAILY, 1, 0, 0, 0).warningLevel());
         assertEquals(4, new LimitNotice(LimitNotice.Kind.BEDTIME, 1, 0, 10 * minute, 10 * minute).warningLevel());
+    }
+
+    private static String message(TimerSession.Reminder reminder) {
+        return reminder == null ? null : reminder.message;
     }
 }

@@ -61,7 +61,7 @@ Give the child a separate standard (non-administrator) Windows account, keep the
 2. Open **Screen Session Timer.exe** from the top level of the extracted folder and set a parent PIN. **Update Screen Session Timer.exe** is next to it. If Explorer hides file extensions, both appear as **Application** files. Look for the blue stopwatch in the Windows tray, including under the **^** overflow menu.
 3. For Roblox, use the blue **Roblox - Windows** app from the Microsoft Store. Join an experience and look for **Loading**, followed by the countdown after the 30-second grace period. [Roblox’s guide](https://en.help.roblox.com/hc/en-us/articles/40842585714196-Get-the-New-and-Improved-Roblox-App-in-the-Microsoft-Store)
 
-The download is an unsigned Windows build. The source build instructions are below. To launch the timer at sign-in, select **Start with Windows** in its control panel. On a PC that already has an earlier build running, exit that build from its control panel before opening the new one.
+The download is an unsigned Windows build. The source build instructions are below. **Start with Windows** is on by default for new installs, so the timer launches at sign-in; existing installs keep their current setting. Change it in the control panel. On a PC that already has an earlier build running, exit that build from its control panel before opening the new one.
 
 #### Set up Chrome playback
 
@@ -71,7 +71,9 @@ The download is an unsigned Windows build. The source build instructions are bel
 
 Run setup under the Windows account that will use the timer. If you move the extracted folder, run Chrome setup again and load the extension from the new path.
 
-> **What doesn't count on Windows:** other browsers; another Chrome profile, an Incognito window, or a Guest profile; playback while the extension is disabled or removed; native or downloaded apps and downloaded videos, such as the YouTube or Netflix Windows apps; and `music.youtube.com` or `tv.youtube.com`. Only `youtube.com` (including `www` and `m`), YouTube Kids watch pages, and Netflix watch pages in the profile with the extension count.
+Chrome playback counted: YouTube (including Music and TV), YouTube Kids, Netflix, Disney+, Prime Video (`primevideo.com` only, not the `amazon.*` shops) and Twitch, in the profile with the extension. Only playback pages count, not browsing. Reload the extension after updating; Chrome may ask to approve the new sites.
+
+> **What doesn't count on Windows:** other browsers; another Chrome profile, an Incognito window, or a Guest profile; playback while the extension is disabled or removed; and native or downloaded apps and downloaded videos, such as the YouTube or Netflix Windows apps.
 
 Chrome's `ExtensionInstallForcelist` policy can force-install an extension and stop it being disabled, but only one published to the Chrome Web Store or self-hosted as a CRX with an update URL. It cannot force-install the unpacked folder above, so check from time to time that the extension is still enabled in the child's profile.
 
@@ -89,7 +91,7 @@ Your PIN, limits, daily total, overlay position, and sound preferences are saved
 
 ### Use the timer
 
-Left-click or right-click the tray icon to open its menu. It groups overlay and sound controls above a divider. Below it, **Parent control panel** carries a padlock: enter the parent PIN once and every parent control is in that one panel, with no further PIN prompts until you close it.
+Hover the tray icon for time left this session, today, and bedtime; the same status is at the top of the parent control panel. Clicking the countdown opens the parent control panel (PIN required). Left-click or right-click the tray icon to open its menu. It groups overlay and sound controls above a divider. Below it, **Parent control panel** carries a padlock: enter the parent PIN once and every parent control is in that one panel, with no further PIN prompts until you close it.
 
 | To do this | Use this control |
 | --- | --- |
@@ -100,7 +102,8 @@ Left-click or right-click the tray icon to open its menu. It groups overlay and 
 | Hear warnings | Select **Sounds → Speak reminders** in the tray. Windows reads each reminder aloud using the installed system voice. |
 | Disable the timer | Select **Disable timer** in the control panel. Select **Enable timer now** to turn it back on early. |
 | Let a language not count | **Free languages** in the control panel. Enable it, start typing a language name or code (such as Hebrew or `he`), and choose a suggestion for each language. Chrome videos detected in those languages do not count against the session or daily limits. Bedtime still applies to them. |
-| Move or hide the overlay | Use an edge arrow to move it. Use **−** to hide it until the next warning, or use the tray’s five-minute hide. **Show overlay now** brings it back. The timer keeps counting while hidden. |
+| Move or hide the overlay | Use an edge arrow to move it. Use **−** to hide it until the next warning, or use the tray’s five-minute hide. **Show overlay now** brings it back. **Show countdown over tracked apps** in the control panel hides the countdown permanently; warnings still sound and limits still apply. The timer keeps counting while hidden. |
+| Check the cutoff quickly | **Run one-minute test…** in the control panel starts a temporary one-minute session with no buffer (the computer really sleeps if something is still playing). The previous turn is restored afterwards — on wake and unlock, by stopping the test in the panel, or automatically after ten minutes. |
 | See how time was used | **View logs** in the control panel. Copy or clear the log there. |
 | Hand off to another child | Use **×** and enter the parent PIN, or **End turn** in the control panel. The timer waits for the next activity and starts a fresh turn. **Exit timer** in the control panel closes the program. |
 
@@ -112,7 +115,7 @@ After Time’s up, the visible overlay gives a gentle border pulse every few sec
 
 Free languages are off until a parent enables them and picks at least one language in the control panel picker (type a name or code, then choose a suggestion; selected languages can be removed there too). The Chrome extension reports each playing video's detected language. On YouTube it reads the caption track metadata for the video that is playing (the auto-generated captions give the spoken language), fetching the video's watch page when you have clicked through from another video. Otherwise it uses the title, for languages with a distinctive script such as Hebrew. Subtitles and on-screen captions are not used, because they can be switched to another language without the video being in it, so a Netflix show usually counts. Free-language videos still count as watching at bedtime, so the bedtime buffer and sleep apply to them. If the language cannot be detected, the video counts as usual, and if any playing video is not in a free language, the timer counts. Roblox has no language signal, so it always counts. On Android the timer only knows which app is in the foreground, not the language of a video inside it, so free languages do not apply there; **Parent controls → Free languages** explains this on the device.
 
-A five-minute break resets the session. Roblox and Chrome share the countdown, and simultaneous activity counts once. YouTube’s inline player counts when it plays an actual video. YouTube Kids and Netflix are covered on their watch pages. Playback still counts in a background tab. Pause or close the video to take a break.
+A five-minute break resets the session. Roblox and Chrome share the countdown, and simultaneous activity counts once. YouTube’s inline player counts when it plays an actual video. YouTube Kids, Netflix, Disney+, Prime Video and Twitch are covered on their playback pages. Playback still counts in a background tab. Pause or close the video to take a break.
 
 ### Limits and privacy
 
@@ -171,13 +174,15 @@ Choose **Disable timer** under **Parent controls** to suspend tracking. While di
 
 Android asks for the phone’s screen-lock credential once when opening **Parent controls**; after each setting it returns there without asking again, until you choose **Close parent controls**. A secure screen lock (PIN, pattern, or password, not swipe or none) is required to change the limits, bedtime schedule, or timer pause, and that credential must be parent-only: if the child knows the device PIN, or their fingerprint or face is enrolled, they can open **Parent controls** and change the limits themselves. As on Windows, this is a deterrent rather than enforcement against a child who can reach Android Settings and turn off the app's permissions or uninstall it. In **Limits and countdown**, set the session time and the buffer after it (0 for no buffer). **Bedtime schedule** and **Daily limit** each have their own buffer setting. Changes apply immediately, including time already used in the current turn. Use **Set time remaining** to give the current turn a different amount of time. **Start new turn** starts over with your defaults.
 
-For direct APK installs, open **Parent controls → Automatic updates → Turn on**. When Android opens its settings, allow installs from Screen Session Timer. The app checks GitHub in the background, verifies the APK, and attempts to install it. If Android needs approval, tap the update notification or **Approve app update** on the main screen. Android controls when scheduled checks run and when install confirmation is required. [Android installer rules](https://developer.android.com/reference/android/content/pm/PackageInstaller.SessionParams#setRequireUserAction(int))
+**Parent controls → Timer health** shows whether usage access, the accessibility service and timer notifications are still on, with fix steps, and records if any of them is turned off or the timer last stopped without a clean shutdown (restart, update, force-stop or crash) until a parent marks it seen. The main screen also flags anything currently off.
 
-Turn on **Speak reminders** on the main screen to read warnings aloud using an installed English text-to-speech voice. Speech is off initially. Use **Choose additional apps** for games Android does not identify automatically.
+For direct APK installs, open **Parent controls → Automatic updates → Turn on**. When Android opens its settings, allow installs from Screen Session Timer. The app checks GitHub in the background, verifies the APK, and attempts to install it. If Android needs approval, tap the update notification or **Approve app update** on the main screen. Android controls when scheduled checks run and when install confirmation is required. A parent can also check once at any time with **Parent controls → Check for updates now**, whether or not automatic updates are on; the check waits until the current turn ends, and Android may still ask for install approval. [Android installer rules](https://developer.android.com/reference/android/content/pm/PackageInstaller.SessionParams#setRequireUserAction(int))
+
+Turn on **Speak reminders** on the main screen to read warnings aloud using an installed English text-to-speech voice, preferring one for the device's region (the reminders are in English, so other voices are not used). Speech is off initially. **Alert sounds** next to it chooses when reminders chime instead: **Off**, **Key moments** (Time's up and the final ten seconds, the default on new installs, matching Windows) or **All reminders** (every reminder, as before; installs updated from an earlier version keep this); a spoken reminder replaces the chime, and chimes use the notification sound so silent mode and Do Not Disturb still apply. **Play a click on move** adds a click when the countdown moves corners. Use **Choose additional apps** for games Android does not identify automatically.
 
 Swipe the small countdown left, right, up, down, or diagonally to move it to another corner. A drag into the middle sends it to the opposite corner. The timer remembers its position. Tap the countdown for **Parent controls**, and use Back to return to the game or video. To hide the overlay, turn off **Show countdown over tracked apps** under **Limits and countdown**. The timer stays available in the notification shade.
 
-Swipe the countdown outward toward its screen edge to hide it for five minutes or until the next warning, whichever comes first. To bring it back early, swipe down and tap **Show overlay now** on the countdown notification. Expand the notification if needed. Time keeps counting while the overlay is hidden.
+With TalkBack, focus the countdown and use its accessibility actions to move it to another corner or hide it for five minutes instead of swiping. Swipe the countdown outward toward its screen edge to hide it for five minutes or until the next warning, whichever comes first. To bring it back early, swipe down and tap **Show overlay now** on the countdown notification. Expand the notification if needed. Time keeps counting while the overlay is hidden.
 
 ### If Android blocks Accessibility setup
 

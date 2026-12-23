@@ -47,7 +47,9 @@ public final class TimerService extends AccessibilityService {
 
     private static final String STATUS_CHANNEL = "timer_status";
     private static final String WARNING_CHANNEL = "timer_warnings";
-    private static final String SPOKEN_WARNING_CHANNEL = "spoken_timer_warnings";
+    // Channel id kept from when it only silenced spoken reminders, so existing
+    // per-channel settings on the device carry over.
+    private static final String SILENT_WARNING_CHANNEL = "spoken_timer_warnings";
     private static final int STATUS_NOTIFICATION = 1;
     private static final int WARNING_NOTIFICATION = 2;
     private static final long FOREGROUND_POLL_MS = 1_000;
@@ -63,6 +65,10 @@ public final class TimerService extends AccessibilityService {
     private final SessionCutoff sessionCutoff = new SessionCutoff();
     private final BroadcastReceiver display = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
+            String action = intent.getAction();
+            if (Intent.ACTION_SCREEN_OFF.equals(action)) log("Screen off");
+            else if (Intent.ACTION_SCREEN_ON.equals(action)) log("Screen on");
+            else if (Intent.ACTION_USER_PRESENT.equals(action)) log("Phone unlocked");
             refresh();
         }
     };
@@ -77,14 +83,15 @@ public final class TimerService extends AccessibilityService {
     private KeyguardManager keyguard;
     private ForegroundApp foreground;
     private boolean cutoffWarningShown;
+    // A parent stopped this device from another family device: lock even
+    // though no tracked app is in the foreground, and say so.
+    private boolean remoteStop;
     private final EnumMap<LimitNotice.Kind, LimitNotice> limitWarnings = new EnumMap<>(LimitNotice.Kind.class);
     private boolean showingOtherLimit;
     private long cutoffRetryAt;
     private boolean previousActive;
     private LimitNotice.Kind reentryGraceKind;
     private long reentryGraceWindow;
-    private int bedtimeGraceUnsavedWindow;
-    private long bedtimeGraceUnsavedDeadline;
     private long notifiedDeadline = -1;
     private long notifiedRemaining = -1;
     private Countdown notifiedCountdown;
@@ -93,9 +100,21 @@ public final class TimerService extends AccessibilityService {
     private boolean persistedCutoff;
     private long lastSampleWall;
     private long lastSampleElapsed;
+    private Boolean lastUsageAccess;
+    private Boolean lastNotificationsEnabled;
     private volatile FamilyNetwork.Link familyLink;
     private FamilyNetwork familyNetwork;
     private final Runnable retryFamily = () -> configureFamily(familyLink);
+    // Usage-log transition state: log changes, never per-second ticks.
+    private final Set<String> loggedTrackedApps = new HashSet<>();
+    private final Set<String> loggedLimitBuffers = new HashSet<>();
+    private boolean loggedRunning;
+    private boolean loggedBuffer;
+    private boolean loggedDisabled;
+    private boolean loggedUsageAccessLost;
+    private boolean trackedAppsSeeded;
+
+    private void log(String message) { UsageLog.append(this, message); }
 
     static TimerService connected() {
         return connected;
@@ -116,10 +135,14 @@ public final class TimerService extends AccessibilityService {
                 "Countdown", NotificationManager.IMPORTANCE_LOW));
         notifications.createNotificationChannel(new NotificationChannel(WARNING_CHANNEL,
                 "Time warnings", NotificationManager.IMPORTANCE_HIGH));
-        NotificationChannel spokenChannel = new NotificationChannel(SPOKEN_WARNING_CHANNEL,
-                "Spoken time warnings", NotificationManager.IMPORTANCE_HIGH);
-        spokenChannel.setSound(null, null);
-        notifications.createNotificationChannel(spokenChannel);
+        // Reminders that are spoken, or that the alert-sound setting keeps
+        // quiet, still show as a heads-up warning, just without a chime. The
+        // sounding channel keeps the system notification sound, so silent
+        // mode, Do Not Disturb and the channel's own settings all apply.
+        NotificationChannel silentChannel = new NotificationChannel(SILENT_WARNING_CHANNEL,
+                "Silent time warnings", NotificationManager.IMPORTANCE_HIGH);
+        silentChannel.setSound(null, null);
+        notifications.createNotificationChannel(silentChannel);
 
         IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
         filter.addAction(Intent.ACTION_SCREEN_ON);
@@ -131,7 +154,20 @@ public final class TimerService extends AccessibilityService {
         } else {
             registerReceiver(display, filter);
         }
+        if (preferences.serviceRunning()) {
+            preferences.recordHealthEvent("The timer service last stopped without a clean "
+                    + "shutdown (device restart, app update, force-stop or crash).");
+        }
+        preferences.setServiceRunning(true);
+        lastUsageAccess = ForegroundApp.hasAccess(this);
+        lastNotificationsEnabled = notifications.areNotificationsEnabled();
         connected = this;
+        try {
+            log("Timer service started (version "
+                    + getPackageManager().getPackageInfo(getPackageName(), 0).versionName + ")");
+        } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {
+            log("Timer service started");
+        }
         restoreSession();
         familySettingsChanged();
         refresh();
@@ -201,7 +237,14 @@ public final class TimerService extends AccessibilityService {
 
     private void disconnect() {
         if (connected != this) return;
+        log("Timer service stopped");
         connected = null;
+        // A clean disconnect (parent turning Accessibility off) clears the
+        // marker; a kill or force-stop never reaches here, which is exactly
+        // what the next start reports in Parent controls → Timer health.
+        preferences.setServiceRunning(false);
+        lastUsageAccess = null;
+        lastNotificationsEnabled = null;
         configureFamily(null);
         handler.removeCallbacks(updateTimer);
         if (dailyUsage.isDirty()) preferences.saveDailyUsage(dailyUsage);
@@ -227,6 +270,9 @@ public final class TimerService extends AccessibilityService {
     private void beginSession(boolean test) {
         if (preferences.spoken()) spoken.prepare();
         session.arm(test ? 1 : preferences.soft(), test ? 0 : preferences.sessionBuffer());
+        loggedBuffer = false;
+        log(test ? "One-minute test session started"
+                : "Session started: " + preferences.soft() + " minutes + " + preferences.sessionBuffer() + " buffer");
         persistSession(true);
     }
 
@@ -239,6 +285,9 @@ public final class TimerService extends AccessibilityService {
             cutoffWarningShown = false;
         }
         persistedCutoff = sessionCutoff.pending();
+        if (session.isArmed()) log(sessionCutoff.pending()
+                ? "Restored an expired turn after restart"
+                : "Restored the current turn after restart: " + TimerSession.format(session.remaining(now)) + " remaining");
         // The first refresh re-saves with fresh timestamps, so a second restart
         // measures downtime from here, not from before this restore.
         lastSessionSaveAt = -5_000;
@@ -288,7 +337,8 @@ public final class TimerService extends AccessibilityService {
             familyNetwork = null;
             if (link == null) return;
             try {
-                familyNetwork = new FamilyNetwork(link, minutes -> applyFamilyTime(link, minutes), () -> readFamilyStatus(link));
+                familyNetwork = new FamilyNetwork(link, minutes -> applyFamilyTime(link, minutes),
+                        () -> readFamilyStatus(link), () -> applyFamilyStop(link));
             } catch (Exception error) {
                 android.util.Log.w("ScreenSessionTimer", "Family network unavailable", error);
                 handler.post(() -> {
@@ -323,6 +373,46 @@ public final class TimerService extends AccessibilityService {
             if (connected != this || familyLink != link || !session.isArmed() || !preferences.watchLimit()
                     || TimerPreferences.isDisabled(preferences.disabledUntil(), System.currentTimeMillis())) return "NO_TURN";
             updateRemaining(minutes);
+            log("Time remaining set from another device to " + minutes + " minutes");
+            handler.post(updateTimer);
+            return "APPLIED";
+        });
+        handler.post(task);
+        try { return task.get(2200, TimeUnit.MILLISECONDS); }
+        catch (InterruptedException stopped) {
+            task.cancel(false);
+            Thread.currentThread().interrupt();
+            return "UNAVAILABLE";
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException unavailable) {
+            task.cancel(false);
+            return "UNAVAILABLE";
+        }
+    }
+
+    /**
+     * Immediate cutoff from another family device, authorised by the same
+     * family passphrase proof as setting time. The current turn (if any)
+     * expires at once, buffer included, and the phone locks after a few
+     * seconds' notice even if no tracked app is in the foreground. An idle
+     * or disabled device simply locks once and stays idle or disabled.
+     * Nothing is queued: an unreachable device never receives a stale stop.
+     */
+    private String applyFamilyStop(FamilyNetwork.Link link) {
+        FutureTask<String> task = new FutureTask<>(() -> {
+            if (connected != this || familyLink != link) return "UNAVAILABLE";
+            long now = SystemClock.elapsedRealtime();
+            boolean hadTurn = session.isArmed() && preferences.watchLimit()
+                    && !TimerPreferences.isDisabled(preferences.disabledUntil(), System.currentTimeMillis());
+            if (hadTurn) session.expire(now);
+            sessionCutoff.start(now, 3_000);
+            remoteStop = true;
+            cutoffWarningShown = true;
+            if (preferences.spoken()) spoken.prepare();
+            postReminder("Stopped by a parent. The phone will lock now.", ReminderKind.TIME_UP);
+            persistSession(true);
+            log(hadTurn
+                    ? "Parent stopped this device from another family device. Turn expired; locking now."
+                    : "Parent stopped this device from another family device. Locking now.");
             handler.post(updateTimer);
             return "APPLIED";
         });
@@ -343,7 +433,7 @@ public final class TimerService extends AccessibilityService {
             long now = SystemClock.elapsedRealtime();
             spoken.stop();
             session.applyLimits(preferences.soft(), preferences.sessionBuffer(), now);
-            if (session.lockRemaining(now) > 0) sessionCutoff.clear();
+            if (session.lockRemaining(now) > 0) { sessionCutoff.clear(); remoteStop = false; }
             persistSession(true);
         }
         settingsChanged();
@@ -352,6 +442,7 @@ public final class TimerService extends AccessibilityService {
     void setRemaining(int minutes) {
         if (!session.isArmed()) return;
         updateRemaining(minutes);
+        log("Parent set remaining time to " + minutes + " minutes");
         refresh();
     }
 
@@ -359,12 +450,13 @@ public final class TimerService extends AccessibilityService {
         spoken.stop();
         long now = SystemClock.elapsedRealtime();
         session.setRemaining(minutes, now);
-        if (session.lockRemaining(now) > 0) sessionCutoff.clear();
+        if (session.lockRemaining(now) > 0) { sessionCutoff.clear(); remoteStop = false; }
         persistSession(true);
         overlay.restore();
     }
 
     void stop() {
+        log("Parent ended the session");
         resetForNextApp();
         refresh();
     }
@@ -378,6 +470,7 @@ public final class TimerService extends AccessibilityService {
     private void clearSession() {
         session.stop();
         sessionCutoff.clear();
+        remoteStop = false;
         cutoffWarningShown = false;
         if (preferences != null) preferences.clearSession();
         lastSessionSaveAt = -5_000;
@@ -424,12 +517,36 @@ public final class TimerService extends AccessibilityService {
     private void refreshInternal() {
         handler.removeCallbacks(updateTimer);
         if (connected != this) return;
+        checkHealthTransitions();
         long wallTime = System.currentTimeMillis();
         long now = SystemClock.elapsedRealtime();
         LocalDateTime localNow = LocalDateTime.now();
         adjustClockChange(wallTime, now, localNow);
+        if (remoteStop && sessionCutoff.pending()) {
+            boolean visible = power.isInteractive() && !keyguard.isKeyguardLocked();
+            if (sessionCutoff.observe(now, visible, keyguard.isDeviceSecure(), keyguard.isDeviceLocked())) {
+                clearSession();
+                schedulePoll(power.isInteractive(), -1);
+                return;
+            }
+            if (!visible) foreground.clearWindows();
+            boolean active = false;
+            if (visible) {
+                for (String app : foreground.read()) {
+                    if (tracked.contains(app)) { active = true; break; }
+                }
+            }
+            updateDaily(active, localNow, wallTime, now);
+            showSessionCutoff(now, power.isInteractive(), false);
+            return;
+        }
         long disabledUntil = preferences.disabledUntil();
-        if (TimerPreferences.isDisabled(disabledUntil, wallTime)) {
+        boolean disabled = TimerPreferences.isDisabled(disabledUntil, wallTime);
+        if (disabled != loggedDisabled) {
+            loggedDisabled = disabled;
+            log(disabled ? "Timer disabled by parent" : "Timer enabled");
+        }
+        if (disabled) {
             previousActive = false;
             updateDaily(false, localNow, wallTime, now);
             if (session.isArmed() || showingOtherLimit) clearSession();
@@ -443,6 +560,10 @@ public final class TimerService extends AccessibilityService {
         boolean visible = interactive && !keyguard.isKeyguardLocked();
         if (!ForegroundApp.hasAccess(this)) {
             previousActive = false;
+            if (!loggedUsageAccessLost) {
+                loggedUsageAccessLost = true;
+                log("Usage access unavailable; tracking suspended");
+            }
             updateDaily(false, localNow, wallTime, now);
             // Revoking Usage Access suspends the turn; it must not clear it, or
             // toggling the permission would hand out a fresh turn.
@@ -453,6 +574,10 @@ public final class TimerService extends AccessibilityService {
             return;
         }
 
+        if (loggedUsageAccessLost) {
+            loggedUsageAccessLost = false;
+            log("Usage access available again");
+        }
         boolean watchLimit = preferences.watchLimit();
         if (!watchLimit) {
             if (session.isArmed()) clearSession();
@@ -466,6 +591,19 @@ public final class TimerService extends AccessibilityService {
         for (String app : apps) {
             if (tracked.contains(app)) { active = true; break; }
         }
+        Set<String> trackedNow = new HashSet<>();
+        if (visible) for (String app : apps) if (tracked.contains(app)) trackedNow.add(app);
+        // Seed silently on the first refresh: the usage-event lookback would
+        // otherwise report whatever is already open as just started.
+        if (trackedAppsSeeded) {
+            for (String app : trackedNow)
+                if (!loggedTrackedApps.contains(app)) log("Tracked app started: " + tracked.label(app));
+            for (String app : loggedTrackedApps)
+                if (!trackedNow.contains(app)) log("Tracked app stopped: " + tracked.label(app));
+        }
+        trackedAppsSeeded = true;
+        loggedTrackedApps.clear();
+        loggedTrackedApps.addAll(trackedNow);
         LimitNotice daily = updateDaily(active, localNow, wallTime, now);
         LimitNotice bedtime = active ? bedtimeNotice(localNow, wallTime) : null;
         if (!active) {
@@ -473,10 +611,23 @@ public final class TimerService extends AccessibilityService {
             else if (!visible && cutoffRetryAt > 0) cutoffRetryAt = -1;
         }
         if (!sessionExpired()) {
-            if (session.breakFinished(now)) clearSession();
+            if (session.breakFinished(now)) {
+                log("Five-minute break finished; session reset");
+                clearSession();
+            }
             if (watchLimit && !session.isArmed() && active) beginSession(false);
             session.update(active, now);
         }
+        if (session.isArmed() && session.isRunning() != loggedRunning) {
+            loggedRunning = session.isRunning();
+            log(loggedRunning ? "Session counting" : "Session paused: "
+                    + TimerSession.format(session.remaining(now)) + " remaining");
+        }
+        boolean inBuffer = session.isArmed() && session.remaining(now) == 0 && session.lockRemaining(now) > 0;
+        if (inBuffer && !loggedBuffer) {
+            loggedBuffer = true;
+            log("Session buffer started — lock in " + TimerSession.format(session.lockRemaining(now)));
+        } else if (!inBuffer && session.remaining(now) > 0) loggedBuffer = false;
         long remaining = session.remaining(now);
         long lockRemaining = session.lockRemaining(now);
         LimitNotice watch = active && sessionExpired()
@@ -509,14 +660,15 @@ public final class TimerService extends AccessibilityService {
             session.update(false, now);
             cutoffWarningShown = false;
             sessionCutoff.start(now);
+            log("Session cutoff reached");
         }
         if (sessionExpired()) {
             showSessionCutoff(now, interactive, active);
             return;
         }
 
-        String reminder = session.takeReminder(now);
-        if (reminder != null) postReminder(reminder);
+        TimerSession.Reminder reminder = session.takeReminder(now);
+        if (reminder != null) postReminder(reminder.message, reminder.kind);
         if (!session.isRunning()) notifications.cancel(WARNING_NOTIFICATION);
         boolean overdue = remaining == 0;
         if (session.isRunning() && preferences.overlay()) {
@@ -528,19 +680,48 @@ public final class TimerService extends AccessibilityService {
         schedulePoll(interactive, session.nextUpdateIn(now));
     }
 
+    /**
+     * Records a permission being turned off while the service runs, once at
+     * the change, for Parent controls → Timer health. Current state is also
+     * shown live there and on the main screen, so a loss while the service
+     * was off is still visible; this only adds the "it changed" signal.
+     */
+    private void checkHealthTransitions() {
+        boolean usageAccess = ForegroundApp.hasAccess(this);
+        boolean notificationsEnabled = notifications.areNotificationsEnabled();
+        boolean usageLost = lastUsageAccess != null && TimerHealth.lost(lastUsageAccess, usageAccess);
+        boolean notificationsLost = lastNotificationsEnabled != null
+                && TimerHealth.lost(lastNotificationsEnabled, notificationsEnabled);
+        lastUsageAccess = usageAccess;
+        lastNotificationsEnabled = notificationsEnabled;
+        if (usageLost && notificationsLost)
+            preferences.recordHealthEvent("Usage access and timer notifications were turned off.");
+        else if (usageLost)
+            preferences.recordHealthEvent("Usage access was turned off.");
+        else if (notificationsLost)
+            preferences.recordHealthEvent("Timer notifications were turned off.");
+    }
+
     private void showSessionCutoff(long now, boolean interactive, boolean active) {
-        long remaining = active ? sessionCutoff.remaining(now) : 0;
-        boolean reminder = active && remaining > 0 && !cutoffWarningShown;
+        boolean visible = interactive && !keyguard.isKeyguardLocked();
+        boolean force = remoteStop && visible;
+        boolean effective = active || force;
+        long remaining = effective ? sessionCutoff.remaining(now) : 0;
+        boolean reminder = effective && remaining > 0 && !cutoffWarningShown;
         if (reminder) {
             cutoffWarningShown = true;
-            postReminder("Time’s up. Use Parent controls to start a new turn. The phone will lock if you keep watching or playing.");
+            postReminder(remoteStop ? "Stopped by a parent. The phone will lock now."
+                    : "Time’s up. Use Parent controls to start a new turn. The phone will lock if you keep watching or playing.",
+                    ReminderKind.TIME_UP);
         }
-        if (active && preferences.overlay()) {
-            overlay.show("Time’s up · " + TimerSession.format(remaining) + " to lock", true,
+        if (effective && preferences.overlay()) {
+            overlay.show((remoteStop ? "Stopped by a parent · " : "Time’s up · ")
+                    + TimerSession.format(remaining) + " to lock", true,
                     reminder, remaining <= TimerSession.WARNING_MS);
         } else overlay.hide();
         showCountdown(now, remaining, true, Countdown.SESSION_CUTOFF);
-        if (active && remaining == 0) {
+        if (effective && remaining == 0) {
+            log(remoteStop ? "Locking the phone (stopped by a parent)" : "Locking the phone (session cutoff)");
             sessionCutoff.lockRequested(now, performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN));
             cutoffWarningShown = false;
         }
@@ -566,6 +747,7 @@ public final class TimerService extends AccessibilityService {
                 long dayDelta = local.toLocalDate().toEpochDay() - LocalDateTime
                         .ofInstant(Instant.ofEpochMilli(expectedWall), ZoneId.systemDefault())
                         .toLocalDate().toEpochDay();
+                log("System clock changed by " + Math.round(delta / 1000.0) + " seconds; deadlines adjusted");
                 dailyUsage.adjustClockChange(delta, dayDelta);
                 preferences.adjustClockChange(delta);
                 foreground.resetAfterClockChange();
@@ -578,9 +760,8 @@ public final class TimerService extends AccessibilityService {
     private LimitNotice updateDaily(boolean active, LocalDateTime local, long wall, long now) {
         boolean enabled = preferences.dailyEnabled();
         LimitNotice notice = dailyUsage.update(active && enabled, local, wall, now, enabled ? preferences.dailyMinutes() : 0, preferences.dailyBuffer());
-        // Only mark saved when the commit landed; otherwise shouldSave stays
-        // true and the next poll retries instead of a restart renewing grace.
-        if (dailyUsage.shouldSave() && preferences.saveDailyUsage(dailyUsage)) {
+        if (dailyUsage.shouldSave()) {
+            preferences.saveDailyUsage(dailyUsage);
             dailyUsage.saved(now);
         }
         return notice;
@@ -600,13 +781,7 @@ public final class TimerService extends AccessibilityService {
         long deadline = preferences.bedtimeDeadline(window, wall);
         if (deadline == 0) {
             deadline = wall + bufferMs;
-            if (!preferences.startBedtimeGrace(window, deadline)) {
-                bedtimeGraceUnsavedWindow = window;
-                bedtimeGraceUnsavedDeadline = deadline;
-            }
-        } else if (bedtimeGraceUnsavedDeadline == deadline && bedtimeGraceUnsavedWindow == window
-                && preferences.startBedtimeGrace(window, deadline)) {
-            bedtimeGraceUnsavedDeadline = 0;
+            preferences.startBedtimeGrace(window, deadline);
         }
         return new LimitNotice(LimitNotice.Kind.BEDTIME, window, 0, Math.min(bufferMs, deadline - wall), bufferMs);
     }
@@ -617,6 +792,10 @@ public final class TimerService extends AccessibilityService {
                 : limit.grace ? Countdown.DAILY_LOCK : Countdown.DAILY_REMAINING;
         if (!showingOtherLimit || notifiedCountdown != kind) notifications.cancel(WARNING_NOTIFICATION);
         showingOtherLimit = true;
+        if (limit.grace && loggedLimitBuffers.add(limit.kind + ":" + limit.window))
+            log((bedtime ? "Bedtime" : "Daily limit") + (limit.buffer > 0
+                    ? " buffer started — lock in " + TimerSession.format(limit.remaining)
+                    : " reached with no buffer — lock now"));
         LimitNotice previous = limitWarnings.get(limit.kind);
         // A bedtime/daily deadline that passed in an untracked app must not
         // lock instantly on return: grant the usual ten-second warning once
@@ -645,7 +824,7 @@ public final class TimerService extends AccessibilityService {
                     : limit.remaining <= TimerSession.WARNING_MS ? " Buffer time. The phone will lock in ten seconds."
                     : " Buffer time. The phone will lock in " + duration + " if you keep playing or watching.");
             if (preferences.spoken()) spoken.prepare();
-            postReminder(reminder);
+            postReminder(reminder, ReminderKind.forLimit(limit.grace, limit.remaining, limit.warningStage()));
         }
 
         if (limit.grace && limit.remaining == 0 && cutoffRetryAt < 0) cutoffRetryAt = now + TimerSession.WARNING_MS;
@@ -660,15 +839,20 @@ public final class TimerService extends AccessibilityService {
         showCountdown(now, displayed, limit.grace, kind);
         if (limit.grace && displayed == 0) {
             cutoffRetryAt = now + TimerSession.WARNING_MS;
+            log("Locking the phone (" + (bedtime ? "bedtime" : "daily limit") + ")");
             performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN);
         }
         schedulePoll(interactive, displayed > 0 ? displayed : -1);
     }
-    private void postReminder(String reminder) {
+    private void postReminder(String reminder, ReminderKind kind) {
+        log("Warning shown: " + reminder);
+        // As on Windows, a spoken reminder replaces the chime; if speech is
+        // unavailable the alert-sound setting decides whether it chimes.
         boolean said = preferences.spoken() && spoken.speak(reminder);
+        boolean chime = !said && preferences.alertSounds().shouldPlay(kind);
         if (!notifications.areNotificationsEnabled()) return;
         try {
-            notifications.notify(WARNING_NOTIFICATION, notification(said ? SPOKEN_WARNING_CHANNEL : WARNING_CHANNEL)
+            notifications.notify(WARNING_NOTIFICATION, notification(chime ? WARNING_CHANNEL : SILENT_WARNING_CHANNEL)
                     .setContentTitle("Screen Session Timer")
                     .setContentText(reminder)
                     .setStyle(new Notification.BigTextStyle().bigText(reminder))
