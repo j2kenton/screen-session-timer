@@ -226,7 +226,26 @@ public final class AndroidUpdates {
             discard(installer, sessionId);
             throw failure;
         }
+        // Remember what is being installed, so the next check knows this release
+        // is already on the device instead of downloading it again.
+        settings(context).edit().putString("pending_asset", expected)
+                .putLong("pending_version", candidate.getLongVersionCode()).apply();
         return sessionId;
+    }
+
+    // Called once the new package is in place: if the installed version is the one
+    // we prepared, mark its release as current.
+    static void recordInstalled(Context context) {
+        SharedPreferences preferences = settings(context);
+        String pending = preferences.getString("pending_asset", "");
+        long version = preferences.getLong("pending_version", -1);
+        if (pending.isEmpty()) return;
+        try {
+            long installed = context.getPackageManager().getPackageInfo(context.getPackageName(), 0).getLongVersionCode();
+            SharedPreferences.Editor edit = preferences.edit().remove("pending_asset").remove("pending_version");
+            if (installed == version) edit.putString("current_asset", pending);
+            edit.apply();
+        } catch (PackageManager.NameNotFoundException ignored) { }
     }
 
     private static void discard(PackageInstaller installer, int sessionId) {
@@ -255,6 +274,7 @@ public final class AndroidUpdates {
     public static final class Result extends BroadcastReceiver {
         @Override public void onReceive(Context context, Intent intent) {
             if (Intent.ACTION_MY_PACKAGE_REPLACED.equals(intent.getAction())) {
+                recordInstalled(context);
                 schedule(context, false);
                 return;
             }
@@ -274,6 +294,7 @@ public final class AndroidUpdates {
                             .setContentIntent(approval).setAutoCancel(true).build());
                 }
             } else {
+                if (result == PackageInstaller.STATUS_SUCCESS) recordInstalled(context);
                 clearApproval(context);
                 if (enabled(context)) status(context, result == PackageInstaller.STATUS_SUCCESS ? "Update installed."
                         : "The update was not installed. You can check again from Automatic updates.");

@@ -744,9 +744,10 @@ internal sealed class TimerApp : ApplicationContext
                 else sessionCutoff.Unlock(clock.Elapsed.TotalSeconds);
             }, Log);
         tray.Visible = true;
-        polling.Tick += delegate { Tick(); };
+        polling.Tick += delegate { GuardedTick(); };
         polling.Start();
         Log("Timer started" + (preview ? " in preview mode" : ""));
+        foreach (string problem in SettingsProblems.Drain()) Log("Settings problem: " + problem);
     }
 
     // One parent control panel behind one PIN prompt. While it is open,
@@ -1298,6 +1299,25 @@ internal sealed class TimerApp : ApplicationContext
         return false;
     }
 
+    // An unexpected error in one tick must not reach Windows Forms' crash dialog,
+    // whose Quit button would close the timer. Log it once and keep polling.
+    private string lastTickError;
+
+    private void GuardedTick()
+    {
+        try
+        {
+            Tick();
+            lastTickError = null;
+        }
+        catch (Exception error)
+        {
+            string text = error.GetType().Name + ": " + error.Message;
+            if (text != lastTickError) Log("Unexpected error in the timer loop: " + error);
+            lastTickError = text;
+        }
+    }
+
     private void Tick()
     {
         if (!updatePromptOpen && requestUpdate.WaitOne(0))
@@ -1321,7 +1341,9 @@ internal sealed class TimerApp : ApplicationContext
         }
         double now = clock.Elapsed.TotalSeconds;
         if ((replay && now > 45) || (preview && !replay && now > 180)) { ExitThread(); return; }
-        if (RefreshTrackingDisable()) { CheckAutomaticUpdate(now, true); return; }
+        // While the timer is disabled nothing is being enforced, so restarting it
+        // for an update can't cut into a turn: let automatic updates run.
+        if (RefreshTrackingDisable()) { CheckAutomaticUpdate(now, false); return; }
 
         IntPtr window = IntPtr.Zero;
         PlayerState observed = replay ? (now < 1 ? PlayerState.Home : PlayerState.Playing) : RobloxPlayer.Observe(out window);
@@ -1357,10 +1379,13 @@ internal sealed class TimerApp : ApplicationContext
         }
         var wall = DateTimeOffset.Now;
         bool active = state == PlayerState.Playing;
+        // Roblox running in a state the timer can't read pauses the session count,
+        // but still counts for bedtime and the daily limit.
+        bool limitActive = CountsForDayLimits(state);
         // Free-language videos do not count against the session or daily limit,
         // but bedtime still applies to them.
-        bool bedtimeActive = BedtimeApplies(active, playback, screenLocked);
-        var daily = UpdateDaily(active, wall, now);
+        bool bedtimeActive = BedtimeApplies(limitActive, playback, screenLocked);
+        var daily = UpdateDaily(limitActive, wall, now);
         var bedtimeNotice = GetBedtimeNotice(bedtimeActive, wall);
         bool trackingWatchLimit = defaults.Enabled && nextTurn.CanTrack(state);
         if (trackingWatchLimit && !sessionCutoff.Pending)
@@ -1467,6 +1492,11 @@ internal sealed class TimerApp : ApplicationContext
         catch (IOException error) { Log("Could not save daily usage: " + error.Message); }
         catch (UnauthorizedAccessException error) { Log("Could not save daily usage: " + error.Message); }
         return null;
+    }
+
+    internal static bool CountsForDayLimits(PlayerState state)
+    {
+        return state == PlayerState.Playing || state == PlayerState.Unknown;
     }
 
     internal static bool BedtimeApplies(bool active, ChromePlaybackState playback, bool screenLocked)
@@ -1611,6 +1641,12 @@ internal static class Program
             if (selfTest) { Test(log); return 0; }
             if (sleepCheck) { WindowsSleep.EnablePrivilege(); Log(log, "Windows sleep privilege available"); return 0; }
 
+            // Any other unexpected error on the UI thread is logged instead of
+            // showing the Windows Forms dialog with its Quit button.
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += delegate(object sender, System.Threading.ThreadExceptionEventArgs e) {
+                Log(log, "Unexpected error: " + e.Exception);
+            };
             bool owner;
             using (var mutex = new System.Threading.Mutex(true, @"Local\RobloxTimerMvp" + (preview ? "-Preview" : ""), out owner))
             {
@@ -1665,6 +1701,9 @@ internal static class Program
         Assert(!TimerApp.BedtimeApplies(false, freeVideo, true), "A locked screen stops bedtime tracking");
         Assert(!TimerApp.BedtimeApplies(false, new ChromePlaybackState(), false), "Nothing playing, no bedtime");
         Assert(TimerApp.BedtimeApplies(true, new ChromePlaybackState(), false), "Counted activity keeps bedtime");
+        Assert(TimerApp.CountsForDayLimits(PlayerState.Unknown) && TimerApp.CountsForDayLimits(PlayerState.Playing)
+            && !TimerApp.CountsForDayLimits(PlayerState.Home) && !TimerApp.CountsForDayLimits(PlayerState.Closed),
+            "An unreadable Roblox state still counts for bedtime and the daily limit");
         timer.Update(PlayerState.Playing, 1);
         for (int second = 2; second <= 30; second++) timer.Update(PlayerState.Playing, second);
         Assert(timer.Loading && timer.Elapsed == 0 && timer.SecondsRemaining == 3600, "Loading must be free");

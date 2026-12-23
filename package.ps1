@@ -25,7 +25,8 @@ $setupSource = Join-Path $PSScriptRoot 'tools\ChromeSetup.cs'
 & $compiler /nologo /target:winexe /platform:x64 /codepage:65001 /optimize+ /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll "/win32icon:$icon" "/out:$setup" $setupSource
 if ($LASTEXITCODE -ne 0) { throw 'The portable Chrome setup failed to compile.' }
 
-$zip = Join-Path $output 'Screen Session Timer - Windows x64.zip'
+# Must match the release asset name the updater and README download.
+$zip = Join-Path $output 'Screen-Session-Timer-Windows-x64.zip'
 $files = @(
     'Screen Session Timer.exe', 'Update Screen Session Timer.exe', 'Set Up Chrome.exe', 'Start here.txt', 'LICENSE',
     'chrome/manifest.json', 'chrome/playback.js', 'chrome/content.js', 'chrome/worker.js', 'bin/ChromeTimerBridge.exe'

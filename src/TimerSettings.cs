@@ -5,6 +5,28 @@ using System.Globalization;
 using System.IO;
 using System.Windows.Forms;
 
+// Settings files that exist but can't be read fall back to the stricter choice
+// (limits on, timer enabled) and are reported here so the app can log them.
+internal static class SettingsProblems
+{
+    private static readonly List<string> pending = new List<string>();
+
+    public static void Report(string path, string fallback)
+    {
+        lock (pending) pending.Add(Path.GetFileName(path) + " could not be read, so " + fallback + ".");
+    }
+
+    public static List<string> Drain()
+    {
+        lock (pending)
+        {
+            var problems = new List<string>(pending);
+            pending.Clear();
+            return problems;
+        }
+    }
+}
+
 internal sealed class TimerDefaults
 {
     public const int MaxMinutes = 1440;
@@ -38,10 +60,11 @@ internal sealed class TimerDefaults
                     && Int32.TryParse(lines[0], out starting)
                     && Int32.TryParse(lines[1], out sleep) && Valid(starting, sleep))
                     return new TimerDefaults(starting, sleep, enabled);
+                SettingsProblems.Report(path, "the session limit is on at 60 minutes");
             }
         }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+        catch (IOException) { SettingsProblems.Report(path, "the session limit is on at 60 minutes"); }
+        catch (UnauthorizedAccessException) { SettingsProblems.Report(path, "the session limit is on at 60 minutes"); }
         return new TimerDefaults(60, 70);
     }
 
@@ -319,11 +342,18 @@ internal sealed class DailyLimitSettings
                 if (lines.Length == 2 && Boolean.TryParse(lines[0], out enabled)
                     && Int32.TryParse(lines[1], out minutes) && minutes >= 1 && minutes <= 1440)
                     return new DailyLimitSettings(enabled, minutes);
+                return Unreadable(path);
             }
         }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+        catch (IOException) { return Unreadable(path); }
+        catch (UnauthorizedAccessException) { return Unreadable(path); }
         return new DailyLimitSettings(false, DailyUsage.DefaultMinutes);
+    }
+
+    private static DailyLimitSettings Unreadable(string path)
+    {
+        SettingsProblems.Report(path, "the daily limit is on at " + DailyUsage.DefaultMinutes + " minutes");
+        return new DailyLimitSettings(true, DailyUsage.DefaultMinutes);
     }
 
     public void Save(string path)
@@ -380,11 +410,18 @@ internal sealed class BedtimeSchedule
                     && Int32.TryParse(lines[1], out start) && Int32.TryParse(lines[2], out end)
                     && start >= 0 && end >= 0 && start < 1440 && end < 1440 && start != end)
                     return new BedtimeSchedule(enabled, start, end);
+                return Unreadable(path);
             }
         }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+        catch (IOException) { return Unreadable(path); }
+        catch (UnauthorizedAccessException) { return Unreadable(path); }
         return new BedtimeSchedule(false, 22 * 60, 7 * 60);
+    }
+
+    private static BedtimeSchedule Unreadable(string path)
+    {
+        SettingsProblems.Report(path, "bedtime is on from 22:00 to 07:00");
+        return new BedtimeSchedule(true, 22 * 60, 7 * 60);
     }
 
     public void Save(string path)
@@ -422,10 +459,11 @@ internal sealed class BedtimeGrace
                     deadline = lines.Length == 2
                         ? Math.Min(DateTime.MaxValue.Ticks, savedDeadline + TimeSpan.FromMinutes(5).Ticks) : savedDeadline;
                 }
+                else SettingsProblems.Report(path, "tonight's bedtime countdown starts again");
             }
         }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+        catch (IOException) { SettingsProblems.Report(path, "tonight's bedtime countdown starts again"); }
+        catch (UnauthorizedAccessException) { SettingsProblems.Report(path, "tonight's bedtime countdown starts again"); }
     }
 
     public bool Started(int key) { return key == window; }
@@ -435,6 +473,11 @@ internal sealed class BedtimeGrace
         if (Started(key)) return;
         window = key;
         deadline = utcNow.AddSeconds(DailyUsage.GraceSeconds).Ticks;
+        Save();
+    }
+
+    private void Save()
+    {
         if (path == null) return;
         Directory.CreateDirectory(Path.GetDirectoryName(path));
         string pending = path + ".tmp";
@@ -446,6 +489,16 @@ internal sealed class BedtimeGrace
 
     public int SecondsRemaining(DateTime utcNow)
     {
+        // A deadline more than the grace length away can only come from the clock
+        // being moved. Pull it back, or the countdown would sit at 10:00.
+        long latest = utcNow.AddSeconds(DailyUsage.GraceSeconds).Ticks;
+        if (deadline > latest)
+        {
+            deadline = latest;
+            try { Save(); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
         return (int)Math.Min(DailyUsage.GraceSeconds, Math.Ceiling(Math.Max(0, deadline - utcNow.Ticks) / (double)TimeSpan.TicksPerSecond));
     }
 }
@@ -463,12 +516,14 @@ internal sealed class TrackingDisable
         try
         {
             long saved;
-            if (File.Exists(path) && Int64.TryParse(File.ReadAllText(path), NumberStyles.Integer,
+            if (!File.Exists(path)) return;
+            if (Int64.TryParse(File.ReadAllText(path), NumberStyles.Integer,
                 CultureInfo.InvariantCulture, out saved) && saved >= UntilEnabled && saved <= DateTime.MaxValue.Ticks)
                 until = saved;
+            else SettingsProblems.Report(path, "the timer is enabled");
         }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+        catch (IOException) { SettingsProblems.Report(path, "the timer is enabled"); }
+        catch (UnauthorizedAccessException) { SettingsProblems.Report(path, "the timer is enabled"); }
     }
 
     public bool IsDisabled(DateTime utcNow) { return until == UntilEnabled || until > utcNow.Ticks; }
@@ -534,10 +589,11 @@ internal sealed class FreeLanguages
                 bool enabled;
                 if (lines.Length >= 1 && Boolean.TryParse(lines[0], out enabled))
                     return new FreeLanguages(enabled, Parse(lines.Length > 1 ? lines[1] : ""));
+                SettingsProblems.Report(path, "free languages are off");
             }
         }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+        catch (IOException) { SettingsProblems.Report(path, "free languages are off"); }
+        catch (UnauthorizedAccessException) { SettingsProblems.Report(path, "free languages are off"); }
         return new FreeLanguages(false, new List<string>());
     }
 

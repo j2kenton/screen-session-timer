@@ -1,2 +1,10 @@
 /bin/
 /.vs/
+
+# Signing keys and their passwords. Never commit these.
+*.jks
+*.keystore
+*.p12
+*.pfx
+keystore.properties
+signing.properties

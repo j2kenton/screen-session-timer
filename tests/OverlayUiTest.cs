@@ -212,6 +212,21 @@ internal static class OverlayUiTest
             File.WriteAllLines(gracePath, new[] { "20250101", firstUse.AddMinutes(5).Ticks.ToString() });
             Check(new BedtimeGrace(gracePath).SecondsRemaining(firstUse.AddMinutes(6)) == 240,
                 "An existing bedtime deadline should get the new total grace without restarting it.");
+            File.WriteAllLines(gracePath, new[] { "20250101", firstUse.AddYears(1).Ticks.ToString(), "10-minute grace" });
+            var moved = new BedtimeGrace(gracePath);
+            Check(moved.SecondsRemaining(firstUse) == 600 && moved.SecondsRemaining(firstUse.AddMinutes(4)) == 360
+                && new BedtimeGrace(gracePath).SecondsRemaining(firstUse.AddMinutes(10)) == 0,
+                "A deadline saved far ahead by a moved clock is pulled back to ten minutes and keeps counting down.");
+            File.WriteAllText(schedulePath, "not a schedule");
+            File.WriteAllText(limitsPath, "garbage");
+            SettingsProblems.Drain();
+            var fallback = BedtimeSchedule.Load(schedulePath);
+            Check(fallback.Enabled && fallback.Start == 22 * 60 && fallback.End == 7 * 60 && TimerDefaults.Load(limitsPath).Enabled,
+                "Unreadable bedtime and limit files fall back to limits that are on.");
+            Check(SettingsProblems.Drain().Count == 2, "Unreadable settings files are reported for the log.");
+            File.Delete(schedulePath);
+            BedtimeSchedule.Load(schedulePath);
+            Check(SettingsProblems.Drain().Count == 0, "A missing settings file is not a problem.");
         }
         finally
         {
@@ -254,6 +269,17 @@ internal static class OverlayUiTest
             var reset = usage.Update(true, before.AddSeconds(1), 20, 1);
             Check(!reset.Grace && usage.SecondsUsed == 0.5 && reset.Remaining == 59.5,
                 "Only usage after midnight counts toward the new day.");
+            File.WriteAllLines(usagePath, new[] { "20250101", "61000", wall.UtcDateTime.AddYears(1).Ticks.ToString() });
+            usage = new DailyUsage(usagePath);
+            var pinned = usage.Update(true, wall, 30, 1);
+            var later = usage.Update(true, wall.AddMinutes(4), 31, 1);
+            Check(pinned.Grace && pinned.Remaining == 600 && later.Grace && later.Remaining == 360,
+                "A daily deadline saved far ahead by a moved clock is pulled back to ten minutes.");
+            File.WriteAllText(settingsPath, "broken");
+            SettingsProblems.Drain();
+            var fallback = DailyLimitSettings.Load(settingsPath);
+            Check(fallback.Enabled && fallback.Minutes == DailyUsage.DefaultMinutes && SettingsProblems.Drain().Count == 1,
+                "An unreadable daily limit file turns the default daily limit on and is reported.");
         }
         finally
         {

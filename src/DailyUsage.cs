@@ -65,9 +65,10 @@ internal sealed class DailyUsage
                 SecondsUsed = usage / 1000.0;
                 deadline = savedDeadline;
             }
+            else SettingsProblems.Report(path, "today's usage starts from zero");
         }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+        catch (IOException) { SettingsProblems.Report(path, "today's usage starts from zero"); }
+        catch (UnauthorizedAccessException) { SettingsProblems.Report(path, "today's usage starts from zero"); }
     }
 
     public LimitNotice Update(bool active, DateTimeOffset wall, double monotonic, int limitMinutes)
@@ -98,6 +99,12 @@ internal sealed class DailyUsage
         bool startedGrace = active && untilLimit <= 0 && deadline == 0;
         if (startedGrace)
         {
+            deadline = utc.AddSeconds(GraceSeconds).Ticks;
+            dirty = true;
+        }
+        else if (deadline > utc.AddSeconds(GraceSeconds).Ticks)
+        {
+            // Only a moved clock puts the deadline further away than the grace length.
             deadline = utc.AddSeconds(GraceSeconds).Ticks;
             dirty = true;
         }
