@@ -85,7 +85,7 @@ Your PIN, limits, daily total, overlay position, and sound preferences are saved
 
 Left-click or right-click the tray icon to open its menu. **Parent control panel** carries a padlock: enter the parent PIN once and every parent control is in that one panel, with no further PIN prompts until you close it. The panel has vertical sections — **Today** (status and quick actions), **Limits**, **What counts**, **Warnings & display**, **Family**, **Setup & health** and **Admin** — in the same order on Windows and Android.
 
-![Mockup of the reorganised Windows parent control panel, Today section](docs/parent-panel-mockup.png)
+![Mockup of the reorganised Windows parent control panel, Today section](docs/parent-panel-mockup.svg)
 
 *Mockup of the panel layout, not a screenshot.*
 
@@ -164,7 +164,7 @@ The Android preview runs on Android 9 or newer.
 
 **Parent controls** opens on **Today** (status and quick actions), followed by the same sections as Windows: **Limits**, **What counts**, **Warnings & display**, **Family**, **Setup & health** and **Admin**. The padlock closes when Android has a device screen lock configured.
 
-![Mockup of the reorganised Android parent controls](docs/parent-panel-mockup-android.png)
+![Mockup of the reorganised Android parent controls](docs/parent-panel-mockup-android.svg)
 
 *Mockup of the layout, not a screenshot.*
 
