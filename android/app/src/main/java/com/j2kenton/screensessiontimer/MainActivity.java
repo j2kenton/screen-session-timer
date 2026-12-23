@@ -879,7 +879,8 @@ public class MainActivity extends Activity {
 
     private void showFreeLanguages() {
         new AlertDialog.Builder(this).setTitle("Free languages")
-                .setMessage("Free languages are set on Windows, in Parent control panel \u2192 Free languages, "
+                .setMessage("Free languages are set on Windows, in Parent control panel \u2192 Free languages: "
+                        + "start typing a language name or code there and choose a suggestion. That is "
                         + "where the Chrome extension can tell which language a video is in.\n\n"
                         + "On Android the timer only knows which app is in the foreground, not the language "
                         + "of a video inside it, so videos here always count.")
