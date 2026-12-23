@@ -2,6 +2,12 @@ plugins {
     id 'com.android.application' version '8.7.3'
 }
 
+// Release builds are versioned and signed by the release workflow through
+// these environment variables (see .github/workflows/release.yml). Local
+// builds keep the checked-in defaults. Never commit a keystore or its
+// passwords; they live in GitHub Secrets.
+def releaseKeystore = System.getenv('SST_KEYSTORE_PATH')
+
 android {
     namespace 'com.j2kenton.screensessiontimer'
     compileSdk 35
@@ -11,8 +17,27 @@ android {
         applicationId 'com.j2kenton.screensessiontimer'
         minSdk 28
         targetSdk 35
-        versionCode 18
-        versionName '0.3.5-preview'
+        versionCode Integer.parseInt(System.getenv('SST_VERSION_CODE') ?: '18')
+        versionName System.getenv('SST_VERSION_NAME') ?: '0.3.5-preview'
+    }
+
+    signingConfigs {
+        if (releaseKeystore) {
+            release {
+                storeFile file(releaseKeystore)
+                storePassword System.getenv('SST_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('SST_KEY_ALIAS')
+                keyPassword System.getenv('SST_KEY_PASSWORD')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            if (releaseKeystore) {
+                signingConfig signingConfigs.release
+            }
+        }
     }
 }
 

@@ -219,7 +219,26 @@ On macOS or Linux, run `cd android` and `./gradlew testDebugUnitTest assembleDeb
 
 For distributing preview updates, use the release build and sign with the same private signing key each time. Keep the application ID unchanged and increase `versionCode` for the next build. Install the new APK over the existing app to keep its selected apps. Keep the signing key outside the repo. [Android update requirements](https://developer.android.com/google/play/app-updates)
 
-Automatic updates use the latest stable GitHub Release. Tag the release `vMAJOR.MINOR.PATCH`, set the same Windows assembly version with a fourth component of zero, and publish `Screen-Session-Timer-Windows-x64.zip` and the signed `Screen-Session-Timer-Android.apk` as release assets.
+## Releases and automatic updates
+
+**Not switched on yet.** The pipeline below needs three workflow files in `.github/workflows/` (`tests.yml`, `ci.yml`, `release.yml`) and the four signing secrets. Until both are in place, nothing runs on merge, and a release is made by hand as before: tag it `vMAJOR.MINOR.PATCH`, set the same Windows assembly version with a fourth component of zero, and publish `Screen-Session-Timer-Windows-x64.zip` and the signed `Screen-Session-Timer-Android.apk` as release assets.
+
+Automatic updates use the latest stable GitHub Release, and releases are automatic: **every merge to `master` publishes one**, so a merged change reaches devices with automatic updates on without anyone remembering to cut a release. Put `[no release]` in the merge commit message to skip a release (for example for docs-only changes); the next merge then releases everything since the last release.
+
+Before anything is published, the test gate must pass: the Chrome extension tests, the Android unit tests, and the Windows build with its self-tests (`.github/workflows/tests.yml`, also run by CI on every pull request). A failing gate means no release.
+
+Versioning is derived from the commit count, so it cannot be forgotten or go backwards: the version name, release tag, Windows assembly version and Chrome extension version are `0.4.<commits>` (tag `v0.4.<commits>`), and the Android `versionCode` is `1000 + <commits>`. Each release carries exactly the two assets the updaters expect, `Screen-Session-Timer-Windows-x64.zip` and the signed `Screen-Session-Timer-Android.apk`. Re-running a release that already published both assets is a no-op; a half-published release fails loudly instead of being overwritten.
+
+The Android APK must be signed with the same key as the installed app. That key lives only in GitHub Secrets (Settings → Secrets and variables → Actions), never in the repo:
+
+- `ANDROID_KEYSTORE_BASE64` — the release keystore file, base64-encoded
+- `ANDROID_KEYSTORE_PASSWORD` — the keystore password
+- `ANDROID_KEY_ALIAS` — the signing key alias
+- `ANDROID_KEY_PASSWORD` — the signing key password
+
+If any secret is missing, the release workflow fails with a message naming it, and nothing is published. To start automatic releases: add the four secrets, then merge anything to `master` (merging the change that introduced this pipeline counts) — that first release contains everything merged up to that point, and devices pick it up on their next automatic check or **Check for updates now**.
+
+On each device, update checks are visible: outcomes (checking, up to date with versions, waiting for the current turn to end, downloaded, approval needed, installed, failed with the reason) are written to the [usage log](#usage-log), and Parent controls show the installed version and the last check result and time.
 
 ## License
 

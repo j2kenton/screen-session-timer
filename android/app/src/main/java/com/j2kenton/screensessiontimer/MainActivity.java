@@ -582,7 +582,7 @@ public class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("Automatic updates")
                 .setMessage((enabled ? "Automatic updates are on. " : "Automatic updates are off. "
                                 + "You can still check once now without turning them on. ")
-                        + AndroidUpdates.status(this)
+                        + AndroidUpdates.summary(this)
                         + (!installsAllowed ? "\n\nAllow installs from this app to check for updates." : ""))
                 .setPositiveButton(enabled ? "Turn off" : "Turn on", (window, which) -> {
                     AndroidUpdates.setEnabled(this, !enabled);
@@ -631,7 +631,7 @@ public class MainActivity extends Activity {
 
     private void showUpdateStatus(String prefix) {
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Check for updates now")
-                .setMessage(prefix + AndroidUpdates.status(this))
+                .setMessage(prefix + AndroidUpdates.summary(this))
                 .setPositiveButton("Close", null)
                 .setNeutralButton("Approve install", (window, which) -> {
                     PendingIntent approval = AndroidUpdates.pendingApproval(this);
@@ -647,7 +647,7 @@ public class MainActivity extends Activity {
                 String automatic = AndroidUpdates.enabled(MainActivity.this)
                         ? "Automatic updates are on."
                         : "Automatic updates stay off; this was a one-off check.";
-                dialog.setMessage(prefix + AndroidUpdates.status(MainActivity.this) + "\n\n" + automatic);
+                dialog.setMessage(prefix + AndroidUpdates.summary(MainActivity.this) + "\n\n" + automatic);
                 dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
                         .setEnabled(AndroidUpdates.pendingApproval(MainActivity.this) != null);
                 handler.postDelayed(this, 1_000);

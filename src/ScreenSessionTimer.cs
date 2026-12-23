@@ -1043,6 +1043,8 @@ internal sealed class TimerApp : ApplicationContext
     private Form controlPanel;
     private Form logViewer;
     private Label panelStatus, panelLimitsStatus, panelFreeStatus, panelFamilyStatus, panelHealth;
+    private Label panelUpdateStatus;
+    private readonly string updateStatusPath;
     private Button panelDisable, panelRemaining, panelNewTurn, panelEndTurn, panelFamilyRemaining, panelFamilyQuick;
     private CheckBox panelCountdown;
     private Button panelTest;
@@ -1109,6 +1111,7 @@ internal sealed class TimerApp : ApplicationContext
         sessionStatePath = settingsFolder == null ? null : Path.Combine(settingsFolder, "session-state.settings");
         runningMarkerPath = settingsFolder == null ? null : Path.Combine(settingsFolder, "running.marker");
         automaticUpdatePath = settingsFolder == null ? null : Path.Combine(settingsFolder, "automatic-updates.enabled");
+        updateStatusPath = settingsFolder == null ? null : Path.Combine(settingsFolder, "update-status.txt");
         familyPath = settingsFolder == null ? null : Path.Combine(settingsFolder, "family-network.settings");
         bedtimePath = settingsFolder == null ? null : Path.Combine(settingsFolder, "bedtime.settings");
         bedtime = BedtimeSchedule.Load(bedtimePath);
@@ -1436,6 +1439,7 @@ internal sealed class TimerApp : ApplicationContext
                 automatic.Text = AutomaticLabel();
             }, width);
             PanelButton(page, "Check for updates now…", delegate { LaunchUpdater(); }, width);
+            panelUpdateStatus = PanelStatusLabel(page, width, "Installed version and last update check", 2);
             PanelButton(page, "Change parent PIN…", delegate { ChangePin(); }, width);
         }
         PanelButton(page, "Exit timer…", delegate {
@@ -1575,6 +1579,7 @@ internal sealed class TimerApp : ApplicationContext
             testSnapshot != null || limitActive);
         SetPanelButton(panelFamilyRemaining, null, familyLink != null);
         SetPanelButton(panelFamilyQuick, null, familyLink != null);
+        SetPanelLabel(panelUpdateStatus, UpdateStatusText());
     }
 
     private string LimitsStatusText()
@@ -1904,6 +1909,27 @@ internal sealed class TimerApp : ApplicationContext
     private string AutomaticLabel()
     {
         return "Automatic updates: " + (AutomaticUpdatesEnabled() ? "on" : "off");
+    }
+
+    // Installed version and the last update-check outcome, written by the
+    // updater (tools/RunUpdate.ps1) to update-status.txt and the usage
+    // log, so a check that found nothing newer, waited, or failed is
+    // visible instead of looking like nothing happened.
+    private string UpdateStatusText()
+    {
+        string version = typeof(TimerApp).Assembly.GetName().Version.ToString(3);
+        string last = "Last check: never";
+        try
+        {
+            if (updateStatusPath != null && File.Exists(updateStatusPath))
+            {
+                string text = File.ReadAllText(updateStatusPath).Trim();
+                if (text.Length > 0) last = "Last check: " + text;
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        return "Installed version: " + version + Environment.NewLine + last;
     }
 
     private void ToggleAutomaticUpdates()

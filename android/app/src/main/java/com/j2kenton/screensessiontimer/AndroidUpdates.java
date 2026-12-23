@@ -61,6 +61,38 @@ public final class AndroidUpdates {
 
     private static void status(Context context, String status) { settings(context).edit().putString("status", status).apply(); }
 
+    /**
+     * Records an update-check outcome where a parent can actually find it:
+     * the status shown in Parent controls (with when it happened) and the
+     * usage log. Before this, a check that found nothing newer, waited, or
+     * failed was indistinguishable from a check that never ran.
+     */
+    private static void record(Context context, String status) {
+        settings(context).edit().putString("status", status)
+                .putLong("last_check_at", System.currentTimeMillis()).apply();
+        UsageLog.append(context, "Update check: " + status);
+    }
+
+    static String installedVersion(Context context) {
+        try {
+            PackageInfo info = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
+            return info.versionName + " (version code " + info.getLongVersionCode() + ")";
+        } catch (PackageManager.NameNotFoundException missing) {
+            return "unknown";
+        }
+    }
+
+    /** Installed version and the last check outcome, for Parent controls. */
+    static String summary(Context context) {
+        long at = settings(context).getLong("last_check_at", 0);
+        String when = at == 0 ? "never"
+                : android.text.format.DateUtils.formatDateTime(context, at,
+                        android.text.format.DateUtils.FORMAT_SHOW_DATE
+                                | android.text.format.DateUtils.FORMAT_SHOW_TIME);
+        return "Installed version: " + installedVersion(context)
+                + "\nLast check: " + when + " — " + status(context);
+    }
+
     static void setEnabled(Context context, boolean enabled) {
         settings(context).edit().putBoolean("enabled", enabled).apply();
         if (enabled) { schedule(context, true); return; }
@@ -162,18 +194,21 @@ public final class AndroidUpdates {
                 return false;
             }
             if (!getPackageManager().canRequestPackageInstalls()) {
-                status(this, "Allow installs from Screen Session Timer, then check again.");
+                record(this, "Allow installs from Screen Session Timer, then check again.");
                 if (manual) setManualPending(this, false);
                 return false;
             }
             if (!availableBetweenTurns()) {
-                status(this, "Waiting for the current turn to end before checking for an update.");
+                // The job retries with backoff for as long as the turn lasts;
+                // log the wait once, not on every retry.
+                String waiting = "Waiting for the current turn to end before checking for an update.";
+                if (waiting.equals(status(this))) status(this, waiting); else record(this, waiting);
                 handler.post(() -> jobFinished(params, true));
                 return true;
             }
             if (!running.compareAndSet(false, true)) return false;
             current = params;
-            status(this, "Checking for an update.");
+            record(this, "Checking for an update (installed " + installedVersion(this) + ").");
             new Thread(() -> {
                 File apk = new File(getCacheDir(), "screen-session-timer-update.apk");
                 try {
@@ -181,7 +216,7 @@ public final class AndroidUpdates {
                     handler.post(() -> finishCheck(params, session));
                 } catch (Exception error) {
                     Log.w("ScreenSessionTimer", "Automatic update check failed", error);
-                    status(this, "Update check failed. Check again later.");
+                    record(this, "Update check failed (" + failureKind(error) + "). Check again later.");
                     handler.post(() -> finishCheck(params, -1));
                 } finally { apk.delete(); }
             }, "app-update-check").start();
@@ -205,10 +240,10 @@ public final class AndroidUpdates {
                         Intent result = new Intent(this, Result.class).setAction("com.j2kenton.screensessiontimer.APP_UPDATE_RESULT");
                         PendingIntent callback = PendingIntent.getBroadcast(this, sessionId, result,
                                 PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0));
-                        status(this, "Installing the update.");
+                        record(this, "Installing the update.");
                         session.commit(callback.getIntentSender());
                     } catch (IOException | RuntimeException failure) {
-                        status(this, "The Android installer could not start.");
+                        record(this, "Update check failed (the Android installer could not start).");
                         setManualPending(this, false);
                         Log.w("ScreenSessionTimer", "Automatic installation failed", failure);
                         discard(installer, sessionId);
@@ -237,14 +272,15 @@ public final class AndroidUpdates {
             JSONObject entry = assets.getJSONObject(index);
             if (ASSET.equals(entry.optString("name"))) { asset = entry; break; }
         }
-        if (asset == null) { status(context, "The latest release has no Android package."); return -1; }
+        if (asset == null) { record(context, "The latest release has no Android package."); return -1; }
         String tag = release.getString("tag_name");
         String url = "https://github.com/" + REPOSITORY + "/releases/download/" + tag + "/" + ASSET;
         String expected = asset.optString("digest");
         if (!tag.matches("v[0-9]+\\.[0-9]+\\.[0-9]+") || !url.equals(asset.optString("browser_download_url"))
                 || !expected.matches("sha256:[a-fA-F0-9]{64}")) throw new IOException("Invalid release metadata");
         if (expected.equals(settings(context).getString("current_asset", ""))) {
-            status(context, "Screen Session Timer is up to date.");
+            record(context, "Up to date: installed " + installedVersion(context)
+                    + ", latest release " + tag + ".");
             return -1;
         }
 
@@ -265,7 +301,8 @@ public final class AndroidUpdates {
             throw new IOException("The update's package or signature did not match");
         if (candidate.getLongVersionCode() <= current.getLongVersionCode()) {
             settings(context).edit().putString("current_asset", expected).apply();
-            status(context, "Screen Session Timer is up to date.");
+            record(context, "Up to date: installed " + installedVersion(context)
+                    + ", latest release " + tag + " is not newer.");
             return -1;
         }
 
@@ -285,6 +322,8 @@ public final class AndroidUpdates {
         }
         // Remember what is being installed, so the next check knows this release
         // is already on the device instead of downloading it again.
+        record(context, "Update downloaded (" + candidate.versionName
+                + ", version code " + candidate.getLongVersionCode() + ").");
         settings(context).edit().putString("pending_asset", expected)
                 .putLong("pending_version", candidate.getLongVersionCode()).apply();
         return sessionId;
@@ -303,6 +342,12 @@ public final class AndroidUpdates {
             if (installed == version) { edit.putString("current_asset", pending); UsageLog.append(context, "Update installed (version code " + installed + ")"); }
             edit.apply();
         } catch (PackageManager.NameNotFoundException ignored) { }
+    }
+
+    private static String failureKind(Exception error) {
+        String message = error.getMessage();
+        if (message != null && !message.isEmpty()) return message;
+        return error.getClass().getSimpleName();
     }
 
     private static void discard(PackageInstaller installer, int sessionId) {
@@ -342,8 +387,7 @@ public final class AndroidUpdates {
                 PendingIntent approval = PendingIntent.getActivity(context, NOTICE,
                         approvalIntent(context).putExtra(Intent.EXTRA_INTENT, systemApproval),
                         PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_ONE_SHOT);
-                UsageLog.append(context, "Update downloaded; Android needs approval to install");
-                status(context, "Android needs you to approve the install.");
+                record(context, "Update downloaded; Android needs you to approve the install.");
                 NotificationManager manager = context.getSystemService(NotificationManager.class);
                 manager.createNotificationChannel(new NotificationChannel(CHANNEL, "App updates", NotificationManager.IMPORTANCE_DEFAULT));
                 if (manager.areNotificationsEnabled()) {
@@ -354,9 +398,10 @@ public final class AndroidUpdates {
             } else {
                 if (result == PackageInstaller.STATUS_SUCCESS) recordInstalled(context);
                 clearApproval(context);
-                if (enabled(context) || manualPending(context)) status(context,
-                        result == PackageInstaller.STATUS_SUCCESS ? "Update installed."
-                        : "The update was not installed. You can check again from Parent controls.");
+                if (enabled(context) || manualPending(context)) record(context,
+                        result == PackageInstaller.STATUS_SUCCESS
+                                ? "Update installed (" + installedVersion(context) + ")."
+                                : "The update was not installed. You can check again from Parent controls.");
                 setManualPending(context, false);
             }
         }

@@ -8,7 +8,8 @@ See the README and `docs/` for the Windows, Chrome and Android build and setup i
 
 ## Before opening a pull request
 
-- Run the checks in `tests/` where they cover your change, and try the timer manually.
+- Run the checks in `tests/` where they cover your change, and try the timer manually. Once the CI workflows are added (see "Releases and automatic updates" in the README), CI also runs the Chrome tests, Android unit tests and the Windows build/tests on every pull request.
+- Once the release workflow is added, merging to `master` automatically publishes a release to devices with automatic updates on (see "Releases and automatic updates" in the README). Put `[no release]` in the merge commit message for changes that should not ship yet, such as docs-only changes.
 
 - Keep the change scoped to one thing, and explain the why in the PR description.
 - Match the existing code style rather than reformatting unrelated code.
