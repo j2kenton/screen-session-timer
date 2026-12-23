@@ -28,7 +28,8 @@
     metadata.set(id, inPage);
     if (metadata.size > 50) metadata.delete(metadata.keys().next().value);
     const host = location.hostname;
-    if (!inPage && (host === "www.youtube.com" || host === "m.youtube.com" || host === "youtube.com")) {
+    if (!inPage && (host === "www.youtube.com" || host === "m.youtube.com" || host === "youtube.com"
+      || host === "music.youtube.com" || host === "tv.youtube.com")) {
       fetch("/watch?v=" + encodeURIComponent(id), { credentials: "same-origin" })
         .then(response => response.ok ? response.text() : "")
         .then(text => { if (metadata.has(id)) metadata.set(id, languageFromMetadata(text, id)); })

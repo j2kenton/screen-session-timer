@@ -24,6 +24,41 @@ final class TimerPreferences {
     }
     boolean watchLimit() { return preferences.getBoolean("watch_limit_enabled", true); }
     boolean spoken() { return preferences.getBoolean("speak_reminders", false); }
+    AlertSounds alertSounds() { return AlertSounds.parse(preferences.getString("alert_sounds", null)); }
+    boolean moveSound() { return preferences.getBoolean("move_sound", false); }
+
+    void setAlertSounds(AlertSounds sounds) {
+        preferences.edit().putString("alert_sounds", sounds.name()).apply();
+    }
+
+    void setMoveSound(boolean enabled) {
+        preferences.edit().putBoolean("move_sound", enabled).apply();
+    }
+
+    /**
+     * Set while the accessibility service is connected and cleared on a clean
+     * disconnect, so a later start can tell a force-stop, crash or restart
+     * from a parent turning the service off. commit(): the marker has to
+     * survive the process being killed, which is the case it exists for.
+     */
+    boolean serviceRunning() { return preferences.getBoolean("service_running", false); }
+
+    void setServiceRunning(boolean running) {
+        preferences.edit().putBoolean("service_running", running).commit();
+    }
+
+    /** Latest parent-facing health event (permission lost, unclean shutdown). */
+    String healthEvent() { return preferences.getString("health_event", null); }
+    long healthEventAt() { return preferences.getLong("health_event_at", 0); }
+
+    void recordHealthEvent(String event) {
+        preferences.edit().putString("health_event", event)
+                .putLong("health_event_at", System.currentTimeMillis()).commit();
+    }
+
+    void clearHealthEvent() {
+        preferences.edit().remove("health_event").remove("health_event_at").commit();
+    }
     boolean overlay() { return preferences.getBoolean("countdown_overlay", true); }
     OverlayCorner overlayCorner() {
         try { return OverlayCorner.valueOf(preferences.getString("overlay_corner", OverlayCorner.TOP_RIGHT.name())); }

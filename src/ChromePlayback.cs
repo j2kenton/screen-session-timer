@@ -22,13 +22,17 @@ internal static class ChromePlayback
 
     public static bool IsSupported(string site)
     {
-        return site == "youtube" || site == "youtube-kids" || site == "netflix";
+        return site == "youtube" || site == "youtube-kids" || site == "netflix"
+            || site == "disney-plus" || site == "prime-video" || site == "twitch";
     }
 
     public static string DisplayName(string site)
     {
         if (site == "youtube") return "YouTube";
         if (site == "youtube-kids") return "YouTube Kids";
+        if (site == "disney-plus") return "Disney+";
+        if (site == "prime-video") return "Prime Video";
+        if (site == "twitch") return "Twitch";
         return "Netflix";
     }
 

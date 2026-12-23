@@ -43,7 +43,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class AndroidUpdates {
     private static final String REPOSITORY = "j2kenton/screen-session-timer";
     private static final String ASSET = "Screen-Session-Timer-Android.apk";
-    private static final int PERIODIC = 5701, CHECK_NOW = 5702, NOTICE = 5703;
+    private static final int PERIODIC = 5701, CHECK_NOW = 5702, NOTICE = 5703, MANUAL_CHECK = 5704;
     private static final String CHANNEL = "app_updates";
     private static final AtomicBoolean running = new AtomicBoolean();
 
@@ -67,8 +67,53 @@ public final class AndroidUpdates {
         JobScheduler scheduler = context.getSystemService(JobScheduler.class);
         scheduler.cancel(PERIODIC);
         scheduler.cancel(CHECK_NOW);
-        clearApproval(context);
-        status(context, "Automatic updates are off.");
+        // A one-off check a parent asked for is not automatic updating:
+        // turning automatic updates off must not cancel it or its approval.
+        if (!manualPending(context)) {
+            clearApproval(context);
+            status(context, "Automatic updates are off.");
+        } else if (pendingApproval(context) == null) {
+            // The check a parent asked for may have been riding on the
+            // automatic job just cancelled; give it its own job.
+            scheduleManual(context);
+        }
+    }
+
+    /** A parent asked for a one-off check; it runs whether or not automatic updates are on. */
+    static boolean manualPending(Context context) {
+        return settings(context).getBoolean("manual_check", false);
+    }
+
+    private static void setManualPending(Context context, boolean pending) {
+        settings(context).edit().putBoolean("manual_check", pending).apply();
+    }
+
+    enum CheckResult { STARTED, ALREADY_CHECKING, APPROVAL_PENDING, INSTALLS_NOT_ALLOWED }
+
+    /**
+     * Starts a single update check now, from Parent controls. Reuses the
+     * automatic flow (same download, checksum, signature and between-turns
+     * rules) without turning automatic updates on.
+     */
+    static CheckResult checkNow(Context context) {
+        if (pendingApproval(context) != null) return CheckResult.APPROVAL_PENDING;
+        if (!context.getPackageManager().canRequestPackageInstalls())
+            return CheckResult.INSTALLS_NOT_ALLOWED;
+        JobScheduler scheduler = context.getSystemService(JobScheduler.class);
+        setManualPending(context, true);
+        if (scheduler.getPendingJob(CHECK_NOW) != null || scheduler.getPendingJob(MANUAL_CHECK) != null)
+            return CheckResult.ALREADY_CHECKING;
+        status(context, "Waiting to check for an update.");
+        scheduleManual(context);
+        return CheckResult.STARTED;
+    }
+
+    private static void scheduleManual(Context context) {
+        JobScheduler scheduler = context.getSystemService(JobScheduler.class);
+        if (scheduler.getPendingJob(MANUAL_CHECK) != null) return;
+        scheduler.schedule(new JobInfo.Builder(MANUAL_CHECK, new ComponentName(context, Check.class))
+                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPersisted(true)
+                .setBackoffCriteria(TimeUnit.MINUTES.toMillis(5), JobInfo.BACKOFF_POLICY_LINEAR).build());
     }
 
     static void schedule(Context context, boolean now) {
@@ -111,17 +156,24 @@ public final class AndroidUpdates {
         private JobParameters current;
 
         @Override public boolean onStartJob(JobParameters params) {
-            if (!enabled(this) || pendingApproval(this) != null) return false;
+            boolean manual = params.getJobId() == MANUAL_CHECK;
+            if ((!enabled(this) && !manual) || pendingApproval(this) != null) {
+                if (manual) setManualPending(this, false);
+                return false;
+            }
             if (!getPackageManager().canRequestPackageInstalls()) {
-                status(this, "Allow installs from Screen Session Timer in Automatic updates.");
+                status(this, "Allow installs from Screen Session Timer, then check again.");
+                if (manual) setManualPending(this, false);
                 return false;
             }
             if (!availableBetweenTurns()) {
+                status(this, "Waiting for the current turn to end before checking for an update.");
                 handler.post(() -> jobFinished(params, true));
                 return true;
             }
             if (!running.compareAndSet(false, true)) return false;
             current = params;
+            status(this, "Checking for an update.");
             new Thread(() -> {
                 File apk = new File(getCacheDir(), "screen-session-timer-update.apk");
                 try {
@@ -140,11 +192,15 @@ public final class AndroidUpdates {
             running.set(false);
             boolean activeJob = current == params;
             if (activeJob) current = null;
-            boolean retry = activeJob && enabled(this) && !availableBetweenTurns();
+            boolean allowed = enabled(this) || params.getJobId() == MANUAL_CHECK || manualPending(this);
+            boolean retry = activeJob && allowed && !availableBetweenTurns();
+            if (sessionId < 0 && !retry) setManualPending(this, false);
             if (sessionId >= 0) {
                 PackageInstaller installer = getPackageManager().getPackageInstaller();
-                if (!activeJob || !enabled(this) || retry) discard(installer, sessionId);
-                else {
+                if (!activeJob || !allowed || retry) {
+                    discard(installer, sessionId);
+                    if (!retry) setManualPending(this, false);
+                } else {
                     try (PackageInstaller.Session session = installer.openSession(sessionId)) {
                         Intent result = new Intent(this, Result.class).setAction("com.j2kenton.screensessiontimer.APP_UPDATE_RESULT");
                         PendingIntent callback = PendingIntent.getBroadcast(this, sessionId, result,
@@ -153,6 +209,7 @@ public final class AndroidUpdates {
                         session.commit(callback.getIntentSender());
                     } catch (IOException | RuntimeException failure) {
                         status(this, "The Android installer could not start.");
+                        setManualPending(this, false);
                         Log.w("ScreenSessionTimer", "Automatic installation failed", failure);
                         discard(installer, sessionId);
                     }
@@ -163,7 +220,7 @@ public final class AndroidUpdates {
 
         @Override public boolean onStopJob(JobParameters params) {
             if (current == params) current = null;
-            return enabled(this);
+            return enabled(this) || params.getJobId() == MANUAL_CHECK;
         }
     }
 
@@ -279,7 +336,7 @@ public final class AndroidUpdates {
                 return;
             }
             int result = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
-            if (result == PackageInstaller.STATUS_PENDING_USER_ACTION && enabled(context)) {
+            if (result == PackageInstaller.STATUS_PENDING_USER_ACTION && (enabled(context) || manualPending(context))) {
                 Intent systemApproval = intent.getParcelableExtra(Intent.EXTRA_INTENT);
                 if (systemApproval == null) return;
                 PendingIntent approval = PendingIntent.getActivity(context, NOTICE,
@@ -296,8 +353,10 @@ public final class AndroidUpdates {
             } else {
                 if (result == PackageInstaller.STATUS_SUCCESS) recordInstalled(context);
                 clearApproval(context);
-                if (enabled(context)) status(context, result == PackageInstaller.STATUS_SUCCESS ? "Update installed."
-                        : "The update was not installed. You can check again from Automatic updates.");
+                if (enabled(context) || manualPending(context)) status(context,
+                        result == PackageInstaller.STATUS_SUCCESS ? "Update installed."
+                        : "The update was not installed. You can check again from Parent controls.");
+                setManualPending(context, false);
             }
         }
     }
@@ -306,7 +365,7 @@ public final class AndroidUpdates {
         @Override protected void onCreate(android.os.Bundle state) {
             super.onCreate(state);
             Intent approval = getIntent().getParcelableExtra(Intent.EXTRA_INTENT);
-            if (enabled(this) && approval != null) startActivity(approval);
+            if ((enabled(this) || manualPending(this)) && approval != null) startActivity(approval);
             finish();
         }
     }

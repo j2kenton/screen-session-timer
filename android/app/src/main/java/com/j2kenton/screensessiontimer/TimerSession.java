@@ -16,13 +16,15 @@ final class TimerSession {
 
     private static final long NOT_SET = -1;
 
-    private static final class Reminder {
+    static final class Reminder {
         final long at;
         final String message;
+        final ReminderKind kind;
 
-        Reminder(long at, String message) {
+        Reminder(long at, String message, ReminderKind kind) {
             this.at = at;
             this.message = message;
+            this.kind = kind;
         }
     }
 
@@ -123,14 +125,14 @@ final class TimerSession {
 
     long elapsed(long now) { return used + (isRunning() ? now - startedAt : 0); }
 
-    String takeReminder(long now) {
+    Reminder takeReminder(long now) {
         if (!isRunning() || nextReminder >= reminders.size()) return null;
         long elapsed = elapsed(now);
         Reminder latest = null;
         while (nextReminder < reminders.size() && reminders.get(nextReminder).at <= elapsed) {
             latest = reminders.get(nextReminder++);
         }
-        return latest == null ? null : latest.message;
+        return latest;
     }
 
     long nextUpdateIn(long now) {
@@ -153,29 +155,31 @@ final class TimerSession {
         long buffer = hard - soft;
         String bufferNote = buffer <= 0 ? " No buffer — the phone will lock at zero."
             : " Then a " + buffer / MINUTE_MS + " minute buffer.";
-        add(soft - 10 * MINUTE_MS, elapsed, finalWarning, "Ten minutes until it’s time to stop." + bufferNote);
-        add(soft - 5 * MINUTE_MS, elapsed, finalWarning, "Five minutes until it’s time to stop." + bufferNote);
+        add(soft - 10 * MINUTE_MS, elapsed, finalWarning, ReminderKind.TEN_MINUTES_LEFT, "Ten minutes until it’s time to stop." + bufferNote);
+        add(soft - 5 * MINUTE_MS, elapsed, finalWarning, ReminderKind.FIVE_MINUTES_LEFT, "Five minutes until it’s time to stop." + bufferNote);
         if (buffer <= 0 && soft - MINUTE_MS > elapsed) {
-            add(soft - MINUTE_MS, elapsed, finalWarning,
+            add(soft - MINUTE_MS, elapsed, finalWarning, ReminderKind.ONE_MINUTE_LEFT,
                     "One minute until it’s time to stop. No buffer — the phone will lock at zero.");
         }
         if (soft < finalWarning && (soft > elapsed || (includeTimeUpNow && soft == elapsed))) {
             String timeUp = buffer <= 0 ? "Time’s up. Time to stop."
                 : "Time’s up. Buffer time — the phone will lock in " + buffer / MINUTE_MS
                     + (buffer == MINUTE_MS ? " minute." : " minutes.");
-            reminders.add(new Reminder(soft, timeUp));
+            reminders.add(new Reminder(soft, timeUp, ReminderKind.TIME_UP));
         }
         if (soft + 5 * MINUTE_MS < lastMinute) {
-            add(soft + 5 * MINUTE_MS, elapsed, finalWarning,
+            add(soft + 5 * MINUTE_MS, elapsed, finalWarning, ReminderKind.FIVE_MINUTES_OVER,
                     "Buffer time. The phone will lock in " + (hard - soft - 5 * MINUTE_MS) / MINUTE_MS + " minutes.");
         }
-        if (lastMinute > soft) add(lastMinute, elapsed, finalWarning, "Buffer time. The phone will lock in one minute.");
-        if (finalWarning >= elapsed) reminders.add(new Reminder(finalWarning, "The phone will lock in ten seconds."));
+        if (lastMinute > soft) add(lastMinute, elapsed, finalWarning, ReminderKind.ONE_MINUTE_LEFT,
+                "Buffer time. The phone will lock in one minute.");
+        if (finalWarning >= elapsed) reminders.add(new Reminder(finalWarning,
+                "The phone will lock in ten seconds.", ReminderKind.FINAL_COUNTDOWN));
         reminders.sort(Comparator.comparingLong(reminder -> reminder.at));
     }
 
-    private void add(long at, long elapsed, long finalWarning, String message) {
-        if (at > elapsed && at < finalWarning) reminders.add(new Reminder(at, message));
+    private void add(long at, long elapsed, long finalWarning, ReminderKind kind, String message) {
+        if (at > elapsed && at < finalWarning) reminders.add(new Reminder(at, message, kind));
     }
 
     static String format(long millis) {

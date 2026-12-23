@@ -47,7 +47,9 @@ public final class TimerService extends AccessibilityService {
 
     private static final String STATUS_CHANNEL = "timer_status";
     private static final String WARNING_CHANNEL = "timer_warnings";
-    private static final String SPOKEN_WARNING_CHANNEL = "spoken_timer_warnings";
+    // Channel id kept from when it only silenced spoken reminders, so existing
+    // per-channel settings on the device carry over.
+    private static final String SILENT_WARNING_CHANNEL = "spoken_timer_warnings";
     private static final int STATUS_NOTIFICATION = 1;
     private static final int WARNING_NOTIFICATION = 2;
     private static final long FOREGROUND_POLL_MS = 1_000;
@@ -88,6 +90,8 @@ public final class TimerService extends AccessibilityService {
     private boolean persistedCutoff;
     private long lastSampleWall;
     private long lastSampleElapsed;
+    private Boolean lastUsageAccess;
+    private Boolean lastNotificationsEnabled;
     private volatile FamilyNetwork.Link familyLink;
     private FamilyNetwork familyNetwork;
     private final Runnable retryFamily = () -> configureFamily(familyLink);
@@ -111,10 +115,14 @@ public final class TimerService extends AccessibilityService {
                 "Countdown", NotificationManager.IMPORTANCE_LOW));
         notifications.createNotificationChannel(new NotificationChannel(WARNING_CHANNEL,
                 "Time warnings", NotificationManager.IMPORTANCE_HIGH));
-        NotificationChannel spokenChannel = new NotificationChannel(SPOKEN_WARNING_CHANNEL,
-                "Spoken time warnings", NotificationManager.IMPORTANCE_HIGH);
-        spokenChannel.setSound(null, null);
-        notifications.createNotificationChannel(spokenChannel);
+        // Reminders that are spoken, or that the alert-sound setting keeps
+        // quiet, still show as a heads-up warning, just without a chime. The
+        // sounding channel keeps the system notification sound, so silent
+        // mode, Do Not Disturb and the channel's own settings all apply.
+        NotificationChannel silentChannel = new NotificationChannel(SILENT_WARNING_CHANNEL,
+                "Silent time warnings", NotificationManager.IMPORTANCE_HIGH);
+        silentChannel.setSound(null, null);
+        notifications.createNotificationChannel(silentChannel);
 
         IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
         filter.addAction(Intent.ACTION_SCREEN_ON);
@@ -126,6 +134,13 @@ public final class TimerService extends AccessibilityService {
         } else {
             registerReceiver(display, filter);
         }
+        if (preferences.serviceRunning()) {
+            preferences.recordHealthEvent("The timer service last stopped without a clean "
+                    + "shutdown (device restart, app update, force-stop or crash).");
+        }
+        preferences.setServiceRunning(true);
+        lastUsageAccess = ForegroundApp.hasAccess(this);
+        lastNotificationsEnabled = notifications.areNotificationsEnabled();
         connected = this;
         restoreSession();
         familySettingsChanged();
@@ -197,6 +212,12 @@ public final class TimerService extends AccessibilityService {
     private void disconnect() {
         if (connected != this) return;
         connected = null;
+        // A clean disconnect (parent turning Accessibility off) clears the
+        // marker; a kill or force-stop never reaches here, which is exactly
+        // what the next start reports in Parent controls → Timer health.
+        preferences.setServiceRunning(false);
+        lastUsageAccess = null;
+        lastNotificationsEnabled = null;
         configureFamily(null);
         handler.removeCallbacks(updateTimer);
         if (dailyUsage.isDirty()) preferences.saveDailyUsage(dailyUsage);
@@ -419,6 +440,7 @@ public final class TimerService extends AccessibilityService {
     private void refreshInternal() {
         handler.removeCallbacks(updateTimer);
         if (connected != this) return;
+        checkHealthTransitions();
         long wallTime = System.currentTimeMillis();
         long now = SystemClock.elapsedRealtime();
         LocalDateTime localNow = LocalDateTime.now();
@@ -506,8 +528,8 @@ public final class TimerService extends AccessibilityService {
             return;
         }
 
-        String reminder = session.takeReminder(now);
-        if (reminder != null) postReminder(reminder);
+        TimerSession.Reminder reminder = session.takeReminder(now);
+        if (reminder != null) postReminder(reminder.message, reminder.kind);
         if (!session.isRunning()) notifications.cancel(WARNING_NOTIFICATION);
         boolean overdue = remaining == 0;
         if (session.isRunning() && preferences.overlay()) {
@@ -519,12 +541,35 @@ public final class TimerService extends AccessibilityService {
         schedulePoll(interactive, session.nextUpdateIn(now));
     }
 
+    /**
+     * Records a permission being turned off while the service runs, once at
+     * the change, for Parent controls → Timer health. Current state is also
+     * shown live there and on the main screen, so a loss while the service
+     * was off is still visible; this only adds the "it changed" signal.
+     */
+    private void checkHealthTransitions() {
+        boolean usageAccess = ForegroundApp.hasAccess(this);
+        boolean notificationsEnabled = notifications.areNotificationsEnabled();
+        boolean usageLost = lastUsageAccess != null && TimerHealth.lost(lastUsageAccess, usageAccess);
+        boolean notificationsLost = lastNotificationsEnabled != null
+                && TimerHealth.lost(lastNotificationsEnabled, notificationsEnabled);
+        lastUsageAccess = usageAccess;
+        lastNotificationsEnabled = notificationsEnabled;
+        if (usageLost && notificationsLost)
+            preferences.recordHealthEvent("Usage access and timer notifications were turned off.");
+        else if (usageLost)
+            preferences.recordHealthEvent("Usage access was turned off.");
+        else if (notificationsLost)
+            preferences.recordHealthEvent("Timer notifications were turned off.");
+    }
+
     private void showSessionCutoff(long now, boolean interactive, boolean active) {
         long remaining = active ? sessionCutoff.remaining(now) : 0;
         boolean reminder = active && remaining > 0 && !cutoffWarningShown;
         if (reminder) {
             cutoffWarningShown = true;
-            postReminder("Time’s up. Use Parent controls to start a new turn. The phone will lock if you keep watching or playing.");
+            postReminder("Time’s up. Use Parent controls to start a new turn. The phone will lock if you keep watching or playing.",
+                    ReminderKind.TIME_UP);
         }
         if (active && preferences.overlay()) {
             overlay.show("Time’s up · " + TimerSession.format(remaining) + " to lock", true,
@@ -618,7 +663,7 @@ public final class TimerService extends AccessibilityService {
                     : limit.remaining <= TimerSession.WARNING_MS ? " Buffer time. The phone will lock in ten seconds."
                     : " Buffer time. The phone will lock in " + duration + " if you keep playing or watching.");
             if (preferences.spoken()) spoken.prepare();
-            postReminder(reminder);
+            postReminder(reminder, ReminderKind.forLimit(limit.grace, limit.remaining, limit.warningStage()));
         }
 
         if (limit.grace && limit.remaining == 0 && cutoffRetryAt < 0) cutoffRetryAt = now + TimerSession.WARNING_MS;
@@ -637,11 +682,14 @@ public final class TimerService extends AccessibilityService {
         }
         schedulePoll(interactive, displayed > 0 ? displayed : -1);
     }
-    private void postReminder(String reminder) {
+    private void postReminder(String reminder, ReminderKind kind) {
+        // As on Windows, a spoken reminder replaces the chime; if speech is
+        // unavailable the alert-sound setting decides whether it chimes.
         boolean said = preferences.spoken() && spoken.speak(reminder);
+        boolean chime = !said && preferences.alertSounds().shouldPlay(kind);
         if (!notifications.areNotificationsEnabled()) return;
         try {
-            notifications.notify(WARNING_NOTIFICATION, notification(said ? SPOKEN_WARNING_CHANNEL : WARNING_CHANNEL)
+            notifications.notify(WARNING_NOTIFICATION, notification(chime ? WARNING_CHANNEL : SILENT_WARNING_CHANNEL)
                     .setContentTitle("Screen Session Timer")
                     .setContentText(reminder)
                     .setStyle(new Notification.BigTextStyle().bigText(reminder))

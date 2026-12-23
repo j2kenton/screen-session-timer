@@ -5,12 +5,35 @@ function watchSite(address) {
   const host = url.hostname;
   const path = url.pathname;
   // YouTube's inline player can play a video while the top-level URL stays on a feed or search page.
-  if (host === "youtube.com" || host === "www.youtube.com" || host === "m.youtube.com") return "youtube";
+  // Music and TV are the same service, so they report as plain YouTube.
+  if (host === "youtube.com" || host === "www.youtube.com" || host === "m.youtube.com"
+    || host === "music.youtube.com" || host === "tv.youtube.com") return "youtube";
   if (host === "youtubekids.com" || host.endsWith(".youtubekids.com")) {
     if (path === "/watch" || path.startsWith("/watch/")) return "youtube-kids";
   }
   if ((host === "netflix.com" || host.endsWith(".netflix.com")) && /^\/watch\/\d+/.test(path)) {
     return "netflix";
+  }
+  // Like Netflix, only the playback pages count, not browsing or detail
+  // pages where a trailer might play.
+  if ((host === "disneyplus.com" || host.endsWith(".disneyplus.com"))
+    && /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?(video|play)\//.test(path)) return "disney-plus";
+  // Prime Video plays over its detail page, so that page is the watch page.
+  // The amazon.* shops are deliberately not matched: there are many country
+  // domains, and a content script on a shopping site is broader than needed.
+  if ((host === "primevideo.com" || host.endsWith(".primevideo.com"))
+    && /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?detail\//.test(path)) return "prime-video";
+  if (host === "clips.twitch.tv") {
+    if (/^\/[^/]+/.test(path)) return "twitch";
+  } else if (host === "twitch.tv" || host === "www.twitch.tv") {
+    // A channel page is the watch page; the home page's featured stream and
+    // the directory's hover previews do not count.
+    if (/^\/videos\/\d+/.test(path)) return "twitch";
+    const channel = path.match(/^\/([A-Za-z0-9_]{3,25})(\/clip\/[^/]+)?\/?$/);
+    const reserved = ["directory", "settings", "subscriptions", "following", "search",
+      "login", "signup", "downloads", "turbo", "prime", "bits", "wallet", "inventory",
+      "drops", "friends", "messages", "jobs", "store", "videos", "clips"];
+    if (channel && !reserved.includes(channel[1].toLowerCase())) return "twitch";
   }
   return "";
 }
