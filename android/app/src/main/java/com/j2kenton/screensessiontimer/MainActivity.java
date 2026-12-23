@@ -875,9 +875,8 @@ public class MainActivity extends Activity {
 
     /** The usage log viewer, inside the credential-gated Parent controls. */
     private void showLogs() {
-        String entries = UsageLog.readAll(this);
         TextView text = new TextView(this);
-        text.setText(entries.isEmpty() ? "No log entries yet." : entries);
+        text.setText(logViewText());
         text.setTextSize(13);
         text.setTypeface(Typeface.MONOSPACE);
         text.setTextIsSelectable(true);
@@ -890,8 +889,13 @@ public class MainActivity extends Activity {
                 .setView(scroll)
                 .setPositiveButton("Close", null)
                 .setNeutralButton("Copy log", (window, which) -> {
-                    ClipboardManager clipboard = getSystemService(ClipboardManager.class);
-                    clipboard.setPrimaryClip(ClipData.newPlainText("Screen Session Timer usage log", text.getText()));
+                    try {
+                        getSystemService(ClipboardManager.class).setPrimaryClip(
+                                ClipData.newPlainText("Screen Session Timer usage log", text.getText()));
+                    } catch (RuntimeException error) {
+                        new AlertDialog.Builder(this).setMessage("The log could not be copied.")
+                                .setPositiveButton("OK", null).show();
+                    }
                 })
                 .setNegativeButton("Clear log", null)
                 .setOnDismissListener(dismissed -> { if (parentSession) showParentControls(); })
@@ -905,10 +909,18 @@ public class MainActivity extends Activity {
                         .setPositiveButton("Clear log", (window, which) -> {
                             UsageLog.clear(this);
                             UsageLog.append(this, "Parent cleared the usage log");
-                            text.setText(UsageLog.readAll(this));
+                            text.setText(logViewText());
                         })
                         .setNegativeButton("Cancel", null)
                         .show());
+    }
+
+    private String logViewText() {
+        String entries = UsageLog.readAll(this);
+        if (entries.isEmpty()) return "No log entries yet.";
+        String shown = UsageLog.recent(entries, UsageLog.VIEW_CHARS);
+        return shown.length() == entries.length() ? shown
+                : "Showing the most recent entries. Older entries stay on this device.\n\n" + shown;
     }
 
     private void chooseApps() {

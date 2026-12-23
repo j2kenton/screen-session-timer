@@ -32,7 +32,10 @@ final class UsageLog {
     private static final String NAME = "usage.log";
     private static final DateTimeFormatter STAMP =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    /** The Android viewer shows and copies at most this much, newest last. */
+    static final int VIEW_CHARS = 200_000;
     private static final Object GATE = new Object();
+    private static LocalDate lastTrimDay;
 
     private UsageLog() { }
 
@@ -68,6 +71,10 @@ final class UsageLog {
         synchronized (GATE) {
             try {
                 File file = new File(context.getFilesDir(), NAME);
+                // Enforce retention once a day, across every file, so a quiet
+                // device that never reaches the size cap still drops old lines.
+                LocalDate today = LocalDate.now();
+                if (!today.equals(lastTrimDay)) { lastTrimDay = today; trimExpired(file, today); }
                 String line = format(LocalDateTime.now(), message) + "\n";
                 if (file.exists() && shouldRotate(file.length(),
                         line.getBytes(StandardCharsets.UTF_8).length))
@@ -80,6 +87,35 @@ final class UsageLog {
                 // Logging must never break the timer.
             }
         }
+    }
+
+    /** Drops lines older than retention from every file; empty rotated files are deleted. */
+    static void trimExpired(File file, LocalDate today) {
+        for (int index = 0; index <= ROTATED_FILES; index++) {
+            File part = index == 0 ? file : rotated(file, index);
+            try {
+                if (!part.exists()) continue;
+                List<String> lines = readLines(part);
+                List<String> kept = withinRetention(lines, today);
+                if (kept.size() == lines.size()) continue;
+                if (kept.isEmpty() && index > 0) { part.delete(); continue; }
+                try (BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(
+                        new FileOutputStream(part, false), StandardCharsets.UTF_8))) {
+                    for (String line : kept) { writer.write(line); writer.write('\n'); }
+                }
+            } catch (IOException | RuntimeException ignored) { }
+        }
+    }
+
+    /**
+     * The newest part of the log, cut at a line start, so the viewer stays
+     * quick and Copy stays under Android's clipboard size limit.
+     */
+    static String recent(String text, int maxChars) {
+        if (text.length() <= maxChars) return text;
+        int start = text.length() - maxChars;
+        int lineStart = text.indexOf('\n', start);
+        return lineStart < 0 ? text.substring(start) : text.substring(lineStart + 1);
     }
 
     private static void rotate(File file) {

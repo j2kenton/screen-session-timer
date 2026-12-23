@@ -31,4 +31,21 @@ public final class UsageLogTest {
         assertTrue(kept.get(0).contains("recent"));
         assertTrue(kept.get(1).contains("undated"));
     }
+
+    @Test public void viewerKeepsTheNewestWholeLines() {
+        assertEquals("short", UsageLog.recent("short", 100));
+        assertEquals("line three\n", UsageLog.recent("line one\nline two\nline three\n", 15));
+    }
+
+    @Test public void expiredLinesAreDroppedFromEveryFile() throws java.io.IOException {
+        java.io.File dir = java.nio.file.Files.createTempDirectory("usage-log").toFile();
+        java.io.File current = new java.io.File(dir, "usage.log");
+        java.io.File older = new java.io.File(dir, "usage.log.1");
+        java.nio.file.Files.write(older.toPath(), "2026-01-01 10:00:00 old\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        java.nio.file.Files.write(current.toPath(),
+                "2026-01-02 10:00:00 old too\n2026-12-23 10:00:00 recent\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        UsageLog.trimExpired(current, LocalDate.of(2026, 12, 23));
+        assertFalse(older.exists());
+        assertEquals(Arrays.asList("2026-12-23 10:00:00 recent"), java.nio.file.Files.readAllLines(current.toPath()));
+    }
 }

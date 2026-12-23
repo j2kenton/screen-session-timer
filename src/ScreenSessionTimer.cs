@@ -2678,6 +2678,11 @@ internal static class Program
             Assert(UsageLog.ReadAll(usagePath).Contains(" first"), "Usage log appends and reads back");
             UsageLog.Clear(usagePath);
             Assert(UsageLog.ReadAll(usagePath) == "", "Usage log clears");
+            File.WriteAllText(usagePath + ".1", "2026-01-01 10:00:00 old\n");
+            File.WriteAllText(usagePath, "2026-01-02 10:00:00 old too\n2026-12-23 10:00:00 recent\n");
+            UsageLog.TrimExpired(usagePath, new DateTime(2026, 12, 23));
+            Assert(!File.Exists(usagePath + ".1") && UsageLog.ReadAll(usagePath) == "2026-12-23 10:00:00 recent" + Environment.NewLine,
+                "Usage log drops expired lines from every file, even below the size cap");
         }
         finally { UsageLog.Clear(usagePath); }
         Log(log, "PASSED: shared activity, configurable limits, manual extensions, warning schedules, grace, break, PIN, sleep request, overlay, preferences, session restore, tamper checks, and usage log.");

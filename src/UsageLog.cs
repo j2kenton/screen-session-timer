@@ -20,6 +20,7 @@ internal static class UsageLog
     public const int RetentionDays = 90;
 
     private static readonly object Gate = new object();
+    private static DateTime lastTrimDay = DateTime.MinValue;
 
     public static string Format(DateTime when, string message)
     {
@@ -63,11 +64,36 @@ internal static class UsageLog
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path)));
+                // Enforce retention once a day, across every file, so a quiet
+                // device that never reaches the size cap still drops old lines.
+                DateTime today = DateTime.Now.Date;
+                if (today != lastTrimDay) { lastTrimDay = today; TrimExpired(path, today); }
                 string line = Format(DateTime.Now, message) + Environment.NewLine;
                 var info = new FileInfo(path);
                 if (info.Exists && ShouldRotate(info.Length, Encoding.UTF8.GetByteCount(line)))
                     Rotate(path);
                 File.AppendAllText(path, line);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    // Drop lines older than RetentionDays from the current and rotated files.
+    // A rotated file left with nothing is deleted. Append calls this under Gate.
+    internal static void TrimExpired(string path, DateTime today)
+    {
+        for (int index = 0; index <= RotatedFiles; index++)
+        {
+            string file = index == 0 ? path : path + "." + index;
+            try
+            {
+                if (!File.Exists(file)) continue;
+                string[] lines = File.ReadAllLines(file);
+                var kept = WithinRetention(lines, today);
+                if (kept.Count == lines.Length) continue;
+                if (kept.Count == 0 && index > 0) File.Delete(file);
+                else File.WriteAllLines(file, kept.ToArray());
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
