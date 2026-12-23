@@ -250,6 +250,7 @@ internal sealed class FamilyNetwork : IDisposable
 {
     private readonly FamilyLink link;
     private readonly Func<int, string> apply;
+    private readonly Func<string> stopNow;
     private readonly Func<FamilyStatus> readStatus;
     private readonly Action<string> log;
     private readonly X509Certificate2 certificate;
@@ -262,10 +263,12 @@ internal sealed class FamilyNetwork : IDisposable
     private int clients;
     private volatile bool closed;
 
-    public FamilyNetwork(FamilyLink link, Func<int, string> apply, Action<string> log, Func<FamilyStatus> readStatus = null)
+    public FamilyNetwork(FamilyLink link, Func<int, string> apply, Action<string> log, Func<FamilyStatus> readStatus = null,
+        Func<string> stopNow = null)
     {
         this.link = link;
         this.apply = apply;
+        this.stopNow = stopNow;
         this.log = log;
         this.readStatus = readStatus;
         // Take the ports first: a retry while they are busy then costs almost
@@ -364,11 +367,18 @@ internal sealed class FamilyNetwork : IDisposable
                 }
                 int minutes = 0;
                 bool checking = request.Length == 3 && request[0] == "SST1" && request[1] == "CHECK";
+                // STOP is the immediate cutoff. It carries no arguments and is
+                // authorised by exactly the same parent-key proof as SET, so a
+                // device that can set time can stop this one; there is no
+                // separate permission. Older builds do not recognise STOP and
+                // simply close the connection, so the sender gets no
+                // confirmation and nothing is queued for later.
+                bool stopping = request.Length == 3 && request[0] == "SST1" && request[1] == "STOP";
                 bool setting = request.Length == 4 && request[0] == "SST1" && request[1] == "SET"
                     && Int32.TryParse(request[2], NumberStyles.None, CultureInfo.InvariantCulture, out minutes)
                     && minutes >= 0 && minutes <= 1440;
-                if (!checking && !setting) return;
-                string proofInput = "SST1 " + request[1] + " " + challenge + (checking ? "" : " " + request[2]);
+                if (!checking && !setting && !stopping) return;
+                string proofInput = "SST1 " + request[1] + " " + challenge + (setting ? " " + request[2] : "");
 
                 string result;
                 lock (throttle)
@@ -381,7 +391,8 @@ internal sealed class FamilyNetwork : IDisposable
                     }
                     else result = null;
                 }
-                FamilyWire.Write(stream, result ?? (closed ? "UNAVAILABLE" : checking ? "VERIFIED" : apply(minutes)));
+                FamilyWire.Write(stream, result ?? (closed ? "UNAVAILABLE" : checking ? "VERIFIED"
+                    : stopping ? (stopNow == null ? "UNAVAILABLE" : stopNow()) : apply(minutes)));
             }
         }
         catch (IOException) { }
@@ -477,6 +488,11 @@ internal sealed class FamilyNetwork : IDisposable
     public static string Set(FamilyLink link, FamilyDevice device, int minutes)
     {
         return Request(device, link.ParentKey, "SET", " " + minutes.ToString(CultureInfo.InvariantCulture));
+    }
+
+    public static string Stop(FamilyLink link, FamilyDevice device)
+    {
+        return Request(device, link.ParentKey, "STOP", "");
     }
 
     public static string CheckNearby(FamilyLink link)

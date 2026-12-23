@@ -185,6 +185,7 @@ final class FamilyNetwork implements AutoCloseable {
 
     private final Link link;
     private final IntFunction<String> apply;
+    private final Supplier<String> stopNow;
     private final Supplier<Status> readStatus;
     private final String fingerprint;
     private final SSLServerSocket listener;
@@ -194,9 +195,11 @@ final class FamilyNetwork implements AutoCloseable {
     private volatile boolean closed;
     private long nextAttempt;
 
-    FamilyNetwork(Link link, IntFunction<String> apply, Supplier<Status> readStatus) throws IOException, GeneralSecurityException {
+    FamilyNetwork(Link link, IntFunction<String> apply, Supplier<Status> readStatus,
+            Supplier<String> stopNow) throws IOException, GeneralSecurityException {
         this.link = link;
         this.apply = apply;
+        this.stopNow = stopNow;
         this.readStatus = readStatus;
         KeyStore keys = KeyStore.getInstance("AndroidKeyStore");
         keys.load(null);
@@ -286,14 +289,22 @@ final class FamilyNetwork implements AutoCloseable {
                 return;
             }
             boolean checking = request.length == 3 && request[0].equals("SST1") && request[1].equals("CHECK");
+            // STOP is the immediate cutoff. It carries no arguments and is
+            // authorised by exactly the same parent-key proof as SET, so a
+            // device that can set time can stop this one; there is no
+            // separate permission. Older builds do not recognise STOP and
+            // simply close the connection, so the sender gets no
+            // confirmation and nothing is queued for later.
+            boolean stopping = request.length == 3 && request[0].equals("SST1") && request[1].equals("STOP");
             boolean setting = request.length == 4 && request[0].equals("SST1") && request[1].equals("SET")
                     && request[2].matches("[0-9]{1,4}");
-            if (!checking && !setting) return;
+            if (!checking && !setting && !stopping) return;
             int minutes = setting ? Integer.parseInt(request[2]) : 0;
             if (minutes > TimerSession.MAX_MINUTES) return;
-            String proofInput = "SST1 " + request[1] + " " + challenge + (checking ? "" : " " + request[2]);
+            String proofInput = "SST1 " + request[1] + " " + challenge + (setting ? " " + request[2] : "");
             String result = checkProof(proofInput, request[request.length - 1]);
-            write(socket.getOutputStream(), result != null ? result : closed ? "UNAVAILABLE" : checking ? "VERIFIED" : apply.apply(minutes));
+            write(socket.getOutputStream(), result != null ? result : closed ? "UNAVAILABLE"
+                    : checking ? "VERIFIED" : stopping ? stopNow.get() : apply.apply(minutes));
         } catch (IOException | GeneralSecurityException ignored) {
             // A peer can leave or reject a TLS connection before a request is applied.
         } finally { connections.release(); }
@@ -378,6 +389,10 @@ final class FamilyNetwork implements AutoCloseable {
 
     static String set(Link link, Device device, int minutes) throws GeneralSecurityException, IOException {
         return request(device, link.parentKey, "SET", " " + minutes);
+    }
+
+    static String stop(Link link, Device device) throws GeneralSecurityException, IOException {
+        return request(device, link.parentKey, "STOP", "");
     }
 
     static String checkNearby(Link link) {
