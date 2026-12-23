@@ -59,11 +59,13 @@ internal sealed class DailyUsage
             string[] lines = File.ReadAllLines(path);
             long usage, savedDeadline;
             if (lines.Length == 3 && DateTime.TryParseExact(lines[0], "yyyyMMdd", CultureInfo.InvariantCulture,
-                DateTimeStyles.None, out date) && Int64.TryParse(lines[1], out usage) && usage >= 0
+                DateTimeStyles.None, out date) && date.Year < 9999 && Int64.TryParse(lines[1], out usage) && usage >= 0
                 && Int64.TryParse(lines[2], out savedDeadline) && savedDeadline >= 0)
             {
                 SecondsUsed = usage / 1000.0;
-                deadline = savedDeadline;
+                // A deadline further out than the grace period can only come from a
+                // clock change or tampering while closed; never grant more than grace.
+                deadline = Math.Min(savedDeadline, DateTime.UtcNow.AddSeconds(GraceSeconds).Ticks);
             }
         }
         catch (IOException) { }
@@ -75,7 +77,9 @@ internal sealed class DailyUsage
         var local = wall.DateTime;
         var utc = wall.UtcDateTime;
         double elapsed = active && wasActive ? Math.Min(2, Math.Max(0, monotonic - previous)) : 0;
-        bool newDay = date != local.Date;
+        // Only a later day resets the total. Setting the clock back keeps the
+        // stored day and its usage, so it cannot earn a fresh daily budget.
+        bool newDay = local.Date > date;
         if (newDay)
         {
             date = local.Date;
@@ -95,6 +99,11 @@ internal sealed class DailyUsage
             deadline = 0;
             dirty = true;
         }
+        if (deadline > utc.AddSeconds(GraceSeconds).Ticks)
+        {
+            deadline = utc.AddSeconds(GraceSeconds).Ticks;
+            dirty = true;
+        }
         bool startedGrace = active && untilLimit <= 0 && deadline == 0;
         if (startedGrace)
         {
@@ -108,6 +117,16 @@ internal sealed class DailyUsage
         double untilCutoff = Math.Min(GraceSeconds, (deadline - utc.Ticks) / (double)TimeSpan.TicksPerSecond);
         var notice = new LimitNotice(LimitKind.Daily, date.Ticks, untilLimit, untilCutoff);
         return notice.Remaining < (date.AddDays(1) - local).TotalSeconds ? notice : null;
+    }
+
+    // Move the grace deadline with a backwards clock change so the time left
+    // in grace stays the same instead of growing by the size of the jump.
+    public void ShiftDeadline(TimeSpan shift, double monotonic)
+    {
+        if (deadline == 0) return;
+        deadline = Math.Max(0, deadline + shift.Ticks);
+        dirty = true;
+        Save(monotonic);
     }
 
     public void Save(double monotonic)
