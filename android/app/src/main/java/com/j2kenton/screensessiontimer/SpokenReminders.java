@@ -14,9 +14,9 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * Spoken reminders through the device text-to-speech engine. The voice
- * follows the device language where an installed voice offers it, falling
- * back to English and then to any installed voice; if speech is unavailable
+ * Spoken reminders through the device text-to-speech engine. The reminders
+ * are worded in English, so an installed English voice reads them, preferring
+ * the device's own region (see {@link VoiceChoice}); if speech is unavailable
  * at all, {@link #speak} returns false and the caller falls back to the
  * alert sound and the warning notification, so a reminder is never lost.
  */
@@ -42,8 +42,8 @@ final class SpokenReminders {
             return;
         }
         if (!chooseVoice()) {
-            Log.w("ScreenSessionTimer", "No installed text-to-speech voice for the device "
-                    + "language or English; reminders will use the alert sound instead");
+            Log.w("ScreenSessionTimer", "No installed English text-to-speech voice; "
+                    + "reminders will use the alert sound instead");
             return;
         }
         engine.setAudioAttributes(new AudioAttributes.Builder()
@@ -69,9 +69,8 @@ final class SpokenReminders {
             }
             return false;
         }
-        // Some engines report no voice list but can still speak a language.
-        return engine.setLanguage(preferred) >= TextToSpeech.LANG_AVAILABLE
-                || engine.setLanguage(Locale.ENGLISH) >= TextToSpeech.LANG_AVAILABLE;
+        // Some engines report no voice list but can still speak English.
+        return engine.setLanguage(Locale.ENGLISH) >= TextToSpeech.LANG_AVAILABLE;
     }
 
     private static boolean isInstalled(Voice voice) {

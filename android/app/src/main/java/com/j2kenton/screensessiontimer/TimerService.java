@@ -405,7 +405,7 @@ public final class TimerService extends AccessibilityService {
             remoteStop = true;
             cutoffWarningShown = true;
             if (preferences.spoken()) spoken.prepare();
-            postReminder("Stopped by a parent. The phone will lock now.");
+            postReminder("Stopped by a parent. The phone will lock now.", ReminderKind.TIME_UP);
             persistSession(true);
             log(hadTurn
                     ? "Parent stopped this device from another family device. Turn expired; locking now."

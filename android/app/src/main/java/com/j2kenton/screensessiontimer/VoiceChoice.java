@@ -5,18 +5,21 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Which installed text-to-speech voice to try first for spoken reminders:
- * the device's own language and region, then the device language, then
- * English (the reminder wording), then anything else installed. Pure logic
+ * Which installed text-to-speech voice reads the spoken reminders. The
+ * reminders are worded in English, so only English voices are used: one for
+ * the device's own region first (en-IL on an Israeli phone set to English, for
+ * instance), then US English, then any other English. A voice for another
+ * language would read the English text with that language's pronunciation,
+ * so with no English voice installed the reminder chimes instead. Pure logic
  * over locales so it can be unit-tested without a speech engine.
  */
 final class VoiceChoice {
     private VoiceChoice() { }
 
-    /** Indices into {@code voices}, best first; every index appears once. */
+    /** Indices into {@code voices} of the English voices, best first. */
     static List<Integer> preferenceOrder(List<Locale> voices, Locale preferred) {
         List<Integer> order = new ArrayList<>();
-        for (int rank = 0; rank < 5; rank++) {
+        for (int rank = 0; rank < 3; rank++) {
             for (int index = 0; index < voices.size(); index++) {
                 if (rankOf(voices.get(index), preferred) == rank) order.add(index);
             }
@@ -25,17 +28,9 @@ final class VoiceChoice {
     }
 
     private static int rankOf(Locale voice, Locale preferred) {
-        if (voice == null) return 4;
-        if (preferred != null && sameLanguage(voice, preferred)) {
-            return voice.getCountry().equalsIgnoreCase(preferred.getCountry()) ? 0 : 1;
-        }
-        if (Locale.ENGLISH.getLanguage().equals(voice.getLanguage())) {
-            return Locale.US.getCountry().equalsIgnoreCase(voice.getCountry()) ? 2 : 3;
-        }
-        return 4;
-    }
-
-    private static boolean sameLanguage(Locale first, Locale second) {
-        return first.getLanguage().equals(second.getLanguage());
+        if (voice == null || !Locale.ENGLISH.getLanguage().equals(voice.getLanguage())) return -1;
+        if (preferred != null && !preferred.getCountry().isEmpty()
+                && voice.getCountry().equalsIgnoreCase(preferred.getCountry())) return 0;
+        return Locale.US.getCountry().equalsIgnoreCase(voice.getCountry()) ? 1 : 2;
     }
 }

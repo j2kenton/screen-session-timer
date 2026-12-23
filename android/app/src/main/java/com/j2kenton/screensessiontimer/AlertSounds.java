@@ -23,6 +23,15 @@ enum AlertSounds {
         return KEY_MOMENTS;
     }
 
+    /**
+     * The setting a device starts with. Earlier versions chimed at every
+     * reminder, so an upgraded install keeps All reminders rather than
+     * quietly losing its ten- and five-minute chimes.
+     */
+    static AlertSounds initial(boolean existingInstall) {
+        return existingInstall ? ALL_REMINDERS : KEY_MOMENTS;
+    }
+
     boolean shouldPlay(ReminderKind alert) {
         if (alert == null || alert == ReminderKind.NONE) return false;
         return this == ALL_REMINDERS

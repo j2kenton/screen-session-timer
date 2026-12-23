@@ -27,6 +27,11 @@ public final class AlertSoundsTest {
         assertEquals(AlertSounds.ALL_REMINDERS, AlertSounds.parse("ALL_REMINDERS"));
     }
 
+    @Test public void upgradedInstallsKeepChimingAtEveryReminder() {
+        assertEquals(AlertSounds.KEY_MOMENTS, AlertSounds.initial(false));
+        assertEquals(AlertSounds.ALL_REMINDERS, AlertSounds.initial(true));
+    }
+
     @Test public void clicksFollowWindowsRules() {
         assertFalse(AlertSounds.OFF.clickOnHide());
         assertTrue(AlertSounds.KEY_MOMENTS.clickOnHide());

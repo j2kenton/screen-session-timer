@@ -10,6 +10,12 @@ final class TimerPreferences {
 
     TimerPreferences(Context context) {
         preferences = context.getSharedPreferences("timer", Context.MODE_PRIVATE);
+        // Before Alert sounds existed every reminder chimed. An install that
+        // already has settings keeps that; only a new install starts on Key
+        // moments, the Windows default. Decided once and stored.
+        if (!preferences.contains("alert_sounds")) {
+            setAlertSounds(AlertSounds.initial(!preferences.getAll().isEmpty()));
+        }
     }
 
     int soft() { return preferences.getInt("soft_minutes", TimerSession.DEFAULT_SOFT); }

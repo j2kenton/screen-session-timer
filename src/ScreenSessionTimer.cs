@@ -1431,9 +1431,22 @@ internal sealed class TimerApp : ApplicationContext
     private void UpdateStatus()
     {
         if (exited) return;
-        string text = CurrentStatus().TrayText();
-        if (tray.Text != text) tray.Text = text;
+        // Runs after every tick (from GuardedTick's finally), so a failure
+        // here must not escape the tick's own error handling.
+        try
+        {
+            string text = CurrentStatus().TrayText();
+            if (tray.Text != text) tray.Text = text;
+            lastStatusError = null;
+        }
+        catch (Exception error)
+        {
+            if (error.Message != lastStatusError) Log("Could not update the tray status: " + error.Message);
+            lastStatusError = error.Message;
+        }
     }
+
+    private string lastStatusError;
 
     private string CountdownLabel()
     {
@@ -1912,6 +1925,9 @@ internal sealed class TimerApp : ApplicationContext
                 if (familyLink != link) { applied.TrySetResult("UNAVAILABLE"); return; }
                 if (editingTime) { applied.TrySetResult("BUSY"); return; }
                 double now = clock.Elapsed.TotalSeconds;
+                // A parent's stop ends the turn for real, so a one-minute test
+                // running now must not bring the previous turn back on wake.
+                CancelTest("a parent stopped this device from another family device");
                 bool hadTurn = defaults.Enabled && !nextTurn.Waiting
                     && (session.Elapsed > 0 || state == PlayerState.Playing || sessionCutoff.Pending);
                 if (hadTurn) session.Expire();
