@@ -434,6 +434,7 @@ internal sealed class SessionTimer
         }
         else if (state == PlayerState.Playing)
         {
+            if (breakStart.HasValue && Elapsed > 0 && Event == "") Event = "Session resumed";
             inExperience = true;
             breakStart = null;
             Loading = !Finished && !chromePlaying && inRoblox && now < graceEnd;
@@ -866,6 +867,7 @@ internal sealed class TimerApp : ApplicationContext
     private readonly string dailyLimitPath;
     private readonly DailyUsage dailyUsage;
     private readonly Dictionary<LimitKind, LimitNotice> limitWarnings = new Dictionary<LimitKind, LimitNotice>();
+    private readonly HashSet<string> loggedLimitBuffers = new HashSet<string>();
     private BedtimeSchedule bedtime;
     private DailyLimitSettings dailyLimit;
     private LimitNotice displayedLimit;
@@ -884,6 +886,7 @@ internal sealed class TimerApp : ApplicationContext
     // when the panel opens, and not again until it is closed.
     private bool adminSession;
     private Form controlPanel;
+    private Form logViewer;
     private Button panelDisable, panelRemaining, panelNewTurn, panelEndTurn, panelFamilyRemaining;
     private bool lastActivityWasChrome;
     private bool screenLocked;
@@ -1024,6 +1027,7 @@ internal sealed class TimerApp : ApplicationContext
         windowsEvents = new WindowsSessionEvents(
             delegate { resumedSinceLastTick = true; sessionCutoff.Resume(clock.Elapsed.TotalSeconds); },
             delegate(bool locked) {
+                if (locked != screenLocked) Log(locked ? "Windows locked" : "Windows unlocked");
                 screenLocked = locked;
                 if (locked) overlay.Hide();
                 else sessionCutoff.Unlock(clock.Elapsed.TotalSeconds);
@@ -1031,7 +1035,7 @@ internal sealed class TimerApp : ApplicationContext
         tray.Visible = true;
         polling.Tick += delegate { GuardedTick(); };
         polling.Start();
-        Log("Timer started" + (preview ? " in preview mode" : ""));
+        Log("Timer started (version " + typeof(TimerApp).Assembly.GetName().Version + ")" + (preview ? " in preview mode" : ""));
         foreach (string problem in SettingsProblems.Drain()) Log("Settings problem: " + problem);
     }
 
@@ -1082,10 +1086,11 @@ internal sealed class TimerApp : ApplicationContext
             var automatic = PanelButton(panel, AutomaticLabel(), null);
             automatic.Click += delegate { ToggleAutomaticUpdates(); automatic.Text = AutomaticLabel(); };
         }
+        PanelButton(panel, "View logs…", delegate { ShowLogs(); });
         PanelButton(panel, "Exit timer…", delegate {
             if (MessageBox.Show(form, "Exit the timer? Time will not be tracked until it starts again.", AppInfo.Name,
                 MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes)
-                ExitThread();
+                { Log("Parent exited the timer"); ExitThread(); }
         });
         var close = PanelButton(panel, "Close control panel", delegate { form.Close(); });
         form.AcceptButton = close;
@@ -1125,6 +1130,61 @@ internal sealed class TimerApp : ApplicationContext
             scrolls ? available : content);
     }
 
+    // The usage log viewer, inside the PIN-protected control panel. Newest
+    // entries are at the bottom; the view opens scrolled to them.
+    private void ShowLogs()
+    {
+        if (!Authorize("Enter the parent PIN to view the usage log.")) return;
+        if (logViewer != null && !logViewer.IsDisposed) { logViewer.Activate(); return; }
+        var form = new Form {
+            Text = "Usage log",
+            FormBorderStyle = FormBorderStyle.Sizable, StartPosition = FormStartPosition.CenterScreen,
+            TopMost = true, MinimizeBox = false, Font = new Font("Segoe UI", 10),
+            ClientSize = new Size(760, 520), MinimumSize = new Size(420, 300)
+        };
+        var text = new TextBox {
+            Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, WordWrap = false,
+            ScrollBars = ScrollBars.Both, Font = new Font("Consolas", 9),
+            AccessibleName = "Usage log entries, oldest first",
+            Text = UsageLog.ReadAll(logPath)
+        };
+        if (text.TextLength == 0) text.Text = "No log entries yet.";
+        var buttons = new FlowLayoutPanel {
+            Dock = DockStyle.Bottom, FlowDirection = FlowDirection.RightToLeft,
+            WrapContents = false, Height = 48, Padding = new Padding(8)
+        };
+        var close = new Button { Text = "Close", Width = 100, Height = 32, AccessibleName = "Close usage log" };
+        close.Click += delegate { form.Close(); };
+        var copy = new Button { Text = "Copy log", Width = 100, Height = 32, AccessibleName = "Copy usage log" };
+        copy.Click += delegate { Clipboard.SetText(text.Text); };
+        var clear = new Button { Text = "Clear log…", Width = 100, Height = 32, AccessibleName = "Clear usage log" };
+        clear.Click += delegate {
+            if (MessageBox.Show(form, "Clear the whole usage log on this device?", AppInfo.Name,
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                return;
+            UsageLog.Clear(logPath);
+            Log("Parent cleared the usage log");
+            text.Text = UsageLog.ReadAll(logPath);
+            text.SelectionStart = text.TextLength;
+            text.ScrollToCaret();
+        };
+        buttons.Controls.Add(close);
+        buttons.Controls.Add(copy);
+        buttons.Controls.Add(clear);
+        form.Controls.Add(text);
+        form.Controls.Add(buttons);
+        form.AcceptButton = close;
+        form.CancelButton = close;
+        form.Shown += delegate {
+            text.SelectionStart = text.TextLength;
+            text.ScrollToCaret();
+            text.Focus();
+        };
+        logViewer = form;
+        form.FormClosed += delegate { if (logViewer == form) logViewer = null; };
+        form.Show(controlPanel);
+    }
+
     private void UpdateControlPanel()
     {
         if (controlPanel == null || controlPanel.IsDisposed) return;
@@ -1162,6 +1222,7 @@ internal sealed class TimerApp : ApplicationContext
     private void ControlPanelClosed(object sender, FormClosedEventArgs e)
     {
         adminSession = false;
+        if (logViewer != null && !logViewer.IsDisposed) logViewer.Close();
         if (controlPanel == sender) controlPanel = null;
         ((Form)sender).Dispose();
     }
@@ -1178,7 +1239,7 @@ internal sealed class TimerApp : ApplicationContext
     {
         if (!Authorize()) return;
         string replacement = ParentPin.Prompt("Change parent PIN", "Enter and confirm a PIN with 4 to 12 digits.", true);
-        if (replacement != null) { pin.Save(replacement); RefreshTamperBaseline("parent PIN file"); }
+        if (replacement != null) { pin.Save(replacement); RefreshTamperBaseline("parent PIN file"); Log("Parent changed the parent PIN"); }
     }
 
     private string StartupLabel()
@@ -1195,6 +1256,7 @@ internal sealed class TimerApp : ApplicationContext
             else key.SetValue("RobloxTimerMvp", StartupCommand());
         }
         RefreshTamperBaseline("Start with Windows setting");
+        Log("Parent set Start with Windows " + (StartsWithWindows() ? "on" : "off"));
     }
 
     private string AutomaticLabel()
@@ -1210,6 +1272,7 @@ internal sealed class TimerApp : ApplicationContext
             if (AutomaticUpdatesEnabled()) File.Delete(automaticUpdatePath);
             else File.WriteAllText(automaticUpdatePath, "enabled");
             RefreshTamperBaseline("automatic updates setting");
+            Log("Parent set automatic updates " + (AutomaticUpdatesEnabled() ? "on" : "off"));
             nextAutomaticCheck = 0;
         }
         catch (IOException error) { MessageBox.Show(error.Message, AppInfo.Name); }
@@ -1253,6 +1316,7 @@ internal sealed class TimerApp : ApplicationContext
             var start = new ProcessStartInfo(updater, automaticToken == null ? "" : "--automatic " + automaticToken) {
                 WorkingDirectory = folder, UseShellExecute = false, CreateNoWindow = automaticToken != null
             };
+            Log(automaticToken == null ? "Parent opened the updater" : "Automatic update check started");
             using (Process.Start(start)) { }
         }
         catch (Win32Exception error)
@@ -1417,6 +1481,7 @@ internal sealed class TimerApp : ApplicationContext
             else selected.Save(familyPath);
             RefreshTamperBaseline("family network settings");
             StartFamily(selected);
+            Log(selected == null ? "Parent left the family network" : renamed ? "Parent renamed this device on the family network" : linked ? "Parent updated the family passphrase" : "Parent linked this device to the family network");
             if (selected != null) MessageBox.Show((renamed ? "This device now appears as " + selected.DisplayName + "." : linked ? "The family passphrase on this device was updated."
                 : "This device is linked. Open Family network to copy its code.")
                 + (familyNetwork == null ? " Other devices cannot reach it yet. The timer will keep trying to connect." : ""), "Family network");
@@ -1553,6 +1618,7 @@ internal sealed class TimerApp : ApplicationContext
             bedtime = choice;
             bedtimeGrace.SetBufferMinutes(bedtime.BufferMinutes);
             limitWarnings.Remove(LimitKind.Bedtime);
+            Log(bedtime.Enabled ? "Parent set bedtime " + String.Format("{0:00}:{1:00}-{2:00}:{3:00}", bedtime.Start / 60, bedtime.Start % 60, bedtime.End / 60, bedtime.End % 60) + " + " + bedtime.BufferMinutes + " buffer" : "Parent disabled bedtime");
         }
         catch (IOException error) { MessageBox.Show(error.Message, AppInfo.Name); }
         catch (UnauthorizedAccessException error) { MessageBox.Show(error.Message, AppInfo.Name); }
@@ -1571,6 +1637,7 @@ internal sealed class TimerApp : ApplicationContext
             RefreshTamperBaseline("daily limit");
             dailyLimit = choice;
             limitWarnings.Remove(LimitKind.Daily);
+            Log(dailyLimit.Enabled ? "Parent set daily limit " + dailyLimit.Minutes + " minutes + " + dailyLimit.BufferMinutes + " buffer" : "Parent disabled the daily limit");
             UpdateDaily(false, DateTimeOffset.Now, clock.Elapsed.TotalSeconds);
         }
         catch (IOException error) { MessageBox.Show(error.Message, AppInfo.Name); }
@@ -1649,8 +1716,9 @@ internal sealed class TimerApp : ApplicationContext
         if (preview) return true;
         if (adminSession && !update) return true;
         string value = ParentPin.Prompt(AppInfo.Name, instruction, false, update);
-        if (value == null) return false;
-        if (pin.Matches(value)) return true;
+        if (value == null) { Log("Parent PIN prompt cancelled"); return false; }
+        if (pin.Matches(value)) { Log("Parent PIN accepted"); return true; }
+        Log("Incorrect parent PIN entered");
         MessageBox.Show("Incorrect parent PIN.", AppInfo.Name);
         return false;
     }
@@ -1868,10 +1936,12 @@ internal sealed class TimerApp : ApplicationContext
                     if (System.Threading.Mutex.TryOpenExisting(@"Local\ScreenSessionTimer.Updater", out updater))
                     {
                         updater.Dispose();
+                        Log("Closing the timer for an update");
                         ExitThread();
                         return;
                     }
                 }
+                Log("Update close declined or no updater waiting");
                 declineUpdate.Set();
             }
             finally { updatePromptOpen = false; }
@@ -1912,6 +1982,7 @@ internal sealed class TimerApp : ApplicationContext
             if (freeChromeSite != "")
                 Log("Free-language playback not counting: " + ChromePlayback.DisplayName(freeChromeSite)
                     + " (" + playback.FreeLanguage + ")");
+            else Log("Free-language playback stopped");
         }
         bool chromePlaying = site != "" && !screenLocked;
         state = screenLocked ? PlayerState.Closed : chromePlaying ? PlayerState.Playing : robloxState;
@@ -1944,6 +2015,9 @@ internal sealed class TimerApp : ApplicationContext
                 PersistSession(now, true);
                 Log("Session sleep cutoff reached");
             }
+            // Log here, before the bedtime/daily early returns below can drop it.
+            else if (!String.IsNullOrEmpty(session.Event))
+                Log(session.Event + " at " + FormatClock((int)session.Elapsed));
         }
         if (!bedtimeActive) cutoffRetryAt = 0;
         var watch = active && trackingWatchLimit
@@ -1967,8 +2041,6 @@ internal sealed class TimerApp : ApplicationContext
             return;
         }
 
-        string elapsed = FormatClock((int)session.Elapsed);
-        if (!String.IsNullOrEmpty(session.Event)) Log(session.Event + " at " + elapsed);
         string warning = session.Message;
         bool alert = !String.IsNullOrEmpty(warning);
         bool critical = session.Countdown > 0 || session.Finished;
@@ -2010,7 +2082,7 @@ internal sealed class TimerApp : ApplicationContext
                 ? "The computer will go to sleep in a few seconds."
                 : session.Message);
             if (!spoken) sounds.Alert(preferences.Sounds, session.Alert);
-            if (preview) Log("Visual alert: " + session.Alert + (spoken ? " with speech" : TimerSounds.ShouldPlay(preferences.Sounds, session.Alert) ? " with sound" : ""));
+            Log("Warning shown: " + session.Alert + (spoken ? " with speech" : TimerSounds.ShouldPlay(preferences.Sounds, session.Alert) ? " with sound" : ""));
         }
 
     }
@@ -2088,6 +2160,9 @@ internal sealed class TimerApp : ApplicationContext
             : "Buffer time — computer will sleep in " + FormatClock((int)Math.Ceiling(limit.Remaining))
             : (bedtimeLimit ? "Until bedtime starts · " : "Game and video time left today · ") + bufferNote;
 
+        if (limit.Grace && loggedLimitBuffers.Add(limit.Kind + ":" + limit.Window))
+            Log(name + (hasBuffer ? " buffer started — sleep in " + FormatClock((int)Math.Ceiling(limit.Remaining))
+                : " reached with no buffer — sleep now"));
         LimitNotice previous;
         int stage = limit.WarningStage;
         bool warn = limit.WarningLevel > 0 && (!limitWarnings.TryGetValue(limit.Kind, out previous)
@@ -2250,13 +2325,7 @@ internal static class Program
 
     public static void Log(string path, string message)
     {
-        try
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path)));
-            File.AppendAllText(path, DateTime.Now.ToString("HH:mm:ss") + " " + message + Environment.NewLine);
-        }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+        UsageLog.Append(path, message);
     }
 
     private static void Assert(bool condition, string message)
@@ -2586,6 +2655,31 @@ internal static class Program
             if (File.Exists(sessionPath)) File.Delete(sessionPath);
             if (File.Exists(baselinePath)) File.Delete(baselinePath);
         }
-        Log(log, "PASSED: shared activity, configurable limits, manual extensions, warning schedules, grace, break, PIN, sleep request, overlay, preferences, session restore, and tamper checks.");
+
+        Assert(UsageLog.Format(new DateTime(2026, 12, 23, 19, 48, 5), "Session started")
+                == "2026-12-23 19:48:05 Session started",
+            "Usage log lines carry the date and time");
+        Assert(UsageLog.Format(new DateTime(2026, 12, 23), "one\ntwo").IndexOf('\n') < 0,
+            "Usage log keeps one event per line");
+        Assert(!UsageLog.ShouldRotate(0, (int)UsageLog.MaxBytes + 1)
+                && UsageLog.ShouldRotate(UsageLog.MaxBytes, 1)
+                && !UsageLog.ShouldRotate(100, 100),
+            "Usage log rotates only past its size cap");
+        var retained = UsageLog.WithinRetention(new[] {
+                "2026-01-01 10:00:00 old", "2026-12-23 10:00:00 recent", "10:00:00 undated" },
+            new DateTime(2026, 12, 23));
+        Assert(retained.Count == 2 && retained[0].Contains("recent") && retained[1].Contains("undated"),
+            "Usage log retention drops old dated lines and keeps undated ones");
+        string usagePath = log + ".test-usage";
+        try
+        {
+            UsageLog.Clear(usagePath);
+            UsageLog.Append(usagePath, "first");
+            Assert(UsageLog.ReadAll(usagePath).Contains(" first"), "Usage log appends and reads back");
+            UsageLog.Clear(usagePath);
+            Assert(UsageLog.ReadAll(usagePath) == "", "Usage log clears");
+        }
+        finally { UsageLog.Clear(usagePath); }
+        Log(log, "PASSED: shared activity, configurable limits, manual extensions, warning schedules, grace, break, PIN, sleep request, overlay, preferences, session restore, tamper checks, and usage log.");
     }
 }
