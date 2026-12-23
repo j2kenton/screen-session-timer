@@ -66,6 +66,12 @@ final class TrackedApps {
         return app.loadLabel(packages).toString();
     }
 
+    /** Display name for the usage log; the package name if it cannot be read. */
+    String label(String app) {
+        try { return label(packages.getApplicationInfo(app, 0)); }
+        catch (PackageManager.NameNotFoundException ignored) { return app; }
+    }
+
     private static boolean isGame(ApplicationInfo app) {
         return app.category == ApplicationInfo.CATEGORY_GAME || (app.flags & ApplicationInfo.FLAG_IS_GAME) != 0;
     }

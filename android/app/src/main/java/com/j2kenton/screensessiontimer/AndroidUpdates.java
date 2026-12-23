@@ -300,7 +300,7 @@ public final class AndroidUpdates {
         try {
             long installed = context.getPackageManager().getPackageInfo(context.getPackageName(), 0).getLongVersionCode();
             SharedPreferences.Editor edit = preferences.edit().remove("pending_asset").remove("pending_version");
-            if (installed == version) edit.putString("current_asset", pending);
+            if (installed == version) { edit.putString("current_asset", pending); UsageLog.append(context, "Update installed (version code " + installed + ")"); }
             edit.apply();
         } catch (PackageManager.NameNotFoundException ignored) { }
     }
@@ -342,6 +342,7 @@ public final class AndroidUpdates {
                 PendingIntent approval = PendingIntent.getActivity(context, NOTICE,
                         approvalIntent(context).putExtra(Intent.EXTRA_INTENT, systemApproval),
                         PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_ONE_SHOT);
+                UsageLog.append(context, "Update downloaded; Android needs approval to install");
                 status(context, "Android needs you to approve the install.");
                 NotificationManager manager = context.getSystemService(NotificationManager.class);
                 manager.createNotificationChannel(new NotificationChannel(CHANNEL, "App updates", NotificationManager.IMPORTANCE_DEFAULT));

@@ -113,6 +113,18 @@ final class TimerSession {
         if (pausedAt != NOT_SET) pausedAt = now;
     }
 
+    /**
+     * Ends the turn at the hard limit now, buffer included: a parent stopping
+     * this device from another family device. Elapsed is kept at or past the
+     * limit so a restart restores an expired turn, never a fresh one.
+     */
+    void expire(long now) {
+        used = Math.max(elapsed(now), hard);
+        startedAt = NOT_SET;
+        pausedAt = now;
+        nextReminder = reminders.size();
+    }
+
     void applyLimits(int softMinutes, int bufferMinutes, long now) {
         defaultSoft = softMinutes * MINUTE_MS;
         defaultHard = (softMinutes + Math.max(0, bufferMinutes)) * MINUTE_MS;

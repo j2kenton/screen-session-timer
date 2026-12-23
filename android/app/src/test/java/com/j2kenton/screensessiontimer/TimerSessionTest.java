@@ -57,6 +57,29 @@ public final class TimerSessionTest {
         assertFalse(cutoff.observe(129_000, true, true, false));
     }
 
+    @Test public void remoteStopExpiresTheTurnIncludingBufferAndPersistsAsCutoff() {
+        TimerSession session = new TimerSession();
+        session.arm(60, 10);
+        session.update(true, 0);
+        session.expire(10 * TimerSession.MINUTE_MS);
+        assertEquals(0, session.remaining(10 * TimerSession.MINUTE_MS));
+        assertEquals(0, session.lockRemaining(10 * TimerSession.MINUTE_MS));
+        assertFalse(session.isRunning());
+        PersistedSession saved = PersistedSession.of(session, true,
+                10 * TimerSession.MINUTE_MS, 1_000_000, 3);
+        TimerSession restored = new TimerSession();
+        assertTrue(saved.restore(restored, 2_000_000, 900_000, 3));
+        assertEquals(0, restored.lockRemaining(900_000));
+    }
+
+    @Test public void remoteStopCutoffWaitsForItsNotice() {
+        SessionCutoff cutoff = new SessionCutoff();
+        cutoff.start(1_000, 3_000);
+        assertTrue(cutoff.pending());
+        assertEquals(3_000, cutoff.remaining(1_000));
+        assertEquals(0, cutoff.remaining(4_000));
+    }
+
     @Test public void dailyUsagePersistsGraceAndRollsOverAtMidnight() {
         LocalDateTime evening = LocalDateTime.of(2025, 1, 1, 22, 0);
         long initialWall = 10_000_000;

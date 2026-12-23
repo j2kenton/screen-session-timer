@@ -82,6 +82,33 @@ internal static class OverlayUiTest
 
     private static void TestTimingDialogs(string previewDirectory)
     {
+        var catalogue = new[] {
+            new LanguageOption("he", "Hebrew", "עברית"),
+            new LanguageOption("es", "Spanish", "español"),
+            new LanguageOption("en", "English", "English"),
+            new LanguageOption("haw", "Hawaiian", "ʻŌlelo Hawaiʻi")
+        };
+        Check(LanguageCatalog.Suggest("he", null, catalogue)[0].Code == "he",
+            "An exact code should be the first suggestion.");
+        Check(LanguageCatalog.Suggest("HEB", null, catalogue).Single().Code == "he",
+            "A name prefix should suggest its language, ignoring case.");
+        Check(LanguageCatalog.Suggest("espanol", null, catalogue).Single().Code == "es",
+            "A native name should match without its accents.");
+        Check(LanguageCatalog.Suggest("עבר", null, catalogue).Single().Code == "he",
+            "A native-name prefix should suggest its language.");
+        Check(LanguageCatalog.Suggest("he", new[] { "he" }, catalogue).All(option => option.Code != "he"),
+            "Already-selected languages should not be suggested again.");
+        Check(LanguageCatalog.ResolveExact("Spanish", null, catalogue).Code == "es"
+            && LanguageCatalog.ResolveExact("es-MX", null, catalogue).Code == "es",
+            "A full name or a regional code should resolve exactly.");
+        Check(LanguageCatalog.ResolveExact("klingon", null, catalogue) == null
+            && LanguageCatalog.ResolveExact("spa", null, catalogue) == null,
+            "Unmatched or partial typed text should never resolve silently.");
+        Check(LanguageCatalog.ForCode("he").EnglishName == "Hebrew"
+            && LanguageCatalog.ForCode("zz").ToString().Contains("zz"),
+            "Saved codes should show as languages, and unknown codes should survive.");
+        Check(LanguageCatalog.All().All(option => option.Code != "iv" && option.EnglishName.IndexOf("Invariant") < 0),
+            "The invariant culture is not a language to pick.");
         Exception failure = null;
         using (var automation = new Timer { Interval = 80 })
         {
@@ -154,14 +181,28 @@ internal static class OverlayUiTest
                     Check(TextRenderer.MeasureText(label.Text, label.Font, new Size(label.Width, Int32.MaxValue),
                         TextFormatFlags.WordBreak).Height <= label.Height, "Dialog text is cut off: " + label.Text);
                 form.Controls.OfType<CheckBox>().Single().Checked = true;
-                form.Controls.OfType<TextBox>().Single().Text = "he, es-MX";
+                var picker = form.Controls.OfType<ComboBox>().Single();
+                picker.Text = "heb";
+                Check(picker.Items.Cast<LanguageOption>().Any(option => option.Code == "he"),
+                    "Typing a name prefix should suggest Hebrew.");
+                picker.Text = "he";
+                form.Controls.OfType<Button>().Single(button => button.AccessibleName == "Add language").PerformClick();
+                picker.Text = "Spanish";
+                form.Controls.OfType<Button>().Single(button => button.AccessibleName == "Add language").PerformClick();
+                var selected = form.Controls.OfType<ListBox>().Single();
+                Check(selected.Items.Cast<LanguageOption>().Select(option => option.Code)
+                        .SequenceEqual(new[] { "he", "es" }),
+                    "Chosen suggestions should become the selected languages.");
+                selected.SelectedIndex = 1;
+                form.Controls.OfType<Button>().Single(button => button.AccessibleName == "Remove selected language").PerformClick();
+                picker.Text = "es-MX";
                 Save(form, Path.Combine(previewDirectory, "free-languages.png"));
             });
             automation.Start();
             var languages = TimerSettingsDialog.FreeLanguagesDialog(new FreeLanguages(false, null));
             if (failure != null) throw failure;
             Check(languages != null && languages.Enabled && String.Join(",", languages.Codes.ToArray()) == "he,es",
-                "Free languages accepts a comma-separated list.");
+                "Free languages picker adds by code and name, removes, and resolves a regional code on Apply.");
             steps.Enqueue(form => {
                 Check(form.Text == "Bedtime schedule", "Expected the bedtime dialog.");
                 var originalFont = form.Font;

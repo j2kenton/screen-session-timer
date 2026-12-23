@@ -96,7 +96,7 @@ internal static class FamilyControls
 
     public static void SetRemote(FamilyLink link)
     {
-        using (var form = CreateForm("Set time remaining on another device", 379))
+        using (var form = CreateForm("Family devices", 379))
         using (var refresh = new System.Windows.Forms.Timer { Interval = 5000 })
         {
             form.ClientSize = new Size(540, form.ClientSize.Height);
@@ -110,9 +110,14 @@ internal static class FamilyControls
             Label(form, "Minutes left in the current turn", 222);
             var minutes = new NumericUpDown { Left = 16, Top = 248, Width = 110, Minimum = 0, Maximum = 1440, Value = 15 };
             form.Controls.Add(minutes);
-            var status = Label(form, "Select a device to change its remaining time.", 282);
+            var status = Label(form, "Select a device to change its remaining time, or stop it now.", 282);
             status.Width = 508;
             status.Height = 47;
+            var stop = Button(form, "Stop now", 206, 331, null);
+            stop.Width = 108;
+            stop.AccessibleName = "Stop selected device now";
+            stop.AccessibleDescription = "Sleep or lock the selected device immediately, ending its current turn";
+            stop.Enabled = false;
             var set = Button(form, "Apply", 322, 331, null);
             set.Enabled = false;
             form.CancelButton = Button(form, "Close", 426, 331, delegate { form.Close(); });
@@ -122,6 +127,9 @@ internal static class FamilyControls
             Action enableApply = delegate {
                 var device = selected();
                 set.Enabled = !sending && device != null && device.Status.CanEdit;
+                // Stopping is not limited to a current turn: an idle or
+                // disabled device can still be slept or locked once.
+                stop.Enabled = !sending && device != null;
             };
             devices.SelectedIndexChanged += delegate { enableApply(); };
             Action scan = delegate {
@@ -163,8 +171,26 @@ internal static class FamilyControls
                 status.Text = "Waiting for " + device.Name + "…";
                 ThreadPool.QueueUserWorkItem(delegate {
                     string message;
-                    try { message = Status(FamilyNetwork.Set(link, device, amount)); }
-                    catch (Exception) { message = Status("UNAVAILABLE"); }
+                    try { message = Status(FamilyNetwork.Set(link, device, amount), false); }
+                    catch (Exception) { message = Status("UNAVAILABLE", false); }
+                    Post(form, delegate { status.Text = message; sending = false; enableApply(); });
+                });
+            };
+            stop.Click += delegate {
+                var device = selected();
+                if (device == null) return;
+                if (MessageBox.Show(form,
+                    "Stop " + device.Name + " now?\n\nIt will sleep or lock immediately, ending its current turn. "
+                    + "Any buffer does not apply.",
+                    "Stop device now", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
+                    MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+                sending = true;
+                enableApply();
+                status.Text = "Waiting for " + device.Name + "…";
+                ThreadPool.QueueUserWorkItem(delegate {
+                    string message;
+                    try { message = Status(FamilyNetwork.Stop(link, device), true); }
+                    catch (Exception) { message = Status("UNAVAILABLE", true); }
                     Post(form, delegate { status.Text = message; sending = false; enableApply(); });
                 });
             };
@@ -178,15 +204,18 @@ internal static class FamilyControls
         catch (InvalidOperationException) { }
     }
 
-    private static string Status(string reply)
+    private static string Status(string reply, bool stopping)
     {
         switch (reply)
         {
-            case "APPLIED": return "Applied.";
+            case "APPLIED": return stopping
+                ? "Stopped. The device confirmed it is sleeping or locking now."
+                : "Applied.";
             case "NO_TURN": return "This device has no current turn to edit.";
+            case "BUSY": return "That device is in parent settings right now. Nothing was queued; try again in a moment.";
             case "DENIED": return "The saved family credentials differ. Set the same passphrase on both devices in Family network.";
             case "WAIT": return "Too many attempts. Try again shortly.";
-            default: return "Device unavailable. No confirmation received.";
+            default: return "Device unavailable or needs an update. No confirmation received; nothing was queued.";
         }
     }
 
