@@ -6,13 +6,9 @@ let nativePort;
 let retryAfter = 0;
 let previousKey;
 let generation = 0;
+let lastHeartbeat = -Infinity;
 
-// Every playing frame is reported with its detected language ("" when
-// unknown). The desktop app decides which languages are free; if any
-// playing video is not in a free language, the timer counts.
-function send(entries) {
-  const key = entries.map(entry => entry.site + "|" + entry.language).join(",");
-  if (!nativePort && !entries.length) return;
+function connect() {
   if (!nativePort && Date.now() >= retryAfter) {
     nativePort = chrome.runtime.connectNative(host);
     nativePort.onDisconnect.addListener(() => {
@@ -22,10 +18,34 @@ function send(entries) {
       retryAfter = Date.now() + 3000;
     });
   }
-  if (nativePort && (entries.length || key !== previousKey)) {
+  return nativePort;
+}
+
+// Every playing frame is reported with its detected language ("" when
+// unknown). The desktop app decides which languages are free; if any
+// playing video is not in a free language, the timer counts.
+function send(entries) {
+  const key = entries.map(entry => entry.site + "|" + entry.language).join(",");
+  if (!nativePort && !entries.length) return;
+  if (connect() && (entries.length || key !== previousKey)) {
     nativePort.postMessage({ site: entries.length ? entries[0].site : "", entries });
     previousKey = key;
   }
+}
+
+// Extension-alive signal, distinct from playback: no site field, so it
+// neither starts nor clears counted playback. Sent on worker start and
+// then every 30 seconds by alarm, including while nothing is playing, so
+// the desktop can tell a missing/disabled extension from an idle one.
+function heartbeat() {
+  // An alarm that wakes a terminated worker also runs the startup call
+  // below; send one heartbeat for the pair, not two back to back.
+  if (Date.now() - lastHeartbeat < 10000 || !connect()) return;
+  // A fresh connection has reported no playback yet; record that idle
+  // state so the next update does not send a spurious { site: "" }.
+  if (previousKey === undefined) previousKey = "";
+  lastHeartbeat = Date.now();
+  nativePort.postMessage({ type: "heartbeat" });
 }
 
 async function update() {
@@ -71,3 +91,13 @@ chrome.tabs.onRemoved.addListener(tab => {
   void update();
 });
 setInterval(update, 1000);
+// Alarms wake the MV3 service worker after Chrome terminates it for
+// idleness; an interval alone would stop with the worker. Create the
+// alarm only when missing so restarts do not keep pushing it back.
+chrome.alarms.onAlarm.addListener(alarm => {
+  if (alarm.name === "heartbeat") heartbeat();
+});
+chrome.alarms.get("heartbeat", alarm => {
+  if (!alarm) chrome.alarms.create("heartbeat", { periodInMinutes: 0.5 });
+});
+heartbeat();

@@ -15,8 +15,9 @@ internal static class ChromeTimerBridge
         string directory = ChromePlayback.DirectoryPath(Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RobloxTimerMvp"));
         string output = Path.Combine(directory, Process.GetCurrentProcess().Id + ".state");
+        string heartbeat = ChromePlayback.HeartbeatPath(output);
         try { return Receive(Console.OpenStandardInput(), output); }
-        finally { Clear(output); Clear(output + ".tmp"); }
+        finally { Clear(output); Clear(output + ".tmp"); Clear(heartbeat); Clear(heartbeat + ".tmp"); }
     }
 
     internal static int Receive(Stream input, string output)
@@ -36,6 +37,13 @@ internal static class ChromeTimerBridge
                 if (message == null) continue;
                 var lines = new List<string>();
                 object value;
+                // {"type":"heartbeat"} proves the extension is alive even when
+                // nothing is playing; it neither starts nor clears playback.
+                if (message.TryGetValue("type", out value) && (value as string) == "heartbeat")
+                {
+                    Publish(ChromePlayback.HeartbeatPath(output), "heartbeat");
+                    continue;
+                }
                 // JavaScriptSerializer returns JSON arrays as object[], so accept any list.
                 if (message.TryGetValue("entries", out value) && value is System.Collections.IList)
                 {
@@ -74,6 +82,15 @@ internal static class ChromeTimerBridge
             catch (IOException) { }
         }
         return 0;
+    }
+
+    private static void Publish(string path, string content)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path));
+        string pending = path + ".tmp";
+        File.WriteAllText(pending, content);
+        if (File.Exists(path)) File.Replace(pending, path, null);
+        else File.Move(pending, path);
     }
 
     private static bool ReadFully(Stream stream, byte[] buffer)

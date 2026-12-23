@@ -458,6 +458,9 @@ internal sealed class BedtimeGrace
                     window = savedWindow;
                     deadline = lines.Length == 2
                         ? Math.Min(DateTime.MaxValue.Ticks, savedDeadline + TimeSpan.FromMinutes(5).Ticks) : savedDeadline;
+                    // Never restore more than the grace period, however the clock
+                    // or the file was changed while the timer was closed.
+                    deadline = Math.Min(deadline, DateTime.UtcNow.AddSeconds(DailyUsage.GraceSeconds).Ticks);
                 }
                 else SettingsProblems.Report(path, "tonight's bedtime countdown starts again");
             }
@@ -470,9 +473,23 @@ internal sealed class BedtimeGrace
 
     public void Start(int key, DateTime utcNow)
     {
-        if (Started(key)) return;
+        if (Started(key))
+        {
+            long latest = utcNow.AddSeconds(DailyUsage.GraceSeconds).Ticks;
+            if (deadline > latest) { deadline = latest; Save(); }
+            return;
+        }
         window = key;
         deadline = utcNow.AddSeconds(DailyUsage.GraceSeconds).Ticks;
+        Save();
+    }
+
+    // Move the deadline with a backwards clock change so the grace left
+    // stays the same instead of growing by the size of the jump.
+    public void ShiftDeadline(TimeSpan shift)
+    {
+        if (deadline == 0) return;
+        deadline = Math.Max(0, deadline + shift.Ticks);
         Save();
     }
 
@@ -528,6 +545,16 @@ internal sealed class TrackingDisable
 
     public bool IsDisabled(DateTime utcNow) { return until == UntilEnabled || until > utcNow.Ticks; }
 
+    public bool HasExpiredDisable(DateTime utcNow) { return until > 0 && until <= utcNow.Ticks; }
+
+    // Move a timed disable with a backwards clock change so setting the
+    // clock back cannot stretch the pause a parent chose.
+    public void ShiftDeadline(TimeSpan shift)
+    {
+        if (until <= 0) return;
+        Save(Math.Max(0, until + shift.Ticks));
+    }
+
     public string Description()
     {
         return until == UntilEnabled ? "Disabled until you turn it back on"
@@ -537,7 +564,11 @@ internal sealed class TrackingDisable
     public void Set(int hours, DateTime utcNow)
     {
         if (hours < UntilEnabled || hours > MaxHours) throw new ArgumentOutOfRangeException("hours");
-        long value = hours > 0 ? utcNow.AddHours(hours).Ticks : hours;
+        Save(hours > 0 ? utcNow.AddHours(hours).Ticks : hours);
+    }
+
+    private void Save(long value)
+    {
         if (path != null)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path));

@@ -11,6 +11,8 @@ assert.equal(watchSite("https://www.youtube.com/"), "youtube");
 assert.equal(watchSite("https://www.youtube.com/feed/subscriptions"), "youtube");
 assert.equal(watchSite("https://www.youtube.com/results?search_query=example"), "youtube");
 assert.equal(watchSite("https://studio.youtube.com/"), "");
+assert.equal(watchSite("https://music.youtube.com/watch?v=abc"), "");
+assert.equal(watchSite("https://tv.youtube.com/watch?v=abc"), "");
 assert.equal(watchSite("https://www.youtubekids.com/watch?v=abc"), "youtube-kids");
 assert.equal(watchSite("https://www.netflix.com/watch/123"), "netflix");
 assert.equal(watchSite("https://www.netflix.com/browse"), "");
@@ -112,6 +114,8 @@ async function workerTest() {
   const listeners = {};
   const event = label => ({ addListener(callback) { listeners[label] = callback; } });
   const sent = [];
+  const heartbeats = [];
+  const alarms = [];
   const youtube = { id: 7, url: "https://www.youtube.com/watch?v=abc", active: false };
   const meet = { id: 8, url: "https://meet.google.com/abc", active: true };
   const kids = { id: 9, url: "https://www.youtubekids.com/watch?v=abc", active: false };
@@ -125,7 +129,15 @@ async function workerTest() {
     chrome: {
       runtime: {
         onMessage: event("message"),
-        connectNative: () => ({ onDisconnect: event("disconnect"), postMessage: message => sent.push(message.entries) })
+        connectNative: () => ({
+          onDisconnect: event("disconnect"),
+          postMessage: message => message.type === "heartbeat" ? heartbeats.push(message) : sent.push(message.entries)
+        })
+      },
+      alarms: {
+        onAlarm: event("alarm"),
+        get: (name, callback) => callback(undefined),
+        create: (name, options) => alarms.push({ name, ...options })
       },
       tabs: {
         get: async id => tabs.get(id),
@@ -140,6 +152,17 @@ async function workerTest() {
   const update = async (label, ...args) => { listeners[label](...args); await settled(); };
   const playing = { type: "playback", playing: true };
   const sites = () => Array.from(sent.at(-1), entry => entry.site);
+  assert.deepEqual(alarms, [{ name: "heartbeat", periodInMinutes: 0.5 }], "Heartbeat alarm should run every 30 seconds");
+  assert.deepEqual(heartbeats.map(message => ({ ...message })), [{ type: "heartbeat" }], "Worker start should send one site-less heartbeat");
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8"));
+  assert.deepEqual(manifest.permissions, ["nativeMessaging", "alarms"]);
+  await update("alarm", { name: "other" });
+  assert.equal(heartbeats.length, 1, "Unrelated alarms must not send a heartbeat");
+  await update("alarm", { name: "heartbeat" });
+  assert.equal(heartbeats.length, 1, "The alarm that wakes the worker must not duplicate the startup heartbeat");
+  now += 30000;
+  await update("alarm", { name: "heartbeat" });
+  assert.deepEqual({ ...heartbeats.at(-1) }, { type: "heartbeat" }, "Heartbeat alarm should report the extension alive while idle");
   await update("tick");
   assert.deepEqual(sent, [], "An idle YouTube feed should not start the timer");
   await update("message", playing, { tab: feed, frameId: 0 });
@@ -161,12 +184,15 @@ async function workerTest() {
   assert.equal(sent.at(-1).length, 0);
   await update("message", playing, { tab: netflix, frameId: 0 });
   assert.deepEqual(sites(), ["netflix"]);
+  now += 30000;
+  await update("alarm", { name: "heartbeat" });
+  assert.deepEqual(sites(), ["netflix"], "A heartbeat during playback must not clear the counted site");
   now += 3000;
   await update("tick");
   assert.equal(sent.at(-1).length, 0);
 }
 
-hiddenContentTest().then(workerTest).then(() => console.log("PASSED: YouTube inline playback, idle thumbnails, foreground and background playback, pause, call exclusion, expiry, and language detection."), error => {
+hiddenContentTest().then(workerTest).then(() => console.log("PASSED: YouTube inline playback, idle thumbnails, foreground and background playback, pause, call exclusion, expiry, language detection, and extension heartbeat."), error => {
   console.error(error);
   process.exitCode = 1;
 });

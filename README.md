@@ -20,7 +20,7 @@ A screen-time timer with a shared countdown for games and video, optional spoken
 
 The overlay and reminders identify the next limit or cutoff, whichever is due first. Bedtime and daily cutoffs only sleep or lock the device during tracked activity. Switch to Home or an untracked app to stop counting on Android.
 
-Open **Bedtime schedule** or **Daily limit** from the Windows **Parent control panel** or Android **Parent controls**. Windows prompts for the parent PIN once when the control panel opens; everything inside it then works without another prompt until you close the panel. Android likewise confirms the device screen lock once when **Parent controls** opens, and returns there after each setting until you choose **Close parent controls**. The daily total is stored locally in the Windows account or Android profile running the app.
+Open **Bedtime schedule** or **Daily limit** from the Windows **Parent control panel** or Android **Parent controls**. Windows prompts for the parent PIN once when the control panel opens; everything inside it then works without another prompt until you close the panel. Android likewise confirms the device screen lock once when **Parent controls** opens, and returns there after each setting until you choose **Close parent controls**; without a secure screen lock (PIN, pattern or password) that only a parent knows, parent controls stay unavailable. The daily total is stored locally in the Windows account or Android profile running the app. Bedtime and the daily reset follow the device clock, so leave automatic date and time turned on on both Windows and Android; a changed clock moves bedtime and the midnight reset with it.
 
 ## Set time remaining from another device
 
@@ -47,6 +47,8 @@ The release ZIP contains **Screen Session Timer.exe** and **Update Screen Sessio
 
 ### Install on Windows
 
+Give the child a separate standard (non-administrator) Windows account, keep the administrator account and its password parent-only, and install and run the timer in the child's account. Turn on **Require sign-in** on wake in Windows sign-in options, so a sleep cutoff cannot be waved away with a keypress. [Microsoft’s wake sign-in guide](https://support.microsoft.com/en-us/windows/security/securing-your-device)
+
 1. Download the Windows ZIP above and choose **Extract All**. Put the files in a folder you plan to keep.
 2. Open **Screen Session Timer.exe** from the top level of the extracted folder and set a parent PIN. **Update Screen Session Timer.exe** is next to it. If Explorer hides file extensions, both appear as **Application** files. Look for the blue stopwatch in the Windows tray, including under the **^** overflow menu.
 3. For Roblox, use the blue **Roblox - Windows** app from the Microsoft Store. Join an experience and look for **Loading**, followed by the countdown after the 30-second grace period. [Roblox’s guide](https://en.help.roblox.com/hc/en-us/articles/40842585714196-Get-the-New-and-Improved-Roblox-App-in-the-Microsoft-Store)
@@ -57,9 +59,13 @@ The download is an unsigned Windows build. The source build instructions are bel
 
 1. In the extracted folder, open **Set Up Chrome.exe** and click **Register and open Chrome**.
 2. In the Chrome profile that will play videos, open `chrome://extensions`, turn on **Developer mode**, then choose **Load unpacked**. Select the **chrome** folder inside the extracted ZIP. The setup helper can copy the folder path. [Chrome’s extension setup guide](https://developer.chrome.com/docs/extensions/get-started/tutorial/hello-world#load-unpacked)
-3. Refresh any video tabs that were already open. Play a YouTube video and look for **Watching in Chrome** on the overlay.
+3. Refresh any video tabs that were already open. Play a YouTube video and look for **Watching in Chrome** on the overlay. If Chrome is running but the extension stops reporting in, the tray shows a warning that it may be disabled or need reloading.
 
 Run setup under the Windows account that will use the timer. If you move the extracted folder, run Chrome setup again and load the extension from the new path.
+
+> **What doesn't count on Windows:** other browsers; another Chrome profile, an Incognito window, or a Guest profile; playback while the extension is disabled or removed; native or downloaded apps and downloaded videos, such as the YouTube or Netflix Windows apps; and `music.youtube.com` or `tv.youtube.com`. Only `youtube.com` (including `www` and `m`), YouTube Kids watch pages, and Netflix watch pages in the profile with the extension count.
+
+Chrome's `ExtensionInstallForcelist` policy can force-install an extension and stop it being disabled, but only one published to the Chrome Web Store or self-hosted as a CRX with an update URL. It cannot force-install the unpacked folder above, so check from time to time that the extension is still enabled in the child's profile.
 
 #### Update on Windows
 
@@ -71,7 +77,7 @@ To opt in, right-click the tray icon, open **Parent control panel**, enter the p
 
 If your folder doesn't have the updater yet, exit the timer from its control panel, download the [latest Windows ZIP](https://github.com/j2kenton/screen-session-timer/releases/latest/download/Screen-Session-Timer-Windows-x64.zip), and extract it into the same folder, replacing the existing app files. That adds the updater for next time.
 
-Your PIN, limits, daily total, overlay position, and sound preferences are saved under `%LOCALAPPDATA%\RobloxTimerMvp`, separate from the app files. They carry over when you reopen the timer under the same Windows account. Restarting the app starts a fresh session countdown, so update between turns.
+Your PIN, limits, daily total, overlay position, and sound preferences are saved under `%LOCALAPPDATA%\RobloxTimerMvp`, separate from the app files. They carry over when you reopen the timer under the same Windows account. Restarting the app resumes the current turn, including an expired turn waiting for a parent, so closing and reopening it does not grant more time.
 
 ### Use the timer
 
@@ -101,11 +107,13 @@ A five-minute break resets the session. Roblox and Chrome share the countdown, a
 
 ### Limits and privacy
 
-The cutoff requests sleep for the whole PC. The test suite simulates sleep, so verify the sleep and wake behavior on the PC where you plan to use it. Configure Windows to require sign-in after waking if you want an adult to unlock it. The parent PIN protects the timer’s own controls. [Microsoft’s wake sign-in guide](https://support.microsoft.com/en-us/windows/security/securing-your-device)
+The cutoff requests sleep for the whole PC. The test suite simulates sleep, so verify the sleep and wake behavior on the PC where you plan to use it.
+
+Treat the timer as a deterrent, not enforcement. It runs inside the child's own Windows account, so the parent PIN protects the timer's controls but cannot make it tamper-proof: a determined child with administrator access, or enough access to that same account, can close the timer, disable or remove the Chrome extension, change its settings, or simply use another account or browser. A separate standard account, a parent-only administrator password, sign-in on wake, and the parent PIN raise the bar; they do not remove it. If you need a hard limit a child cannot switch off, pair this with operating-system family controls or a managed device.
 
 After a session cutoff, a confirmed Windows wake and unlock starts a fresh turn automatically. If Windows cannot confirm both, the turn stays expired. The overlay points to **Start new turn** in the control panel and requests sleep again if tracked activity is still running after the one-minute reminder. The daily budget and bedtime deadline still apply.
 
-Roblox detection uses the game process’s local network activity and can vary across builds and experiences. The Chrome extension reports the service name, playback state, and detected language to the desktop app. The app stores its PIN hash, preferences, and activity log under `%LOCALAPPDATA%\RobloxTimerMvp` on the PC.
+Roblox detection uses the game process’s local network activity and can vary across builds and experiences. The Chrome extension reports the service name, playback state, and detected language to the desktop app. The app stores its PIN hash, preferences, and activity log under `%LOCALAPPDATA%\RobloxTimerMvp` on the PC. The log also records settings changed outside the timer, a missing PIN file, and runs that did not shut down cleanly.
 
 ### Build and update from a local clone
 
@@ -143,7 +151,7 @@ The Android preview runs on Android 9 or newer.
 3. If **Enable screen lock** is visible, tap it, select **Screen Session Timer** in Android's Accessibility settings, and turn on the service. The Accessibility shortcut is optional.
 4. For countdown and warning notifications, tap **Allow timer notifications**. Tracking and screen lock use Usage Access and the Accessibility service.
 5. Open a game, YouTube, YouTube Kids, Netflix, or Disney+. The countdown starts automatically once the permissions are enabled. The defaults are 60 minutes to stop and 70 minutes to screen lock. To check the cutoff quickly, select **Parent controls → Run one-minute test**.
-6. Switch to Home or another untracked app, then return. The shared countdown should pause and resume within about a second. A five-minute break clears the time used.
+6. Switch to Home or another untracked app, then return. The shared countdown should pause and resume within about a second. A five-minute break clears the time used. The current turn is saved on the phone, so force-stopping the app, toggling Accessibility, rebooting or updating does not start a fresh turn; time while the service was off counts against a turn that was running, and a paused turn still needs its five-minute break after the service returns.
 7. Expect a warning with about ten seconds left until lock. After the session limit locks the phone, a verified device unlock starts a fresh turn automatically. If the app cannot verify the unlock, use **Parent controls → Start new turn**. The phone tries to lock again after a one-minute reminder if tracked activity continues.
 
 ### Parent controls
@@ -152,7 +160,7 @@ The Android preview runs on Android 9 or newer.
 
 Choose **Disable timer** under **Parent controls** to suspend tracking. While disabled, use **Enable timer now** to turn it back on early.
 
-Android asks for the phone’s screen-lock credential once when opening **Parent controls**; after each setting it returns there without asking again, until you choose **Close parent controls**. You’ll need a screen lock to change the limits, bedtime schedule, or timer pause. In **Limits and countdown**, set the time to stop and the total time before screen lock. Changes apply immediately, including time already used in the current turn. Use **Set time remaining** to give the current turn a different amount of time. **Start new turn** starts over with your defaults.
+Android asks for the phone’s screen-lock credential once when opening **Parent controls**; after each setting it returns there without asking again, until you choose **Close parent controls**. A secure screen lock (PIN, pattern, or password, not swipe or none) is required to change the limits, bedtime schedule, or timer pause, and that credential must be parent-only: if the child knows the device PIN, or their fingerprint or face is enrolled, they can open **Parent controls** and change the limits themselves. As on Windows, this is a deterrent rather than enforcement against a child who can reach Android Settings and turn off the app's permissions or uninstall it. In **Limits and countdown**, set the time to stop and the total time before screen lock. Changes apply immediately, including time already used in the current turn. Use **Set time remaining** to give the current turn a different amount of time. **Start new turn** starts over with your defaults.
 
 For direct APK installs, open **Parent controls → Automatic updates → Turn on**. When Android opens its settings, allow installs from Screen Session Timer. The app checks GitHub in the background, verifies the APK, and attempts to install it. If Android needs approval, tap the update notification or **Approve app update** on the main screen. Android controls when scheduled checks run and when install confirmation is required. [Android installer rules](https://developer.android.com/reference/android/content/pm/PackageInstaller.SessionParams#setRequireUserAction(int))
 
@@ -168,9 +176,9 @@ Open **App info for restricted settings** from the timer. You can also go to **S
 
 ### What the timer counts
 
-Game menus, video browsing, and paused videos count while a tracked app is in the foreground. Chrome and other browsers are outside the default list. Split screen and picture-in-picture are outside the preview's scope.
+Game menus, video browsing, and paused videos count while a tracked app is in the foreground. Chrome and other browsers are outside the default list. A tracked app in split screen or picture-in-picture counts while its window is on screen, even if another app has focus.
 
-Usage Access provides app foreground and background events. The Accessibility service draws the countdown and locks the screen. The service receives zero accessibility events and has no window-content or screenshot capability. App selections and limits are saved locally.
+Usage Access provides app foreground and background events. The Accessibility service draws the countdown, locks the screen, and receives window-change events only to know which apps are on screen in split screen or picture-in-picture. It has no window-content or screenshot capability. App selections, limits and the current turn are saved locally.
 
 ### Build Android from source
 

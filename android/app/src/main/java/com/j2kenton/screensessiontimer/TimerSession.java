@@ -53,6 +53,37 @@ final class TimerSession {
 
     boolean isArmed() { return armed; }
     boolean isRunning() { return startedAt != NOT_SET; }
+    boolean isPaused() { return pausedAt != NOT_SET; }
+    long softLimit() { return soft; }
+    long hardLimit() { return hard; }
+    long defaultSoftLimit() { return defaultSoft; }
+    long defaultHardLimit() { return defaultHard; }
+
+    /**
+     * Restores a persisted turn (see PersistedSession). A turn that was running or
+     * paused restarts its break clock at {@code now}: downtime never completes a
+     * break. A turn still waiting for its first activity stays waiting.
+     */
+    void restore(long soft, long hard, long defaultSoft, long defaultHard,
+            long elapsed, boolean paused, long now) {
+        stop();
+        this.defaultSoft = defaultSoft;
+        this.defaultHard = defaultHard;
+        used = elapsed;
+        schedule(soft, hard, elapsed, true);
+        armed = true;
+        pausedAt = paused ? now : NOT_SET;
+    }
+
+    /** Pauses without letting the break finish, e.g. while app detection is revoked. */
+    void suspend(long now) {
+        if (!armed) return;
+        if (isRunning()) {
+            used = elapsed(now);
+            startedAt = NOT_SET;
+        }
+        if (used > 0 || pausedAt != NOT_SET) pausedAt = now;
+    }
 
     void update(boolean active, long now) {
         if (!armed) return;
@@ -88,7 +119,7 @@ final class TimerSession {
     long lockRemaining(long now) { return Math.max(0, hard - elapsed(now)); }
     boolean breakFinished(long now) { return pausedAt != NOT_SET && now - pausedAt >= BREAK_MS; }
 
-    private long elapsed(long now) { return used + (isRunning() ? now - startedAt : 0); }
+    long elapsed(long now) { return used + (isRunning() ? now - startedAt : 0); }
 
     String takeReminder(long now) {
         if (!isRunning() || nextReminder >= reminders.size()) return null;

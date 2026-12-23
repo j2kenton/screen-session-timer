@@ -22,15 +22,42 @@ final class DailyUsage {
         this.deadline = Math.max(0, deadline);
     }
 
+    /**
+     * A grace deadline is at most ten minutes out. Clamping a stored deadline to
+     * {@code wall + GRACE_MS} (and saving the clamped value) stops a clock set
+     * backwards from stretching the grace period. 0 means no deadline.
+     */
+    static long clampGraceDeadline(long deadline, long wall) {
+        if (deadline <= 0) return 0;
+        return Math.min(deadline, wall + GRACE_MS);
+    }
+
+    /** Shifts the stored day and grace deadline by a detected device-clock change. */
+    void adjustClockChange(long deltaMs, long dayDelta) {
+        if (day != Long.MIN_VALUE) day += dayDelta;
+        if (deadline > 0) deadline += deltaMs;
+        dirty = true;
+        saveNow = true;
+    }
+
     LimitNotice update(boolean active, LocalDateTime local, long wall, long now, int limitMinutes) {
         long today = local.toLocalDate().toEpochDay();
         long elapsed = active && wasActive ? Math.min(2_000, Math.max(0, now - previous)) : 0;
-        boolean newDay = day != today;
+        // Only a later date resets the total. A date that moved backwards (clock
+        // change or travel) keeps the stored day, usage and deadline, so setting
+        // the clock back cannot hand out a fresh daily budget.
+        boolean newDay = today > day;
         if (newDay) {
             day = today;
             used = 0;
             deadline = 0;
             elapsed = Math.min(elapsed, local.toLocalTime().toNanoOfDay() / 1_000_000);
+        }
+        long clamped = clampGraceDeadline(deadline, wall);
+        if (clamped != deadline) {
+            deadline = clamped;
+            dirty = true;
+            saveNow = true;
         }
         previous = now;
         boolean stopped = wasActive && !active;
@@ -48,7 +75,7 @@ final class DailyUsage {
             deadline = wall + GRACE_MS;
             dirty = true;
         }
-        saveNow = dirty && (newDay || stopped || startedGrace || now - lastSave >= 5_000);
+        saveNow |= dirty && (newDay || stopped || startedGrace || now - lastSave >= 5_000);
         if (!active) return null;
         LimitNotice notice = new LimitNotice(LimitNotice.Kind.DAILY, day, untilLimit, Math.min(GRACE_MS, deadline - wall));
         long untilMidnight = ChronoUnit.MILLIS.between(local, local.toLocalDate().plusDays(1).atStartOfDay());
