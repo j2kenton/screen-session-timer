@@ -629,6 +629,13 @@ internal sealed class TimerApp : ApplicationContext
     private FamilyNetwork familyNetwork;
     private PlayerState state, robloxState, candidate;
     private string chromeSite = "";
+    private string freeChromeSite = "";
+    private readonly string freeLanguagesPath;
+    private FreeLanguages freeLanguages;
+    // True while the parent control panel is open: the PIN is asked once,
+    // when the panel opens, and not again until it is closed.
+    private bool adminSession;
+    private Form controlPanel;
     private bool lastActivityWasChrome;
     private bool screenLocked;
     private double nextOverduePulse;
@@ -664,6 +671,8 @@ internal sealed class TimerApp : ApplicationContext
         bedtime = BedtimeSchedule.Load(bedtimePath);
         bedtimeGrace = new BedtimeGrace(settingsFolder == null ? null : Path.Combine(settingsFolder, "bedtime-grace.settings"));
         dailyLimitPath = settingsFolder == null ? null : Path.Combine(settingsFolder, "daily-limit.settings");
+        freeLanguagesPath = settingsFolder == null ? null : Path.Combine(settingsFolder, "free-languages.settings");
+        freeLanguages = FreeLanguages.Load(freeLanguagesPath);
         dailyLimit = DailyLimitSettings.Load(dailyLimitPath);
         dailyUsage = new DailyUsage(settingsFolder == null ? null : Path.Combine(settingsFolder, "daily-usage.settings"));
         preferences = new OverlayPreferences(preferencesPath);
@@ -700,19 +709,11 @@ internal sealed class TimerApp : ApplicationContext
             visibility.ShowNow();
             if (preview) Log("Overlay shown early");
         });
-        var endTurn = new ToolStripMenuItem("End turn…", null, delegate { EndTurn(); });
         var disabledStatus = new ToolStripMenuItem { Enabled = false };
-        var disableTimer = new ToolStripMenuItem("Disable timer…", null, delegate { ChangeTrackingDisable(); });
-        var remaining = new ToolStripMenuItem("Set time remaining…", null, delegate { EditRemaining(); });
-        var familyRemaining = new ToolStripMenuItem("Set time remaining on another device…", null, delegate {
-            if (familyLink != null && Authorize()) FamilyControls.SetRemote(familyLink);
-        });
-        var newTurn = new ToolStripMenuItem("Start new turn…", null, delegate {
-            if (!Authorize()) return;
-            nextTurn.StartNow();
-            ResetTurn(state == PlayerState.Playing);
-            Log("Parent started a new turn");
-        });
+        var controlPanelItem = new ToolStripMenuItem("Parent control panel…", null,
+            delegate { OpenControlPanel(); });
+        controlPanelItem.Image = parentLockIcon;
+        controlPanelItem.AccessibleDescription = "Parent PIN required";
         menu.Opening += delegate {
             bool disabled = trackingDisable.IsDisabled(DateTime.UtcNow);
             bool limitActive = !disabled && defaults.Enabled;
@@ -720,64 +721,20 @@ internal sealed class TimerApp : ApplicationContext
             bool overlayActive = active || (!disabled && (bedtime.Enabled || dailyLimit.Enabled));
             hideOverlay.Enabled = overlayActive;
             showOverlay.Enabled = overlayActive && visibility.Hidden(clock.Elapsed.TotalSeconds);
-            endTurn.Enabled = active;
-            remaining.Enabled = limitActive;
-            familyRemaining.Visible = familyLink != null;
-            newTurn.Enabled = limitActive;
             disabledStatus.Visible = disabled;
             if (disabled) disabledStatus.Text = trackingDisable.Description();
-            disableTimer.Text = disabled ? "Enable timer now…" : "Disable timer…";
         };
         menu.Items.Add(disabledStatus);
         menu.Items.Add(hideOverlay);
         menu.Items.Add(showOverlay);
         menu.Items.Add(CreateSoundsMenu());
         menu.Items.Add(new ToolStripSeparator());
-        AddParentMenuItems(disableTimer, remaining,
-            new ToolStripMenuItem("Default limits…", null, delegate { EditDefaults(); }),
-            new ToolStripMenuItem("Bedtime schedule…", null, delegate { EditBedtime(); }),
-            new ToolStripMenuItem("Daily limit…", null, delegate { EditDailyLimit(); }),
-            newTurn, endTurn);
+        menu.Items.Add(controlPanelItem);
         if (familyPath != null)
         {
-            AddParentMenuItems(familyRemaining, new ToolStripMenuItem("Family network…", null, delegate { ConfigureFamily(); }));
             try { StartFamily(FamilyLink.Load(familyPath)); }
             catch (Exception error) { Log("Family network settings unavailable: " + error.Message); }
         }
-        if (!preview)
-        {
-            var changePin = new ToolStripMenuItem("Change parent PIN…", null, delegate {
-                if (!Authorize()) return;
-                string replacement = ParentPin.Prompt("Change parent PIN", "Enter and confirm a PIN with 4 to 12 digits.", true);
-                if (replacement != null) pin.Save(replacement);
-            });
-            var startup = new ToolStripMenuItem("Start with Windows");
-            startup.Checked = StartsWithWindows();
-            startup.Click += delegate {
-                if (!Authorize()) return;
-                using (var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
-                {
-                    if (startup.Checked) key.DeleteValue("RobloxTimerMvp", false);
-                    else key.SetValue("RobloxTimerMvp", StartupCommand());
-                }
-                startup.Checked = StartsWithWindows();
-            };
-            var automatic = new ToolStripMenuItem("Automatic updates") { Checked = AutomaticUpdatesEnabled() };
-            automatic.Click += delegate {
-                if (!Authorize("Enter the parent PIN to change automatic updates.")) return;
-                try
-                {
-                    if (AutomaticUpdatesEnabled()) File.Delete(automaticUpdatePath);
-                    else File.WriteAllText(automaticUpdatePath, "enabled");
-                    automatic.Checked = AutomaticUpdatesEnabled();
-                    nextAutomaticCheck = 0;
-                }
-                catch (IOException error) { MessageBox.Show(error.Message, AppInfo.Name); }
-                catch (UnauthorizedAccessException error) { MessageBox.Show(error.Message, AppInfo.Name); }
-            };
-            AddParentMenuItems(changePin, startup, new ToolStripMenuItem("Update…", null, delegate { LaunchUpdater(); }), automatic);
-        }
-        AddParentMenuItems(new ToolStripMenuItem("Exit", null, delegate { if (Authorize()) ExitThread(); }));
         windowsEvents = new WindowsSessionEvents(
             delegate { sessionCutoff.Resume(clock.Elapsed.TotalSeconds); },
             delegate(bool locked) {
@@ -791,14 +748,161 @@ internal sealed class TimerApp : ApplicationContext
         Log("Timer started" + (preview ? " in preview mode" : ""));
     }
 
-    private void AddParentMenuItems(params ToolStripMenuItem[] items)
+    // One parent control panel behind one PIN prompt. While it is open,
+    // Authorize() succeeds without asking again; closing it ends the session.
+    private void OpenControlPanel()
     {
-        foreach (var item in items)
+        if (controlPanel != null && !controlPanel.IsDisposed)
         {
-            item.Image = parentLockIcon;
-            item.AccessibleDescription = "Parent PIN required";
-            menu.Items.Add(item);
+            controlPanel.Activate();
+            return;
         }
+        if (!Authorize("Enter the parent PIN to open the control panel.")) return;
+        adminSession = true;
+        var form = new Form {
+            Text = "Parent control panel", ClientSize = new Size(420, 560),
+            FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterScreen,
+            TopMost = true, MaximizeBox = false, MinimizeBox = false, Font = new Font("Segoe UI", 10)
+        };
+        controlPanel = form;
+        var panel = new FlowLayoutPanel {
+            Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false,
+            AutoScroll = true, Padding = new Padding(16)
+        };
+        form.Controls.Add(panel);
+        bool disabled = trackingDisable.IsDisabled(DateTime.UtcNow);
+        bool limitActive = !disabled && defaults.Enabled;
+        PanelButton(panel, disabled ? "Enable timer now…" : "Disable timer…",
+            delegate { ChangeTrackingDisable(); RefreshControlPanel(); });
+        PanelButton(panel, "Set time remaining…", delegate { EditRemaining(); }, limitActive);
+        PanelButton(panel, "Default limits…", delegate { EditDefaults(); RefreshControlPanel(); });
+        PanelButton(panel, "Bedtime schedule…", delegate { EditBedtime(); });
+        PanelButton(panel, "Daily limit…", delegate { EditDailyLimit(); });
+        PanelButton(panel, "Free languages…", delegate { EditFreeLanguages(); });
+        PanelButton(panel, "Start new turn…", delegate { StartNewTurn(); }, limitActive);
+        PanelButton(panel, "End turn…", delegate { EndTurn(); },
+            limitActive && !nextTurn.Waiting);
+        if (familyPath != null)
+        {
+            PanelButton(panel, "Set time remaining on another device…", delegate {
+                if (familyLink != null) FamilyControls.SetRemote(familyLink);
+            }, familyLink != null);
+            PanelButton(panel, "Family network…", delegate { ConfigureFamily(); RefreshControlPanel(); });
+        }
+        if (!preview)
+        {
+            PanelButton(panel, "Change parent PIN…", delegate { ChangePin(); });
+            var startup = PanelButton(panel, StartupLabel(), null);
+            startup.Click += delegate { ToggleStartup(); startup.Text = StartupLabel(); };
+            PanelButton(panel, "Update…", delegate { LaunchUpdater(); });
+            var automatic = PanelButton(panel, AutomaticLabel(), null);
+            automatic.Click += delegate { ToggleAutomaticUpdates(); automatic.Text = AutomaticLabel(); };
+        }
+        PanelButton(panel, "Exit timer…", delegate { ExitThread(); });
+        var close = PanelButton(panel, "Close control panel", delegate { form.Close(); });
+        form.AcceptButton = close;
+        form.CancelButton = close;
+        form.FormClosed += ControlPanelClosed;
+        form.Show();
+        form.Activate();
+    }
+
+    private Button PanelButton(FlowLayoutPanel panel, string text, EventHandler click, bool enabled = true)
+    {
+        var button = new Button {
+            Text = text, Width = 356, Height = 36, Enabled = enabled,
+            TextAlign = ContentAlignment.MiddleLeft, AccessibleName = text.TrimEnd('…')
+        };
+        if (click != null) button.Click += click;
+        panel.Controls.Add(button);
+        return button;
+    }
+
+    // Rebuild the panel after an action that changes which buttons apply,
+    // without ending the PIN session.
+    private void RefreshControlPanel()
+    {
+        if (controlPanel == null || controlPanel.IsDisposed || !adminSession) return;
+        var form = controlPanel;
+        controlPanel = null;
+        form.FormClosed -= ControlPanelClosed;
+        form.Close();
+        form.Dispose();
+        OpenControlPanel();
+    }
+
+    private void ControlPanelClosed(object sender, FormClosedEventArgs e)
+    {
+        adminSession = false;
+        if (controlPanel == sender) controlPanel = null;
+        ((Form)sender).Dispose();
+    }
+
+    private void StartNewTurn()
+    {
+        if (!Authorize()) return;
+        nextTurn.StartNow();
+        ResetTurn(state == PlayerState.Playing);
+        Log("Parent started a new turn");
+    }
+
+    private void ChangePin()
+    {
+        if (!Authorize()) return;
+        string replacement = ParentPin.Prompt("Change parent PIN", "Enter and confirm a PIN with 4 to 12 digits.", true);
+        if (replacement != null) pin.Save(replacement);
+    }
+
+    private string StartupLabel()
+    {
+        return "Start with Windows: " + (StartsWithWindows() ? "on" : "off");
+    }
+
+    private void ToggleStartup()
+    {
+        if (!Authorize()) return;
+        using (var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
+        {
+            if (StartsWithWindows()) key.DeleteValue("RobloxTimerMvp", false);
+            else key.SetValue("RobloxTimerMvp", StartupCommand());
+        }
+    }
+
+    private string AutomaticLabel()
+    {
+        return "Automatic updates: " + (AutomaticUpdatesEnabled() ? "on" : "off");
+    }
+
+    private void ToggleAutomaticUpdates()
+    {
+        if (!Authorize("Enter the parent PIN to change automatic updates.")) return;
+        try
+        {
+            if (AutomaticUpdatesEnabled()) File.Delete(automaticUpdatePath);
+            else File.WriteAllText(automaticUpdatePath, "enabled");
+            nextAutomaticCheck = 0;
+        }
+        catch (IOException error) { MessageBox.Show(error.Message, AppInfo.Name); }
+        catch (UnauthorizedAccessException error) { MessageBox.Show(error.Message, AppInfo.Name); }
+    }
+
+    private void EditFreeLanguages()
+    {
+        if (!Authorize("Enter the parent PIN to change free languages.")) return;
+        editingTime = true;
+        try
+        {
+            var choice = TimerSettingsDialog.FreeLanguagesDialog(freeLanguages);
+            if (choice == null) return;
+            choice.Save(freeLanguagesPath);
+            freeLanguages = choice;
+            Log(freeLanguages.Enabled
+                ? "Free languages: " + String.Join(", ", freeLanguages.Codes.ToArray())
+                : "Free languages off");
+        }
+        catch (IOException error) { MessageBox.Show(error.Message, AppInfo.Name); }
+        catch (UnauthorizedAccessException error) { MessageBox.Show(error.Message, AppInfo.Name); }
+        finally { editingTime = false; }
     }
 
     private void LaunchUpdater(string automaticToken = null)
@@ -1167,6 +1271,7 @@ internal sealed class TimerApp : ApplicationContext
     private bool Authorize(string instruction = "Enter the parent PIN.", bool update = false)
     {
         if (preview) return true;
+        if (adminSession && !update) return true;
         string value = ParentPin.Prompt(AppInfo.Name, instruction, false, update);
         if (value == null) return false;
         if (pin.Matches(value)) return true;
@@ -1207,11 +1312,20 @@ internal sealed class TimerApp : ApplicationContext
             Log("Roblox state: " + robloxState);
         }
         candidate = observed;
-        string site = replay ? "" : ChromePlayback.Read(chromeDirectory, DateTime.UtcNow);
+        var playback = replay ? new ChromePlaybackState()
+            : ChromePlayback.Read(chromeDirectory, DateTime.UtcNow, freeLanguages.ActiveCodes());
+        string site = playback.Counted;
         if (site != chromeSite)
         {
             chromeSite = site;
             Log(site == "" ? "Chrome playback stopped" : "Chrome playback: " + ChromePlayback.DisplayName(site));
+        }
+        if (playback.Free != freeChromeSite)
+        {
+            freeChromeSite = playback.Free;
+            if (freeChromeSite != "")
+                Log("Free-language playback not counting: " + ChromePlayback.DisplayName(freeChromeSite)
+                    + " (" + playback.FreeLanguage + ")");
         }
         bool chromePlaying = site != "" && !screenLocked;
         state = screenLocked ? PlayerState.Closed : chromePlaying ? PlayerState.Playing : robloxState;
@@ -1279,7 +1393,8 @@ internal sealed class TimerApp : ApplicationContext
                     : state == PlayerState.Unknown ? "Checking Roblox"
                     : session.Loading ? "Loading"
                     : session.TimeUp ? "Time to stop"
-                    : chromePlaying ? "Watching in Chrome" : "In experience";
+                    : chromePlaying ? "Watching in Chrome"
+                    : freeChromeSite != "" ? "Free language — not counting" : "In experience";
             string heading = realSleepTest ? "Sleep test"
                 : session.TimeUp && (state == PlayerState.Playing || session.Finished) ? "Time’s up"
                 : (chromePlaying ? ChromePlayback.DisplayName(site)

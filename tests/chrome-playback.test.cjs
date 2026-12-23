@@ -3,7 +3,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const root = path.join(__dirname, "../chrome");
-const { watchSite, isAdvancing } = require("../chrome/playback.js");
+const { watchSite, isAdvancing, normalizeLanguage, languageFromText, languageFromMetadata } = require("../chrome/playback.js");
 
 assert.equal(watchSite("https://www.youtube.com/watch?v=abc"), "youtube");
 assert.equal(watchSite("https://www.youtube.com/shorts/abc"), "youtube");
@@ -29,14 +29,16 @@ function hiddenContentTest() {
   const context = vm.createContext({
     document: {
       hidden: true,
+      title: "סרטון לילדים",
       querySelectorAll: () => videos,
+      querySelector: () => null,
       addEventListener: (name, callback) => { listeners[name] = callback; }
     },
     window: { addEventListener() {} },
-    chrome: { runtime: { sendMessage: async message => sent.push(message.playing) } },
+    chrome: { runtime: { sendMessage: async message => sent.push(message) } },
     performance: { now: () => now },
     setInterval: callback => { listeners.tick = callback; },
-    isAdvancing
+    isAdvancing, normalizeLanguage, languageFromText, languageFromMetadata
   });
   vm.runInContext(fs.readFileSync(path.join(root, "content.js"), "utf8"), context);
   listeners.tick();
@@ -46,14 +48,14 @@ function hiddenContentTest() {
   now += 250;
   video.currentTime = 0.25;
   listeners.timeupdate({ type: "timeupdate" });
-  assert.deepEqual(sent, [true], "Advancing playback counts while muted or hidden");
+  assert.equal(sent.length, 1); assert.equal(sent[0].playing, true); assert.equal(sent[0].language, "he", "Advancing playback counts while muted or hidden, with its language");
   now += 750;
   video.currentTime = 1;
   listeners.timeupdate({ type: "timeupdate" });
-  assert.deepEqual(sent, [true, true], "Media events should sustain hidden playback without timer ticks");
+  assert.equal(sent.length, 2, "Media events should sustain hidden playback without timer ticks");
   video.paused = true;
   listeners.pause({ type: "pause" });
-  assert.deepEqual(sent, [true, true, false], "Pausing should send an immediate stop");
+  assert.equal(sent.at(-1).playing, false, "Pausing should send an immediate stop");
 }
 
 async function workerTest() {
@@ -73,7 +75,7 @@ async function workerTest() {
     chrome: {
       runtime: {
         onMessage: event("message"),
-        connectNative: () => ({ onDisconnect: event("disconnect"), postMessage: message => sent.push(message.site) })
+        connectNative: () => ({ onDisconnect: event("disconnect"), postMessage: message => sent.push(message.entries) })
       },
       tabs: {
         get: async id => tabs.get(id),
@@ -87,31 +89,35 @@ async function workerTest() {
   const settled = () => new Promise(resolve => setImmediate(resolve));
   const update = async (label, ...args) => { listeners[label](...args); await settled(); };
   const playing = { type: "playback", playing: true };
+  const sites = () => Array.from(sent.at(-1), entry => entry.site);
   await update("tick");
   assert.deepEqual(sent, [], "An idle YouTube feed should not start the timer");
   await update("message", playing, { tab: feed, frameId: 0 });
-  assert.equal(sent.at(-1), "youtube", "Count inline playback while the tab URL stays on YouTube Home");
+  assert.deepEqual(sites(), ["youtube"], "Count inline playback while the tab URL stays on YouTube Home");
   await update("message", { type: "playback", playing: false }, { tab: feed, frameId: 0 });
-  assert.equal(sent.at(-1), "", "Closing an inline player should stop the timer");
-  await update("message", playing, { tab: youtube, frameId: 0 });
-  assert.equal(sent.at(-1), "youtube", "A background YouTube tab should count");
-  await update("message", playing, { tab: meet, frameId: 3 });
-  assert.equal(sent.at(-1), "youtube", "A foreground call does not hide a separate playing video");
-  await update("message", { type: "playback", playing: false }, { tab: youtube, frameId: 0 });
-  assert.equal(sent.at(-1), "", "A YouTube frame in a video call must not count");
-  await update("message", playing, { tab: kids, frameId: 4 });
-  assert.equal(sent.at(-1), "youtube-kids");
-  await update("removed", kids.id);
-  assert.equal(sent.at(-1), "");
+  assert.equal(sent.at(-1).length, 0, "Closing an inline player should stop the timer");
+  await update("message", { type: "playback", playing: true, language: "he" }, { tab: youtube, frameId: 0 });
+  assert.equal(sent.at(-1)[0].site, "youtube"); assert.equal(sent.at(-1)[0].language, "he", "A background YouTube tab reports its language");
   await update("message", playing, { tab: netflix, frameId: 0 });
-  assert.equal(sent.at(-1), "netflix");
+  assert.deepEqual(sites(), ["netflix", "youtube"], "Every playing video is reported, so a non-free one still counts");
+  await update("message", { type: "playback", playing: false }, { tab: netflix, frameId: 0 });
+  await update("message", playing, { tab: meet, frameId: 3 });
+  assert.deepEqual(sites(), ["youtube"], "A foreground call does not hide a separate playing video");
+  await update("message", { type: "playback", playing: false }, { tab: youtube, frameId: 0 });
+  assert.equal(sent.at(-1).length, 0, "A YouTube frame in a video call must not count");
+  await update("message", playing, { tab: kids, frameId: 4 });
+  assert.deepEqual(sites(), ["youtube-kids"]);
+  await update("removed", kids.id);
+  assert.equal(sent.at(-1).length, 0);
+  await update("message", playing, { tab: netflix, frameId: 0 });
+  assert.deepEqual(sites(), ["netflix"]);
   now += 3000;
   await update("tick");
-  assert.equal(sent.at(-1), "");
+  assert.equal(sent.at(-1).length, 0);
 }
 
 hiddenContentTest();
-workerTest().then(() => console.log("PASSED: YouTube inline playback, idle thumbnails, foreground and background playback, pause, call exclusion, and expiry."), error => {
+workerTest().then(() => console.log("PASSED: YouTube inline playback, idle thumbnails, foreground and background playback, pause, call exclusion, expiry, and language detection."), error => {
   console.error(error);
   process.exitCode = 1;
 });

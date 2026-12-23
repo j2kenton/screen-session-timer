@@ -93,7 +93,7 @@ if ($Test) {
     if ($process.ExitCode -ne 0) { throw 'The application self-test failed.' }
 
     $uiTest = Join-Path $output 'overlay-ui-test.exe'
-    Invoke-Compiler @('/target:exe', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', "/out:$uiTest", $overlaySource, $settingsSource, $dailyUsageSource, $testSource)
+    Invoke-Compiler @('/target:exe', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', "/out:$uiTest", $overlaySource, $settingsSource, $dailyUsageSource, $chromeSource, $testSource)
     & $uiTest (Join-Path $output 'overlay.png') (Join-Path $output 'overlay-warning.png') $output
     if ($LASTEXITCODE -ne 0) { throw 'The overlay UI test failed.' }
 
