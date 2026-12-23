@@ -636,6 +636,7 @@ internal sealed class TimerApp : ApplicationContext
     // when the panel opens, and not again until it is closed.
     private bool adminSession;
     private Form controlPanel;
+    private Button panelDisable, panelRemaining, panelNewTurn, panelEndTurn, panelFamilyRemaining;
     private bool lastActivityWasChrome;
     private bool screenLocked;
     private double nextOverduePulse;
@@ -770,24 +771,21 @@ internal sealed class TimerApp : ApplicationContext
             AutoScroll = true, Padding = new Padding(16)
         };
         form.Controls.Add(panel);
-        bool disabled = trackingDisable.IsDisabled(DateTime.UtcNow);
-        bool limitActive = !disabled && defaults.Enabled;
-        PanelButton(panel, disabled ? "Enable timer now…" : "Disable timer…",
-            delegate { ChangeTrackingDisable(); RefreshControlPanel(); });
-        PanelButton(panel, "Set time remaining…", delegate { EditRemaining(); }, limitActive);
-        PanelButton(panel, "Default limits…", delegate { EditDefaults(); RefreshControlPanel(); });
+        panelDisable = PanelButton(panel, "Disable timer…", delegate { ChangeTrackingDisable(); UpdateControlPanel(); });
+        panelRemaining = PanelButton(panel, "Set time remaining…", delegate { EditRemaining(); });
+        PanelButton(panel, "Default limits…", delegate { EditDefaults(); UpdateControlPanel(); });
         PanelButton(panel, "Bedtime schedule…", delegate { EditBedtime(); });
         PanelButton(panel, "Daily limit…", delegate { EditDailyLimit(); });
         PanelButton(panel, "Free languages…", delegate { EditFreeLanguages(); });
-        PanelButton(panel, "Start new turn…", delegate { StartNewTurn(); }, limitActive);
-        PanelButton(panel, "End turn…", delegate { EndTurn(); },
-            limitActive && !nextTurn.Waiting);
+        panelNewTurn = PanelButton(panel, "Start new turn…", delegate { StartNewTurn(); UpdateControlPanel(); });
+        panelEndTurn = PanelButton(panel, "End turn…", delegate { EndTurn(); UpdateControlPanel(); });
+        panelFamilyRemaining = null;
         if (familyPath != null)
         {
-            PanelButton(panel, "Set time remaining on another device…", delegate {
+            panelFamilyRemaining = PanelButton(panel, "Set time remaining on another device…", delegate {
                 if (familyLink != null) FamilyControls.SetRemote(familyLink);
-            }, familyLink != null);
-            PanelButton(panel, "Family network…", delegate { ConfigureFamily(); RefreshControlPanel(); });
+            });
+            PanelButton(panel, "Family network…", delegate { ConfigureFamily(); UpdateControlPanel(); });
         }
         if (!preview)
         {
@@ -798,13 +796,47 @@ internal sealed class TimerApp : ApplicationContext
             var automatic = PanelButton(panel, AutomaticLabel(), null);
             automatic.Click += delegate { ToggleAutomaticUpdates(); automatic.Text = AutomaticLabel(); };
         }
-        PanelButton(panel, "Exit timer…", delegate { ExitThread(); });
+        PanelButton(panel, "Exit timer…", delegate {
+            if (MessageBox.Show(form, "Exit the timer? Time will not be tracked until it starts again.", AppInfo.Name,
+                MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes)
+                ExitThread();
+        });
         var close = PanelButton(panel, "Close control panel", delegate { form.Close(); });
         form.AcceptButton = close;
         form.CancelButton = close;
+        // Which buttons apply changes with time (a disable running out, the next
+        // turn starting), so the panel checks every second while it is open.
+        var refresh = new Timer { Interval = 1000 };
+        refresh.Tick += delegate { UpdateControlPanel(); };
+        form.FormClosed += delegate { refresh.Dispose(); };
         form.FormClosed += ControlPanelClosed;
+        UpdateControlPanel();
+        refresh.Start();
         form.Show();
         form.Activate();
+    }
+
+    private void UpdateControlPanel()
+    {
+        if (controlPanel == null || controlPanel.IsDisposed) return;
+        bool disabled = trackingDisable.IsDisabled(DateTime.UtcNow);
+        bool limitActive = !disabled && defaults.Enabled;
+        SetPanelButton(panelDisable, disabled ? "Enable timer now…" : "Disable timer…", true);
+        SetPanelButton(panelRemaining, null, limitActive);
+        SetPanelButton(panelNewTurn, null, limitActive);
+        SetPanelButton(panelEndTurn, null, limitActive && !nextTurn.Waiting);
+        SetPanelButton(panelFamilyRemaining, null, familyLink != null);
+    }
+
+    private static void SetPanelButton(Button button, string text, bool enabled)
+    {
+        if (button == null || button.IsDisposed) return;
+        if (text != null && button.Text != text)
+        {
+            button.Text = text;
+            button.AccessibleName = text.TrimEnd('…');
+        }
+        if (button.Enabled != enabled) button.Enabled = enabled;
     }
 
     private Button PanelButton(FlowLayoutPanel panel, string text, EventHandler click, bool enabled = true)
@@ -816,19 +848,6 @@ internal sealed class TimerApp : ApplicationContext
         if (click != null) button.Click += click;
         panel.Controls.Add(button);
         return button;
-    }
-
-    // Rebuild the panel after an action that changes which buttons apply,
-    // without ending the PIN session.
-    private void RefreshControlPanel()
-    {
-        if (controlPanel == null || controlPanel.IsDisposed || !adminSession) return;
-        var form = controlPanel;
-        controlPanel = null;
-        form.FormClosed -= ControlPanelClosed;
-        form.Close();
-        form.Dispose();
-        OpenControlPanel();
     }
 
     private void ControlPanelClosed(object sender, FormClosedEventArgs e)

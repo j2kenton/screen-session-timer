@@ -267,8 +267,10 @@ public class MainActivity extends Activity {
             }
         });
         if (this instanceof OverlayControls)
-            menu.setNegativeButton("Back to game or video", (dialog, which) -> finish())
-                    .setOnCancelListener(dialog -> finish());
+            menu.setNegativeButton("Back to game or video", (dialog, which) -> { parentSession = false; finish(); })
+                    .setOnCancelListener(dialog -> { parentSession = false; finish(); });
+        // Leaving the menu with Back or a tap outside closes Parent controls too.
+        else menu.setOnCancelListener(dialog -> parentSession = false);
         menu.show();
     }
 
@@ -811,6 +813,7 @@ public class MainActivity extends Activity {
                 })
                 .setPositiveButton("Save", (dialog, which) -> tracked.saveExtras(selected))
                 .setNegativeButton("Cancel", null)
+                .setOnDismissListener(dismissed -> { if (parentSession) showParentControls(); })
                 .show();
     }
 
