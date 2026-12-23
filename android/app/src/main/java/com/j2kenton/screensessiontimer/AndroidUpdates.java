@@ -199,7 +199,10 @@ public final class AndroidUpdates {
                 return false;
             }
             if (!availableBetweenTurns()) {
-                record(this, "Waiting for the current turn to end before checking for an update.");
+                // The job retries with backoff for as long as the turn lasts;
+                // log the wait once, not on every retry.
+                String waiting = "Waiting for the current turn to end before checking for an update.";
+                if (waiting.equals(status(this))) status(this, waiting); else record(this, waiting);
                 handler.post(() -> jobFinished(params, true));
                 return true;
             }
@@ -237,7 +240,7 @@ public final class AndroidUpdates {
                         Intent result = new Intent(this, Result.class).setAction("com.j2kenton.screensessiontimer.APP_UPDATE_RESULT");
                         PendingIntent callback = PendingIntent.getBroadcast(this, sessionId, result,
                                 PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0));
-                        record(this, "Update downloaded; installing it.");
+                        record(this, "Installing the update.");
                         session.commit(callback.getIntentSender());
                     } catch (IOException | RuntimeException failure) {
                         record(this, "Update check failed (the Android installer could not start).");
@@ -320,7 +323,7 @@ public final class AndroidUpdates {
         // Remember what is being installed, so the next check knows this release
         // is already on the device instead of downloading it again.
         record(context, "Update downloaded (" + candidate.versionName
-                + ", version code " + candidate.getLongVersionCode() + "); installing it.");
+                + ", version code " + candidate.getLongVersionCode() + ").");
         settings(context).edit().putString("pending_asset", expected)
                 .putLong("pending_version", candidate.getLongVersionCode()).apply();
         return sessionId;

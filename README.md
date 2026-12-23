@@ -221,6 +221,8 @@ For distributing preview updates, use the release build and sign with the same p
 
 ## Releases and automatic updates
 
+**Not switched on yet.** The pipeline below needs three workflow files in `.github/workflows/` (`tests.yml`, `ci.yml`, `release.yml`) and the four signing secrets. Until both are in place, nothing runs on merge, and a release is made by hand as before: tag it `vMAJOR.MINOR.PATCH`, set the same Windows assembly version with a fourth component of zero, and publish `Screen-Session-Timer-Windows-x64.zip` and the signed `Screen-Session-Timer-Android.apk` as release assets.
+
 Automatic updates use the latest stable GitHub Release, and releases are automatic: **every merge to `master` publishes one**, so a merged change reaches devices with automatic updates on without anyone remembering to cut a release. Put `[no release]` in the merge commit message to skip a release (for example for docs-only changes); the next merge then releases everything since the last release.
 
 Before anything is published, the test gate must pass: the Chrome extension tests, the Android unit tests, and the Windows build with its self-tests (`.github/workflows/tests.yml`, also run by CI on every pull request). A failing gate means no release.

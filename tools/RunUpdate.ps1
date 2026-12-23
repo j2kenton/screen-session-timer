@@ -129,10 +129,10 @@ function Get-PublishedFiles([string]$Application) {
     $expected = $asset[0].digest.Substring(7)
     $zip = Join-Path $scratch 'release.zip'
     Invoke-WebRequest -UseBasicParsing -Uri $asset[0].browser_download_url -OutFile $zip -TimeoutSec 90
-    Write-UpdateStatus "Update downloaded ($($release.tag_name)); installing it."
     if ((Get-Sha256 $zip) -ine $expected) {
         throw 'The downloaded ZIP did not match the checksum published by GitHub.'
     }
+    Write-UpdateStatus "Downloaded release $($release.tag_name)."
 
     $files = @($appName, $updaterName, 'Set Up Chrome.exe', 'Start here.txt', 'LICENSE',
         'bin/ChromeTimerBridge.exe', 'chrome/manifest.json', 'chrome/content.js', 'chrome/playback.js', 'chrome/worker.js')
