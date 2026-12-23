@@ -145,14 +145,10 @@ final class CountdownOverlay {
             // Retry with backoff instead of latching off for the whole turn:
             // the token/display often recovers within seconds.
             attachFailures++;
-            nextAttachAt = SystemClock.elapsedRealtime() + attachRetryDelayMs(attachFailures);
+            nextAttachAt = SystemClock.elapsedRealtime() + OverlayRetry.attachDelayMs(attachFailures);
             Log.w("ScreenSessionTimer", "Countdown overlay is unavailable; will retry", unavailable);
             return false;
         }
-    }
-
-    static long attachRetryDelayMs(int failures) {
-        return Math.min(30_000L, 1_000L << Math.min(5, Math.max(0, failures - 1)));
     }
 
     private boolean handleTouch(View view, MotionEvent event) {
