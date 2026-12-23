@@ -95,9 +95,8 @@ final class ForegroundApp {
                 visible.resumed(name, event.getClassName());
             } else if (event.getEventType() == UsageEvents.Event.MOVE_TO_BACKGROUND
                     || (Build.VERSION.SDK_INT >= 29
-                            && (event.getEventType() == UsageEvents.Event.ACTIVITY_STOPPED
-                                    || event.getEventType() == UsageEvents.Event.ACTIVITY_DESTROYED))) {
-                // Stopped/destroyed also clears an activity that never reported a
+                            && event.getEventType() == UsageEvents.Event.ACTIVITY_STOPPED)) {
+                // Stopped also clears an activity that never reported a
                 // pause. A picture-in-picture activity is paused, not stopped,
                 // while its window is up, and the window entry keeps it counted.
                 visible.paused(name, event.getClassName());
