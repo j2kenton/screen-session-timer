@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
-using System.Text;
 using System.Windows.Forms;
 
 // Settings files that exist but can't be read fall back to the stricter choice
@@ -250,166 +249,33 @@ internal static class TimerSettingsDialog
     {
         using (var form = Create("Free languages",
             "Videos in these languages do not count against the session or daily limit, but bedtime still applies. "
-            + "Start typing a language name or code, then choose a suggestion.", 80))
+            + "Enter language codes separated by commas, such as he for Hebrew or es for Spanish.", 80))
         {
-            form.ClientSize = new Size(DialogWidth, 444);
+            form.ClientSize = new Size(DialogWidth, 300);
             var enabled = new CheckBox { Text = "Enable free languages", Checked = current.Enabled,
                 Left = 16, Top = 98, Width = ContentWidth, Height = 30 };
             form.Controls.Add(enabled);
-
-            form.Controls.Add(new Label { Text = "Selected languages", Left = 16, Top = 136, Width = ContentWidth, Height = 24 });
-            var selected = new ListBox { AccessibleName = "Selected free languages", Left = 16, Top = 160,
-                Width = 292, Height = 92, IntegralHeight = false };
-            // Codes saved by older versions show as their language; a code the
-            // catalogue does not know is kept (and removable), not dropped.
-            foreach (string code in current.Codes) selected.Items.Add(LanguageCatalog.ForCode(code));
-            var remove = new Button { Text = "Remove", AccessibleName = "Remove selected language",
-                Left = 316, Top = 160, Width = 88, Height = 34 };
-            form.Controls.AddRange(new Control[] { selected, remove });
-
-            form.Controls.Add(new Label { Text = "Add a language", Left = 16, Top = 262, Width = ContentWidth, Height = 24 });
-            var picker = new ComboBox { AccessibleName = "Add a language: type a language name or code and choose a suggestion",
-                Left = 16, Top = 286, Width = 292, DropDownStyle = ComboBoxStyle.DropDown,
-                AutoCompleteMode = AutoCompleteMode.None, MaxDropDownItems = 12, IntegralHeight = false };
-            var add = new Button { Text = "Add", AccessibleName = "Add language",
-                Left = 316, Top = 285, Width = 88, Height = 30 };
-            form.Controls.AddRange(new Control[] { picker, add });
-
-            var note = new Label { Left = 16, Top = 324, Width = ContentWidth, Height = 58,
+            form.Controls.Add(new Label { Text = "Language codes", Left = 16, Top = 143, Width = 222, Height = 30 });
+            var codes = new TextBox { AccessibleName = "Language codes", Left = 253, Top = 139, Width = 151,
+                Text = String.Join(", ", current.Codes.ToArray()) };
+            form.Controls.Add(codes);
+            var note = new Label { Left = 16, Top = 181, Width = ContentWidth, Height = 58,
                 Text = "Applies to Chrome videos where the language can be detected. "
                     + "If the language is unknown, the video counts as usual." };
             form.Controls.Add(note);
-
-            Func<List<string>> selectedCodes = delegate {
-                var codes = new List<string>();
-                foreach (LanguageOption option in selected.Items) codes.Add(option.Code);
-                return codes;
-            };
-            bool updatingPicker = false;
-            Action refreshSuggestions = delegate {
-                if (updatingPicker) return;
-                foreach (LanguageOption item in picker.Items)
-                    if (item.ToString() == picker.Text) return;
-                updatingPicker = true;
-                try
-                {
-                    string text = picker.Text;
-                    int caret = picker.SelectionStart;
-                    picker.BeginUpdate();
-                    picker.Items.Clear();
-                    foreach (var option in LanguageCatalog.Suggest(text, selectedCodes()))
-                        picker.Items.Add(option);
-                    picker.EndUpdate();
-                    picker.Text = text;
-                    picker.SelectionStart = Math.Min(caret, picker.Text.Length);
-                    picker.SelectionLength = 0;
-                    if (picker.Focused && text.Trim() != "" && picker.Items.Count > 0 && !picker.DroppedDown)
-                    {
-                        // Opening the list selects the typed text, so the next
-                        // keystroke would replace it; put the caret back.
-                        picker.DroppedDown = true;
-                        picker.SelectionStart = Math.Min(caret, picker.Text.Length);
-                        picker.SelectionLength = 0;
-                        Cursor.Current = Cursors.Default;
-                    }
-                    else if (picker.Items.Count == 0 && picker.DroppedDown)
-                        picker.DroppedDown = false;
-                }
-                finally { updatingPicker = false; }
-            };
-            Action<LanguageOption> addLanguage = delegate(LanguageOption option) {
-                if (option == null) return;
-                if (!selectedCodes().Contains(option.Code)) selected.Items.Add(option);
-                updatingPicker = true;
-                picker.SelectedItem = null;
-                picker.Text = "";
-                picker.DroppedDown = false;
-                updatingPicker = false;
-                refreshSuggestions();
-                picker.Focus();
-            };
-            // Returns false when typed text matches no language, so Apply can
-            // stop instead of silently dropping what the parent typed.
-            Func<bool> addTyped = delegate {
-                string text = picker.Text.Trim();
-                if (text == "") return true;
-                var option = picker.SelectedItem as LanguageOption
-                    ?? LanguageCatalog.ResolveExact(text, null);
-                if (option == null)
-                {
-                    MessageBox.Show(form, "Choose a language from the suggestions, such as Hebrew or he. "
-                        + "\"" + text + "\" is not a language name or code we know.");
-                    picker.Focus();
-                    picker.SelectAll();
-                    return false;
-                }
-                addLanguage(option);
-                return true;
-            };
-            picker.TextChanged += delegate { refreshSuggestions(); };
-            picker.SelectionChangeCommitted += delegate { addLanguage(picker.SelectedItem as LanguageOption); };
-            picker.KeyDown += delegate(object sender, KeyEventArgs e) {
-                // With the list open and nothing highlighted, Enter would only
-                // close the list; add what was typed instead.
-                if (e.KeyCode == Keys.Enter && (!picker.DroppedDown || picker.SelectedIndex < 0))
-                {
-                    e.Handled = true;
-                    e.SuppressKeyPress = true;
-                    picker.DroppedDown = false;
-                    addTyped();
-                }
-            };
-            // The form's Apply button would take Enter from the picker, saving
-            // and closing the dialog, so Enter adds a language while typing.
-            // With nothing typed, Enter still applies.
-            picker.PreviewKeyDown += delegate(object sender, PreviewKeyDownEventArgs e) {
-                if (e.KeyCode == Keys.Enter && (picker.DroppedDown || picker.Text.Trim() != ""))
-                    e.IsInputKey = true;
-            };
-            add.Click += delegate {
-                if (picker.Text.Trim() == "")
-                {
-                    MessageBox.Show(form, "Start typing a language name or code, then choose a suggestion.");
-                    picker.Focus();
-                    return;
-                }
-                addTyped();
-            };
-            Action removeSelected = delegate {
-                int index = selected.SelectedIndex;
-                if (index < 0) return;
-                selected.Items.RemoveAt(index);
-                if (selected.Items.Count > 0)
-                    selected.SelectedIndex = Math.Min(index, selected.Items.Count - 1);
-                refreshSuggestions();
-            };
-            remove.Click += delegate { removeSelected(); };
-            selected.KeyDown += delegate(object sender, KeyEventArgs e) {
-                if (e.KeyCode == Keys.Delete) { e.Handled = true; removeSelected(); }
-            };
-            selected.SelectedIndexChanged += delegate { remove.Enabled = enabled.Checked && selected.SelectedIndex >= 0; };
-
-            Action syncEnabled = delegate {
-                picker.Enabled = add.Enabled = selected.Enabled = enabled.Checked;
-                remove.Enabled = enabled.Checked && selected.SelectedIndex >= 0;
-            };
-            enabled.CheckedChanged += delegate { syncEnabled(); };
-            syncEnabled();
-            refreshSuggestions();
-
+            codes.Enabled = enabled.Checked;
+            enabled.CheckedChanged += delegate { codes.Enabled = enabled.Checked; };
             FreeLanguages result = null;
             AddButtons(form, delegate {
-                if (enabled.Checked && !addTyped()) return;
-                var codes = selectedCodes();
-                if (enabled.Checked && codes.Count == 0)
+                var parsed = FreeLanguages.Parse(codes.Text);
+                if (enabled.Checked && parsed.Count == 0)
                 {
-                    MessageBox.Show(form, "Add at least one language, such as Hebrew.");
-                    picker.Focus();
+                    MessageBox.Show(form, "Enter at least one language code, such as he for Hebrew.");
                     return;
                 }
-                result = new FreeLanguages(enabled.Checked, codes);
+                result = new FreeLanguages(enabled.Checked, parsed);
                 form.DialogResult = DialogResult.OK;
-            }, top: 390);
+            }, top: 246);
             form.ShowDialog();
             return result;
         }
@@ -604,6 +470,7 @@ internal sealed class BedtimeGrace
     private int window;
     private long deadline;
     private int bufferSeconds;
+    private bool unsaved;
 
     public BedtimeGrace(string path, int bufferMinutes = DailyUsage.DefaultBufferMinutes)
     {
@@ -648,11 +515,15 @@ internal sealed class BedtimeGrace
         if (Started(key))
         {
             long latest = utcNow.AddSeconds(bufferSeconds).Ticks;
-            if (deadline > latest) { deadline = latest; Save(); }
+            if (deadline > latest) { deadline = latest; unsaved = true; }
+            // Retry a failed save on every tick: if the deadline never reached
+            // disk, a restart would otherwise renew the whole buffer.
+            if (unsaved) Save();
             return;
         }
         window = key;
         deadline = utcNow.AddSeconds(bufferSeconds).Ticks;
+        unsaved = true;
         Save();
     }
 
@@ -662,18 +533,20 @@ internal sealed class BedtimeGrace
     {
         if (deadline == 0) return;
         deadline = Math.Max(0, deadline + shift.Ticks);
+        unsaved = true;
         Save();
     }
 
     private void Save()
     {
-        if (path == null) return;
+        if (path == null) { unsaved = false; return; }
         Directory.CreateDirectory(Path.GetDirectoryName(path));
         string pending = path + ".tmp";
         File.WriteAllLines(pending, new[] { window.ToString(CultureInfo.InvariantCulture),
             deadline.ToString(CultureInfo.InvariantCulture), "buffer deadline" });
         if (File.Exists(path)) File.Replace(pending, path, null);
         else File.Move(pending, path);
+        unsaved = false;
     }
 
     public int SecondsRemaining(DateTime utcNow)
@@ -681,9 +554,9 @@ internal sealed class BedtimeGrace
         // A deadline more than the buffer length away can only come from the clock
         // being moved (or the buffer being shortened). Pull it back.
         long latest = utcNow.AddSeconds(bufferSeconds).Ticks;
-        if (deadline > latest)
+        if (deadline > latest) { deadline = latest; unsaved = true; }
+        if (unsaved)
         {
-            deadline = latest;
             try { Save(); }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
@@ -750,132 +623,6 @@ internal sealed class TrackingDisable
             else File.Move(pending, path);
         }
         until = value;
-    }
-}
-
-internal sealed class LanguageOption
-{
-    public readonly string Code;
-    public readonly string EnglishName;
-    public readonly string NativeName;
-
-    public LanguageOption(string code, string englishName, string nativeName)
-    {
-        Code = code;
-        EnglishName = englishName;
-        NativeName = nativeName ?? "";
-    }
-
-    public override string ToString()
-    {
-        if (EnglishName == "") return Code + " (unknown language code)";
-        return NativeName != "" && NativeName != EnglishName
-            ? EnglishName + " (" + NativeName + ") — " + Code
-            : EnglishName + " — " + Code;
-    }
-}
-
-// The languages a parent can pick as free, from the platform's own culture
-// data so the repo carries no hand-maintained language table.
-internal static class LanguageCatalog
-{
-    private static List<LanguageOption> all;
-
-    public static List<LanguageOption> All()
-    {
-        if (all != null) return all;
-        var byCode = new Dictionary<string, LanguageOption>();
-        foreach (var culture in CultureInfo.GetCultures(CultureTypes.NeutralCultures))
-        {
-            if (culture.Name == "") continue; // the invariant culture, not a language
-            string code = ChromePlayback.NormalizeLanguage(culture.TwoLetterISOLanguageName);
-            if (code == "" || byCode.ContainsKey(code)) continue;
-            byCode[code] = new LanguageOption(code, culture.EnglishName, culture.NativeName);
-        }
-        // Legacy Hebrew code "iw" is normalised to "he" everywhere else.
-        if (!byCode.ContainsKey("he")) byCode["he"] = new LanguageOption("he", "Hebrew", "עברית");
-        all = new List<LanguageOption>(byCode.Values);
-        all.Sort(delegate(LanguageOption a, LanguageOption b) {
-            return String.Compare(a.EnglishName, b.EnglishName, StringComparison.CurrentCultureIgnoreCase);
-        });
-        return all;
-    }
-
-    // A saved code as a selectable row; unknown codes survive migration.
-    public static LanguageOption ForCode(string code)
-    {
-        string normalized = ChromePlayback.NormalizeLanguage(code);
-        foreach (var option in All()) if (option.Code == normalized) return option;
-        return new LanguageOption(normalized == "" ? code : normalized, "", "");
-    }
-
-    public static List<LanguageOption> Suggest(string query, ICollection<string> excluded)
-    {
-        return Suggest(query, excluded, All());
-    }
-
-    // Matches a code, an English name or a native name, best matches first:
-    // exact code, then prefixes, then names containing the text. Accents and
-    // case are ignored, so "espanol" finds Spanish.
-    public static List<LanguageOption> Suggest(string query, ICollection<string> excluded,
-        IEnumerable<LanguageOption> options)
-    {
-        string text = Fold(query);
-        var ranked = new List<KeyValuePair<int, LanguageOption>>();
-        foreach (var option in options)
-        {
-            if (excluded != null && excluded.Contains(option.Code)) continue;
-            int rank;
-            if (text == "") rank = 5;
-            else if (option.Code == text) rank = 0;
-            else if (option.Code.StartsWith(text)) rank = 1;
-            else if (Fold(option.EnglishName).StartsWith(text)) rank = 2;
-            else if (Fold(option.NativeName).StartsWith(text)) rank = 3;
-            else if (Fold(option.EnglishName).Contains(text) || Fold(option.NativeName).Contains(text)) rank = 4;
-            else continue;
-            ranked.Add(new KeyValuePair<int, LanguageOption>(rank, option));
-        }
-        ranked.Sort(delegate(KeyValuePair<int, LanguageOption> a, KeyValuePair<int, LanguageOption> b) {
-            int byRank = a.Key.CompareTo(b.Key);
-            return byRank != 0 ? byRank
-                : String.Compare(a.Value.EnglishName, b.Value.EnglishName, StringComparison.CurrentCultureIgnoreCase);
-        });
-        var suggestions = new List<LanguageOption>();
-        foreach (var entry in ranked) suggestions.Add(entry.Value);
-        return suggestions;
-    }
-
-    // Typed text that is exactly a code or a full language name, so pressing
-    // Enter or Apply after typing "he" or "Hebrew" works without the mouse.
-    // Anything else returns null and is never saved silently.
-    public static LanguageOption ResolveExact(string query, ICollection<string> excluded)
-    {
-        return ResolveExact(query, excluded, All());
-    }
-
-    public static LanguageOption ResolveExact(string query, ICollection<string> excluded,
-        IEnumerable<LanguageOption> options)
-    {
-        string text = Fold(query);
-        if (text == "") return null;
-        string code = ChromePlayback.NormalizeLanguage(query == null ? "" : query.Trim());
-        foreach (var option in options)
-        {
-            if (excluded != null && excluded.Contains(option.Code)) continue;
-            if (option.Code == code || Fold(option.EnglishName) == text || Fold(option.NativeName) == text)
-                return option;
-        }
-        return null;
-    }
-
-    private static string Fold(string text)
-    {
-        if (String.IsNullOrWhiteSpace(text)) return "";
-        string decomposed = text.Trim().ToLowerInvariant().Normalize(NormalizationForm.FormD);
-        var folded = new StringBuilder();
-        foreach (char c in decomposed)
-            if (CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark) folded.Append(c);
-        return folded.ToString();
     }
 }
 

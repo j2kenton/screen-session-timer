@@ -76,7 +76,7 @@ public final class AndroidUpdates {
         JobScheduler scheduler = context.getSystemService(JobScheduler.class);
         ComponentName service = new ComponentName(context, Check.class);
         if (scheduler.getPendingJob(PERIODIC) == null) {
-            scheduler.schedule(new JobInfo.Builder(PERIODIC, service).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+            scheduler.schedule(new JobInfo.Builder(PERIODIC, service).setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED)
                     .setPeriodic(TimeUnit.HOURS.toMillis(6)).setPersisted(true).build());
         }
         if (now && scheduler.getPendingJob(CHECK_NOW) == null) {
@@ -243,7 +243,7 @@ public final class AndroidUpdates {
         try {
             long installed = context.getPackageManager().getPackageInfo(context.getPackageName(), 0).getLongVersionCode();
             SharedPreferences.Editor edit = preferences.edit().remove("pending_asset").remove("pending_version");
-            if (installed == version) { edit.putString("current_asset", pending); UsageLog.append(context, "Update installed (version code " + installed + ")"); }
+            if (installed == version) edit.putString("current_asset", pending);
             edit.apply();
         } catch (PackageManager.NameNotFoundException ignored) { }
     }
@@ -285,7 +285,6 @@ public final class AndroidUpdates {
                 PendingIntent approval = PendingIntent.getActivity(context, NOTICE,
                         approvalIntent(context).putExtra(Intent.EXTRA_INTENT, systemApproval),
                         PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_ONE_SHOT);
-                UsageLog.append(context, "Update downloaded; Android needs approval to install");
                 status(context, "Android needs you to approve the install.");
                 NotificationManager manager = context.getSystemService(NotificationManager.class);
                 manager.createNotificationChannel(new NotificationChannel(CHANNEL, "App updates", NotificationManager.IMPORTANCE_DEFAULT));

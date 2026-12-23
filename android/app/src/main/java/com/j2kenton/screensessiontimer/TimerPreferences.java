@@ -7,6 +7,7 @@ final class TimerPreferences {
     static final long UNTIL_ENABLED = -1;
     static final int MAX_DISABLE_HOURS = 24 * 365;
     private final SharedPreferences preferences;
+    private boolean bedtimeClampUnsaved;
 
     TimerPreferences(Context context) {
         preferences = context.getSharedPreferences("timer", Context.MODE_PRIVATE);
@@ -55,9 +56,11 @@ final class TimerPreferences {
                 clamped);
     }
 
-    void saveDailyUsage(DailyUsage usage) {
+    boolean saveDailyUsage(DailyUsage usage) {
         // commit(), as in saveSession: a force-stop must not lose the daily total.
-        preferences.edit().putLong("daily_day", usage.day).putLong("daily_used", usage.used)
+        // The caller retries while this returns false, or a restart could
+        // renew the daily buffer.
+        return preferences.edit().putLong("daily_day", usage.day).putLong("daily_used", usage.used)
                 .putLong("daily_deadline", usage.deadline).commit();
     }
 
@@ -83,15 +86,16 @@ final class TimerPreferences {
         long clamped = DailyUsage.clampGraceDeadline(deadline, wall,
                 bedtime().bufferMinutes * TimerSession.MINUTE_MS);
         // Save the clamped value, or every read would grant a fresh buffer.
-        if (clamped != stored) {
-            preferences.edit().putLong("bedtime_deadline", clamped)
+        // Retry on later reads while the commit keeps failing.
+        if (clamped != stored || bedtimeClampUnsaved) {
+            bedtimeClampUnsaved = !preferences.edit().putLong("bedtime_deadline", clamped)
                     .putBoolean("bedtime_ten_minutes", true).commit();
         }
         return clamped;
     }
 
-    void startBedtimeGrace(int window, long deadline) {
-        preferences.edit().putInt("bedtime_window", window).putLong("bedtime_deadline", deadline)
+    boolean startBedtimeGrace(int window, long deadline) {
+        return preferences.edit().putInt("bedtime_window", window).putLong("bedtime_deadline", deadline)
                 .putBoolean("bedtime_ten_minutes", true).commit();
     }
 

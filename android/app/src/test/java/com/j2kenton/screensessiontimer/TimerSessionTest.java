@@ -6,6 +6,7 @@ import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 public final class TimerSessionTest {
@@ -55,29 +56,6 @@ public final class TimerSessionTest {
         assertTrue(cutoff.observe(128_000, true, true, false));
         cutoff.clear();
         assertFalse(cutoff.observe(129_000, true, true, false));
-    }
-
-    @Test public void remoteStopExpiresTheTurnIncludingBufferAndPersistsAsCutoff() {
-        TimerSession session = new TimerSession();
-        session.arm(60, 10);
-        session.update(true, 0);
-        session.expire(10 * TimerSession.MINUTE_MS);
-        assertEquals(0, session.remaining(10 * TimerSession.MINUTE_MS));
-        assertEquals(0, session.lockRemaining(10 * TimerSession.MINUTE_MS));
-        assertFalse(session.isRunning());
-        PersistedSession saved = PersistedSession.of(session, true,
-                10 * TimerSession.MINUTE_MS, 1_000_000, 3);
-        TimerSession restored = new TimerSession();
-        assertTrue(saved.restore(restored, 2_000_000, 900_000, 3));
-        assertEquals(0, restored.lockRemaining(900_000));
-    }
-
-    @Test public void remoteStopCutoffWaitsForItsNotice() {
-        SessionCutoff cutoff = new SessionCutoff();
-        cutoff.start(1_000, 3_000);
-        assertTrue(cutoff.pending());
-        assertEquals(3_000, cutoff.remaining(1_000));
-        assertEquals(0, cutoff.remaining(4_000));
     }
 
     @Test public void dailyUsagePersistsGraceAndRollsOverAtMidnight() {
@@ -387,6 +365,18 @@ public final class TimerSessionTest {
         assertEquals(10, new BedtimeSchedule(true, 22 * 60, 7 * 60).bufferMinutes);
         assertEquals(0, new BedtimeSchedule(true, 22 * 60, 7 * 60, 0).bufferMinutes);
         assertEquals(25, new BedtimeSchedule(true, 22 * 60, 7 * 60, 25).bufferMinutes);
+    }
+
+    @Test public void correctFamilyProofIsNeverThrottled() {
+        assertNull(FamilyNetwork.proofResult(true, 1_000, 999_000));
+        assertEquals("WAIT", FamilyNetwork.proofResult(false, 1_000, 3_000));
+        assertEquals("DENIED", FamilyNetwork.proofResult(false, 3_000, 3_000));
+    }
+
+    @Test public void overlayAttachRetryBacksOff() {
+        assertEquals(1_000, CountdownOverlay.attachRetryDelayMs(1));
+        assertEquals(2_000, CountdownOverlay.attachRetryDelayMs(2));
+        assertEquals(30_000, CountdownOverlay.attachRetryDelayMs(20));
     }
 
     @Test public void warningLevelRisesAcrossTheLimit() {
