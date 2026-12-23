@@ -63,6 +63,10 @@ public final class TimerService extends AccessibilityService {
     private final SessionCutoff sessionCutoff = new SessionCutoff();
     private final BroadcastReceiver display = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
+            String action = intent.getAction();
+            if (Intent.ACTION_SCREEN_OFF.equals(action)) log("Screen off");
+            else if (Intent.ACTION_SCREEN_ON.equals(action)) log("Screen on");
+            else if (Intent.ACTION_USER_PRESENT.equals(action)) log("Phone unlocked");
             refresh();
         }
     };
@@ -94,6 +98,16 @@ public final class TimerService extends AccessibilityService {
     private volatile FamilyNetwork.Link familyLink;
     private FamilyNetwork familyNetwork;
     private final Runnable retryFamily = () -> configureFamily(familyLink);
+    // Usage-log transition state: log changes, never per-second ticks.
+    private final Set<String> loggedTrackedApps = new HashSet<>();
+    private final Set<String> loggedLimitBuffers = new HashSet<>();
+    private boolean loggedRunning;
+    private boolean loggedBuffer;
+    private boolean loggedDisabled;
+    private boolean loggedUsageAccessLost;
+    private boolean trackedAppsSeeded;
+
+    private void log(String message) { UsageLog.append(this, message); }
 
     static TimerService connected() {
         return connected;
@@ -130,6 +144,12 @@ public final class TimerService extends AccessibilityService {
             registerReceiver(display, filter);
         }
         connected = this;
+        try {
+            log("Timer service started (version "
+                    + getPackageManager().getPackageInfo(getPackageName(), 0).versionName + ")");
+        } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {
+            log("Timer service started");
+        }
         restoreSession();
         familySettingsChanged();
         refresh();
@@ -199,6 +219,7 @@ public final class TimerService extends AccessibilityService {
 
     private void disconnect() {
         if (connected != this) return;
+        log("Timer service stopped");
         connected = null;
         configureFamily(null);
         handler.removeCallbacks(updateTimer);
@@ -225,6 +246,9 @@ public final class TimerService extends AccessibilityService {
     private void beginSession(boolean test) {
         if (preferences.spoken()) spoken.prepare();
         session.arm(test ? 1 : preferences.soft(), test ? 0 : preferences.sessionBuffer());
+        loggedBuffer = false;
+        log(test ? "One-minute test session started"
+                : "Session started: " + preferences.soft() + " minutes + " + preferences.sessionBuffer() + " buffer");
         persistSession(true);
     }
 
@@ -237,6 +261,9 @@ public final class TimerService extends AccessibilityService {
             cutoffWarningShown = false;
         }
         persistedCutoff = sessionCutoff.pending();
+        if (session.isArmed()) log(sessionCutoff.pending()
+                ? "Restored an expired turn after restart"
+                : "Restored the current turn after restart: " + TimerSession.format(session.remaining(now)) + " remaining");
         // The first refresh re-saves with fresh timestamps, so a second restart
         // measures downtime from here, not from before this restore.
         lastSessionSaveAt = -5_000;
@@ -322,6 +349,7 @@ public final class TimerService extends AccessibilityService {
             if (connected != this || familyLink != link || !session.isArmed() || !preferences.watchLimit()
                     || TimerPreferences.isDisabled(preferences.disabledUntil(), System.currentTimeMillis())) return "NO_TURN";
             updateRemaining(minutes);
+            log("Time remaining set from another device to " + minutes + " minutes");
             handler.post(updateTimer);
             return "APPLIED";
         });
@@ -358,7 +386,7 @@ public final class TimerService extends AccessibilityService {
             if (preferences.spoken()) spoken.prepare();
             postReminder("Stopped by a parent. The phone will lock now.");
             persistSession(true);
-            android.util.Log.i("ScreenSessionTimer", hadTurn
+            log(hadTurn
                     ? "Parent stopped this device from another family device. Turn expired; locking now."
                     : "Parent stopped this device from another family device. Locking now.");
             handler.post(updateTimer);
@@ -390,6 +418,7 @@ public final class TimerService extends AccessibilityService {
     void setRemaining(int minutes) {
         if (!session.isArmed()) return;
         updateRemaining(minutes);
+        log("Parent set remaining time to " + minutes + " minutes");
         refresh();
     }
 
@@ -403,6 +432,7 @@ public final class TimerService extends AccessibilityService {
     }
 
     void stop() {
+        log("Parent ended the session");
         resetForNextApp();
         refresh();
     }
@@ -486,7 +516,12 @@ public final class TimerService extends AccessibilityService {
             return;
         }
         long disabledUntil = preferences.disabledUntil();
-        if (TimerPreferences.isDisabled(disabledUntil, wallTime)) {
+        boolean disabled = TimerPreferences.isDisabled(disabledUntil, wallTime);
+        if (disabled != loggedDisabled) {
+            loggedDisabled = disabled;
+            log(disabled ? "Timer disabled by parent" : "Timer enabled");
+        }
+        if (disabled) {
             updateDaily(false, localNow, wallTime, now);
             if (session.isArmed() || showingOtherLimit) clearSession();
             cutoffRetryAt = 0;
@@ -498,6 +533,10 @@ public final class TimerService extends AccessibilityService {
         boolean interactive = power.isInteractive();
         boolean visible = interactive && !keyguard.isKeyguardLocked();
         if (!ForegroundApp.hasAccess(this)) {
+            if (!loggedUsageAccessLost) {
+                loggedUsageAccessLost = true;
+                log("Usage access unavailable; tracking suspended");
+            }
             updateDaily(false, localNow, wallTime, now);
             // Revoking Usage Access suspends the turn; it must not clear it, or
             // toggling the permission would hand out a fresh turn.
@@ -508,6 +547,10 @@ public final class TimerService extends AccessibilityService {
             return;
         }
 
+        if (loggedUsageAccessLost) {
+            loggedUsageAccessLost = false;
+            log("Usage access available again");
+        }
         boolean watchLimit = preferences.watchLimit();
         if (!watchLimit) {
             if (session.isArmed()) clearSession();
@@ -521,6 +564,19 @@ public final class TimerService extends AccessibilityService {
         for (String app : apps) {
             if (tracked.contains(app)) { active = true; break; }
         }
+        Set<String> trackedNow = new HashSet<>();
+        if (visible) for (String app : apps) if (tracked.contains(app)) trackedNow.add(app);
+        // Seed silently on the first refresh: the usage-event lookback would
+        // otherwise report whatever is already open as just started.
+        if (trackedAppsSeeded) {
+            for (String app : trackedNow)
+                if (!loggedTrackedApps.contains(app)) log("Tracked app started: " + tracked.label(app));
+            for (String app : loggedTrackedApps)
+                if (!trackedNow.contains(app)) log("Tracked app stopped: " + tracked.label(app));
+        }
+        trackedAppsSeeded = true;
+        loggedTrackedApps.clear();
+        loggedTrackedApps.addAll(trackedNow);
         LimitNotice daily = updateDaily(active, localNow, wallTime, now);
         LimitNotice bedtime = active ? bedtimeNotice(localNow, wallTime) : null;
         if (!active) {
@@ -528,10 +584,23 @@ public final class TimerService extends AccessibilityService {
             else if (!visible && cutoffRetryAt > 0) cutoffRetryAt = -1;
         }
         if (!sessionExpired()) {
-            if (session.breakFinished(now)) clearSession();
+            if (session.breakFinished(now)) {
+                log("Five-minute break finished; session reset");
+                clearSession();
+            }
             if (watchLimit && !session.isArmed() && active) beginSession(false);
             session.update(active, now);
         }
+        if (session.isArmed() && session.isRunning() != loggedRunning) {
+            loggedRunning = session.isRunning();
+            log(loggedRunning ? "Session counting" : "Session paused: "
+                    + TimerSession.format(session.remaining(now)) + " remaining");
+        }
+        boolean inBuffer = session.isArmed() && session.remaining(now) == 0 && session.lockRemaining(now) > 0;
+        if (inBuffer && !loggedBuffer) {
+            loggedBuffer = true;
+            log("Session buffer started — lock in " + TimerSession.format(session.lockRemaining(now)));
+        } else if (!inBuffer && session.remaining(now) > 0) loggedBuffer = false;
         long remaining = session.remaining(now);
         long lockRemaining = session.lockRemaining(now);
         LimitNotice watch = active && sessionExpired()
@@ -562,6 +631,7 @@ public final class TimerService extends AccessibilityService {
             session.update(false, now);
             cutoffWarningShown = false;
             sessionCutoff.start(now);
+            log("Session cutoff reached");
         }
         if (sessionExpired()) {
             showSessionCutoff(now, interactive, active);
@@ -599,6 +669,7 @@ public final class TimerService extends AccessibilityService {
         } else overlay.hide();
         showCountdown(now, remaining, true, Countdown.SESSION_CUTOFF);
         if (effective && remaining == 0) {
+            log(remoteStop ? "Locking the phone (stopped by a parent)" : "Locking the phone (session cutoff)");
             sessionCutoff.lockRequested(now, performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN));
             cutoffWarningShown = false;
         }
@@ -624,6 +695,7 @@ public final class TimerService extends AccessibilityService {
                 long dayDelta = local.toLocalDate().toEpochDay() - LocalDateTime
                         .ofInstant(Instant.ofEpochMilli(expectedWall), ZoneId.systemDefault())
                         .toLocalDate().toEpochDay();
+                log("System clock changed by " + Math.round(delta / 1000.0) + " seconds; deadlines adjusted");
                 dailyUsage.adjustClockChange(delta, dayDelta);
                 preferences.adjustClockChange(delta);
                 foreground.resetAfterClockChange();
@@ -668,6 +740,10 @@ public final class TimerService extends AccessibilityService {
                 : limit.grace ? Countdown.DAILY_LOCK : Countdown.DAILY_REMAINING;
         if (!showingOtherLimit || notifiedCountdown != kind) notifications.cancel(WARNING_NOTIFICATION);
         showingOtherLimit = true;
+        if (limit.grace && loggedLimitBuffers.add(limit.kind + ":" + limit.window))
+            log((bedtime ? "Bedtime" : "Daily limit") + (limit.buffer > 0
+                    ? " buffer started — lock in " + TimerSession.format(limit.remaining)
+                    : " reached with no buffer — lock now"));
         LimitNotice previous = limitWarnings.get(limit.kind);
         boolean newWarning = limit.warningLevel() > 0 && (previous == null || previous.window != limit.window
                 || previous.warningLevel() < limit.warningLevel());
@@ -700,11 +776,13 @@ public final class TimerService extends AccessibilityService {
         showCountdown(now, displayed, limit.grace, kind);
         if (limit.grace && displayed == 0) {
             cutoffRetryAt = now + TimerSession.WARNING_MS;
+            log("Locking the phone (" + (bedtime ? "bedtime" : "daily limit") + ")");
             performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN);
         }
         schedulePoll(interactive, displayed > 0 ? displayed : -1);
     }
     private void postReminder(String reminder) {
+        log("Warning shown: " + reminder);
         boolean said = preferences.spoken() && spoken.speak(reminder);
         if (!notifications.areNotificationsEnabled()) return;
         try {

@@ -310,7 +310,7 @@ try {
     if ($AutomaticToken) {
         $log = Join-Path $env:LOCALAPPDATA 'RobloxTimerMvp/events.log'
         if (Test-Path -LiteralPath (Split-Path $log -Parent)) {
-            try { Add-Content -LiteralPath $log -Value "$(Get-Date -Format HH:mm:ss) Automatic update: $($_.Exception.Message)" } catch { }
+            try { Add-Content -LiteralPath $log -Value "$(Get-Date -Format "yyyy-MM-dd HH:mm:ss") Automatic update: $($_.Exception.Message)" } catch { }
         }
     } elseif (!$BuildFromSource -and ![Console]::IsInputRedirected) { $null = Read-Host 'Press Enter to close' }
     exit 1
