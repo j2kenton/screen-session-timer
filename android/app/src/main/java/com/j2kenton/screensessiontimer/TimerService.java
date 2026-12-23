@@ -63,6 +63,10 @@ public final class TimerService extends AccessibilityService {
     private final SessionCutoff sessionCutoff = new SessionCutoff();
     private final BroadcastReceiver display = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
+            String action = intent.getAction();
+            if (Intent.ACTION_SCREEN_OFF.equals(action)) log("Screen off");
+            else if (Intent.ACTION_SCREEN_ON.equals(action)) log("Screen on");
+            else if (Intent.ACTION_USER_PRESENT.equals(action)) log("Phone unlocked");
             refresh();
         }
     };
@@ -98,6 +102,7 @@ public final class TimerService extends AccessibilityService {
     private boolean loggedBuffer;
     private boolean loggedDisabled;
     private boolean loggedUsageAccessLost;
+    private boolean trackedAppsSeeded;
 
     private void log(String message) { UsageLog.append(this, message); }
 
@@ -136,7 +141,12 @@ public final class TimerService extends AccessibilityService {
             registerReceiver(display, filter);
         }
         connected = this;
-        log("Timer service started");
+        try {
+            log("Timer service started (version "
+                    + getPackageManager().getPackageInfo(getPackageName(), 0).versionName + ")");
+        } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {
+            log("Timer service started");
+        }
         restoreSession();
         familySettingsChanged();
         refresh();
@@ -494,10 +504,15 @@ public final class TimerService extends AccessibilityService {
         }
         Set<String> trackedNow = new HashSet<>();
         if (visible) for (String app : apps) if (tracked.contains(app)) trackedNow.add(app);
-        for (String app : trackedNow)
-            if (!loggedTrackedApps.contains(app)) log("Tracked app started: " + tracked.label(app));
-        for (String app : loggedTrackedApps)
-            if (!trackedNow.contains(app)) log("Tracked app stopped: " + tracked.label(app));
+        // Seed silently on the first refresh: the usage-event lookback would
+        // otherwise report whatever is already open as just started.
+        if (trackedAppsSeeded) {
+            for (String app : trackedNow)
+                if (!loggedTrackedApps.contains(app)) log("Tracked app started: " + tracked.label(app));
+            for (String app : loggedTrackedApps)
+                if (!trackedNow.contains(app)) log("Tracked app stopped: " + tracked.label(app));
+        }
+        trackedAppsSeeded = true;
         loggedTrackedApps.clear();
         loggedTrackedApps.addAll(trackedNow);
         LimitNotice daily = updateDaily(active, localNow, wallTime, now);

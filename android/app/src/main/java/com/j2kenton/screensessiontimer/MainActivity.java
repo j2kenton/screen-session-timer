@@ -344,7 +344,7 @@ public class MainActivity extends Activity {
                         else if (which == 2) getSystemService(ClipboardManager.class)
                                 .setPrimaryClip(ClipData.newPlainText("Screen Session Timer family code", link.code()));
                         else if (which == 3) editFamilyPassphrase(link);
-                        else if (FamilyNetwork.Link.remove(this)) refreshFamilyService();
+                        else if (FamilyNetwork.Link.remove(this)) { UsageLog.append(this, "Parent left the family network"); refreshFamilyService(); }
                         else familyMessage("The family link could not be removed.");
                     })
                     .setNegativeButton("Close", null).show();
@@ -366,6 +366,7 @@ public class MainActivity extends Activity {
             try {
                 FamilyNetwork.Link renamed = link.withName(name.getText().toString());
                 if (!renamed.save(this)) { name.setError("The device name could not be saved."); return; }
+                UsageLog.append(this, "Parent renamed this device on the family network");
                 refreshFamilyService();
                 dialog.dismiss();
                 editFamily();
@@ -425,6 +426,7 @@ public class MainActivity extends Activity {
 
     private void saveFamilyLink(FamilyNetwork.Link link, AlertDialog dialog, boolean updated) {
         if (!link.save(this)) { familyMessage("The family link could not be saved."); return; }
+        UsageLog.append(this, updated ? "Parent updated the family passphrase" : "Parent linked this device to the family network");
         refreshFamilyService();
         dialog.dismiss();
         if (updated) familyMessage("The family passphrase on this device was updated.");
