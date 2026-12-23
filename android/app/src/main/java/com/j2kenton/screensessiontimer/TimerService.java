@@ -89,6 +89,9 @@ public final class TimerService extends AccessibilityService {
     private final EnumMap<LimitNotice.Kind, LimitNotice> limitWarnings = new EnumMap<>(LimitNotice.Kind.class);
     private boolean showingOtherLimit;
     private long cutoffRetryAt;
+    private boolean previousActive;
+    private LimitNotice.Kind reentryGraceKind;
+    private long reentryGraceWindow;
     private long notifiedDeadline = -1;
     private long notifiedRemaining = -1;
     private Countdown notifiedCountdown;
@@ -544,6 +547,7 @@ public final class TimerService extends AccessibilityService {
             log(disabled ? "Timer disabled by parent" : "Timer enabled");
         }
         if (disabled) {
+            previousActive = false;
             updateDaily(false, localNow, wallTime, now);
             if (session.isArmed() || showingOtherLimit) clearSession();
             cutoffRetryAt = 0;
@@ -555,6 +559,7 @@ public final class TimerService extends AccessibilityService {
         boolean interactive = power.isInteractive();
         boolean visible = interactive && !keyguard.isKeyguardLocked();
         if (!ForegroundApp.hasAccess(this)) {
+            previousActive = false;
             if (!loggedUsageAccessLost) {
                 loggedUsageAccessLost = true;
                 log("Usage access unavailable; tracking suspended");
@@ -632,9 +637,11 @@ public final class TimerService extends AccessibilityService {
         if (watch == null && daily == null && bedtime != null && !bedtime.grace
                 && bedtime.remaining > 10 * TimerSession.MINUTE_MS) bedtime = null;
         LimitNotice selected = LimitNotice.earlier(LimitNotice.earlier(watch, bedtime), daily);
+        boolean reentered = active && !previousActive;
+        previousActive = active;
         if (selected != null && selected.kind != LimitNotice.Kind.SESSION) {
             session.takeReminder(now);
-            showOtherLimit(now, interactive, selected);
+            showOtherLimit(now, interactive, selected, reentered);
             return;
         }
         if (showingOtherLimit) {
@@ -779,7 +786,7 @@ public final class TimerService extends AccessibilityService {
         return new LimitNotice(LimitNotice.Kind.BEDTIME, window, 0, Math.min(bufferMs, deadline - wall), bufferMs);
     }
 
-    private void showOtherLimit(long now, boolean interactive, LimitNotice limit) {
+    private void showOtherLimit(long now, boolean interactive, LimitNotice limit, boolean reentered) {
         boolean bedtime = limit.kind == LimitNotice.Kind.BEDTIME;
         Countdown kind = bedtime ? limit.grace ? Countdown.BEDTIME_LOCK : Countdown.BEDTIME_START
                 : limit.grace ? Countdown.DAILY_LOCK : Countdown.DAILY_REMAINING;
@@ -790,15 +797,26 @@ public final class TimerService extends AccessibilityService {
                     ? " buffer started — lock in " + TimerSession.format(limit.remaining)
                     : " reached with no buffer — lock now"));
         LimitNotice previous = limitWarnings.get(limit.kind);
-        boolean newWarning = limit.warningLevel() > 0 && (previous == null || previous.window != limit.window
-                || previous.warningLevel() < limit.warningLevel());
+        // A bedtime/daily deadline that passed in an untracked app must not
+        // lock instantly on return: grant the usual ten-second warning once
+        // per limit window, as after screen-off.
+        boolean reentryGrace = limit.grace && limit.remaining == 0 && reentered
+                && (reentryGraceKind != limit.kind || reentryGraceWindow != limit.window);
+        if (reentryGrace) {
+            reentryGraceKind = limit.kind;
+            reentryGraceWindow = limit.window;
+            cutoffRetryAt = now + TimerSession.WARNING_MS;
+        }
+        boolean newWarning = reentryGrace || (limit.warningLevel() > 0 && (previous == null || previous.window != limit.window
+                || previous.warningLevel() < limit.warningLevel()));
         if (newWarning) {
             limitWarnings.put(limit.kind, limit);
             long minutes = (limit.remaining + TimerSession.MINUTE_MS - 1) / TimerSession.MINUTE_MS;
             String duration = minutes + (minutes == 1 ? " minute" : " minutes");
             String reason = bedtime ? "It's bedtime." : "The daily limit has been reached.";
             boolean hasBuffer = limit.buffer > 0;
-            String reminder = !limit.grace ? (bedtime ? "Bedtime starts in " : "Daily limit will be reached in ") + duration
+            String reminder = reentryGrace ? reason + " The phone will lock in ten seconds if you keep playing or watching."
+                    : !limit.grace ? (bedtime ? "Bedtime starts in " : "Daily limit will be reached in ") + duration
                     + (hasBuffer ? ", then a " + limit.buffer / TimerSession.MINUTE_MS + " minute buffer."
                         : ". No buffer — the phone will lock at zero.")
                     : reason + (limit.remaining == 0 ? (hasBuffer ? " Buffer time is over." : " No buffer.")

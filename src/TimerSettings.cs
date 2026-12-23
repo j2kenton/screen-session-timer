@@ -604,6 +604,7 @@ internal sealed class BedtimeGrace
     private int window;
     private long deadline;
     private int bufferSeconds;
+    private bool unsaved;
 
     public BedtimeGrace(string path, int bufferMinutes = DailyUsage.DefaultBufferMinutes)
     {
@@ -648,11 +649,21 @@ internal sealed class BedtimeGrace
         if (Started(key))
         {
             long latest = utcNow.AddSeconds(bufferSeconds).Ticks;
-            if (deadline > latest) { deadline = latest; Save(); }
+            if (deadline > latest) { deadline = latest; unsaved = true; }
+            // Retry a failed save on every tick, quietly (the first failure
+            // was already logged): if the deadline never reached disk, a
+            // restart would otherwise renew the whole buffer.
+            if (unsaved)
+            {
+                try { Save(); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
             return;
         }
         window = key;
         deadline = utcNow.AddSeconds(bufferSeconds).Ticks;
+        unsaved = true;
         Save();
     }
 
@@ -662,18 +673,20 @@ internal sealed class BedtimeGrace
     {
         if (deadline == 0) return;
         deadline = Math.Max(0, deadline + shift.Ticks);
+        unsaved = true;
         Save();
     }
 
     private void Save()
     {
-        if (path == null) return;
+        if (path == null) { unsaved = false; return; }
         Directory.CreateDirectory(Path.GetDirectoryName(path));
         string pending = path + ".tmp";
         File.WriteAllLines(pending, new[] { window.ToString(CultureInfo.InvariantCulture),
             deadline.ToString(CultureInfo.InvariantCulture), "buffer deadline" });
         if (File.Exists(path)) File.Replace(pending, path, null);
         else File.Move(pending, path);
+        unsaved = false;
     }
 
     public int SecondsRemaining(DateTime utcNow)
@@ -681,9 +694,9 @@ internal sealed class BedtimeGrace
         // A deadline more than the buffer length away can only come from the clock
         // being moved (or the buffer being shortened). Pull it back.
         long latest = utcNow.AddSeconds(bufferSeconds).Ticks;
-        if (deadline > latest)
+        if (deadline > latest) { deadline = latest; unsaved = true; }
+        if (unsaved)
         {
-            deadline = latest;
             try { Save(); }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }

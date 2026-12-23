@@ -316,6 +316,22 @@ internal static class OverlayUiTest
             Check(customGrace.SecondsRemaining(firstUse) == 180, "A three-minute bedtime buffer counts three minutes.");
             customGrace.SetBufferMinutes(0);
             Check(customGrace.SecondsRemaining(firstUse) == 0, "Shortening the bedtime buffer to zero ends the buffer.");
+
+            // A file where the settings folder should be makes the first save fail.
+            var blocker = Path.Combine(directory, Guid.NewGuid().ToString());
+            File.WriteAllText(blocker, "");
+            var retryPath = Path.Combine(blocker, "bedtime-grace.settings");
+            var retryGrace = new BedtimeGrace(retryPath);
+            bool firstSaveFailed = false;
+            try { retryGrace.Start(key, firstUse); }
+            catch (IOException) { firstSaveFailed = true; }
+            File.Delete(blocker);
+            retryGrace.Start(key, firstUse.AddMinutes(1));
+            Check(firstSaveFailed && File.Exists(retryPath)
+                && new BedtimeGrace(retryPath).SecondsRemaining(firstUse.AddMinutes(1)) == 540,
+                "A bedtime deadline that failed to save is saved on a later tick, so a restart keeps it.");
+            File.Delete(retryPath);
+            Directory.Delete(blocker);
         }
         finally
         {

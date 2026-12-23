@@ -1722,7 +1722,17 @@ internal sealed class TimerApp : ApplicationContext
 
     private void EndTurn()
     {
-        if (!defaults.Enabled || nextTurn.Waiting || !Authorize("Enter the parent PIN to end this turn.")) return;
+        if (!defaults.Enabled || nextTurn.Waiting)
+        {
+            // The overlay × is also shown for bedtime/daily limits, where there
+            // is no session turn to end; say so instead of doing nothing.
+            MessageBox.Show(!defaults.Enabled
+                ? "The session limit is off, so there is no turn to end. Bedtime and the daily limit still apply; a parent can pause them with Disable timer in the control panel."
+                : "No turn is running, so there is nothing to end. Bedtime and the daily limit still apply.",
+                AppInfo.Name);
+            return;
+        }
+        if (!Authorize("Enter the parent PIN to end this turn.")) return;
         nextTurn.End(state);
         ResetTurn(false);
         overlay.Hide();

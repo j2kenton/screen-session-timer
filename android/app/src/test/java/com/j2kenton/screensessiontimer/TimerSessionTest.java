@@ -389,6 +389,12 @@ public final class TimerSessionTest {
         assertEquals(25, new BedtimeSchedule(true, 22 * 60, 7 * 60, 25).bufferMinutes);
     }
 
+    @Test public void overlayAttachRetryBacksOff() {
+        assertEquals(1_000, CountdownOverlay.attachRetryDelayMs(1));
+        assertEquals(2_000, CountdownOverlay.attachRetryDelayMs(2));
+        assertEquals(30_000, CountdownOverlay.attachRetryDelayMs(20));
+    }
+
     @Test public void warningLevelRisesAcrossTheLimit() {
         long minute = TimerSession.MINUTE_MS;
         assertEquals(1, new LimitNotice(LimitNotice.Kind.DAILY, 1, 10 * minute, 0, 0).warningLevel());

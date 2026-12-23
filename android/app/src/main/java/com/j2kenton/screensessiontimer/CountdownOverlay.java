@@ -39,7 +39,8 @@ final class CountdownOverlay {
     private float downY;
     private boolean swiping;
     private boolean ignoreTouch;
-    private boolean attachFailed;
+    private int attachFailures;
+    private long nextAttachAt;
     private boolean finalWarning;
     // Custom accessibility action ids, generated once per process.
     private static final int ACTION_HIDE = View.generateViewId();
@@ -60,7 +61,7 @@ final class CountdownOverlay {
         this.finalWarning = finalWarning;
         if (newWarning || finalWarning) restore();
         if (isSnoozed(SystemClock.elapsedRealtime())) return;
-        if (attachFailed) return;
+        if (label == null && SystemClock.elapsedRealtime() < nextAttachAt) return;
         if (label == null && !attach()) return;
         if (!text.contentEquals(label.getText())) {
             label.setText(text);
@@ -137,12 +138,21 @@ final class CountdownOverlay {
         try {
             windows.addView(view, params);
             label = view;
+            attachFailures = 0;
+            nextAttachAt = 0;
             return true;
         } catch (WindowManager.BadTokenException | WindowManager.InvalidDisplayException unavailable) {
-            attachFailed = true;
-            Log.w("ScreenSessionTimer", "Countdown overlay is unavailable", unavailable);
+            // Retry with backoff instead of latching off for the whole turn:
+            // the token/display often recovers within seconds.
+            attachFailures++;
+            nextAttachAt = SystemClock.elapsedRealtime() + attachRetryDelayMs(attachFailures);
+            Log.w("ScreenSessionTimer", "Countdown overlay is unavailable; will retry", unavailable);
             return false;
         }
+    }
+
+    static long attachRetryDelayMs(int failures) {
+        return Math.min(30_000L, 1_000L << Math.min(5, Math.max(0, failures - 1)));
     }
 
     private boolean handleTouch(View view, MotionEvent event) {
@@ -204,14 +214,14 @@ final class CountdownOverlay {
             float progress = (float)animation.getAnimatedValue();
             params.x = margin + Math.round(horizontal * progress);
             params.y = margin + Math.round(vertical * progress);
-            windows.updateViewLayout(label, params);
+            updateLayout();
         });
         movement.addListener(new AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(Animator animation) {
                 if (movement != animation) return;
                 movement = null;
                 anchor();
-                windows.updateViewLayout(label, params);
+                updateLayout();
             }
         });
         movement.start();
@@ -223,6 +233,12 @@ final class CountdownOverlay {
         params.y = margin;
     }
 
+    private void updateLayout() {
+        if (label == null) return;
+        try { windows.updateViewLayout(label, params); }
+        catch (IllegalArgumentException | WindowManager.BadTokenException gone) { label = null; }
+    }
+
     void hide() {
         if (movement != null) {
             ValueAnimator animation = movement;
@@ -230,10 +246,12 @@ final class CountdownOverlay {
             animation.cancel();
         }
         if (label != null) {
-            windows.removeViewImmediate(label);
+            try { windows.removeViewImmediate(label); }
+            catch (IllegalArgumentException | WindowManager.BadTokenException gone) { }
             label = null;
         }
-        attachFailed = false;
+        attachFailures = 0;
+        nextAttachAt = 0;
     }
 
     private int dp(int value) {
