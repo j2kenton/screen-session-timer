@@ -407,9 +407,9 @@ public final class TimerSessionTest {
     }
 
     @Test public void overlayAttachRetryBacksOff() {
-        assertEquals(1_000, CountdownOverlay.attachRetryDelayMs(1));
-        assertEquals(2_000, CountdownOverlay.attachRetryDelayMs(2));
-        assertEquals(30_000, CountdownOverlay.attachRetryDelayMs(20));
+        assertEquals(1_000, OverlayRetry.attachDelayMs(1));
+        assertEquals(2_000, OverlayRetry.attachDelayMs(2));
+        assertEquals(30_000, OverlayRetry.attachDelayMs(20));
     }
 
     @Test public void warningLevelRisesAcrossTheLimit() {
