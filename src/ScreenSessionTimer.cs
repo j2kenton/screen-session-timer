@@ -1276,9 +1276,16 @@ internal sealed class TimerApp : ApplicationContext
         foreach (string text in new[] { "Stop one-minute test (restore previous turn)…",
                 "Show countdown over tracked apps", "Set time or stop another device…" })
             width = Math.Max(width, TextRenderer.MeasureText(text, font).Width + 40);
+        // The list is wide enough for the longest usual summary, so the
+        // values under each name can be read instead of ending in "…".
         int listWidth = 210;
-        foreach (string name in PanelSectionNames)
-            listWidth = Math.Max(listWidth, TextRenderer.MeasureText(name, font).Width + 92);
+        using (var bold = new Font(font, FontStyle.Bold))
+            foreach (string name in PanelSectionNames)
+                listWidth = Math.Max(listWidth, TextRenderer.MeasureText(name, bold).Width + 70);
+        using (var small = new Font(font.FontFamily, font.Size - 1.5f))
+            foreach (string text in new[] { LimitsSummaryText(true, 120, 10, false, false),
+                    AlertsSummaryText("Key moments", false), DeviceSummaryText(0) })
+                listWidth = Math.Max(listWidth, TextRenderer.MeasureText(text, small).Width + 70);
         var sections = new ListBox {
             Width = listWidth, IntegralHeight = false, TabIndex = 0,
             DrawMode = DrawMode.OwnerDrawFixed, ItemHeight = Math.Max(52, font.Height * 2 + 18),
@@ -1287,6 +1294,8 @@ internal sealed class TimerApp : ApplicationContext
             AccessibleDescription = "Choose a section with the arrow keys. Control Tab switches section from anywhere."
         };
         panelSections = sections;
+        // A new panel has new rows, so every summary must be filled in again.
+        panelSummaries = new string[PanelSectionNames.Length];
         // Categories, not buttons: an icon in a tinted tile, the section
         // name, and its live one-line summary underneath.
         sections.DrawItem += delegate(object sender, DrawItemEventArgs item) {
@@ -1643,7 +1652,12 @@ internal sealed class TimerApp : ApplicationContext
             if (panelSummaries[index] == summaries[index]) continue;
             panelSummaries[index] = summaries[index];
             if (panelSections != null && !panelSections.IsDisposed && index < panelSections.Items.Count)
-                panelSections.Items[index] = PanelSectionNames[index] + " \u2014 " + summaries[index];
+            {
+                // Changing an item's text removes and reselects it. Today's
+                // line counts down every second, so it is only redrawn.
+                if (index > 0) panelSections.Items[index] = PanelSectionNames[index] + " \u2014 " + summaries[index];
+                panelSections.Invalidate(panelSections.GetItemRectangle(index));
+            }
             if (index > 0 && panelCategoryRows != null && panelCategoryRows[index - 1] != null
                     && !panelCategoryRows[index - 1].IsDisposed)
             {

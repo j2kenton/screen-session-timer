@@ -95,7 +95,7 @@ public class MainActivity extends Activity {
             muted = Color.rgb(160, 184, 179);
             teal = Color.rgb(127, 200, 188);
             cardTint = Color.rgb(27, 48, 45);
-            hairline = Color.rgb(52, 74, 70);
+            hairline = Color.rgb(104, 130, 125);
             warningInk = Color.rgb(255, 183, 140);
         }
         preferences = new TimerPreferences(this);
@@ -319,10 +319,12 @@ public class MainActivity extends Activity {
         boolean disabled = TimerPreferences.isDisabled(preferences.disabledUntil(), System.currentTimeMillis());
         LinearLayout form = parentForm();
         // Hero: the countdown with its status beside it, not stacked above
-        // a pile of buttons.
+        // a pile of buttons. Words in place of the clock ("Watch limit off")
+        // can fill the whole row, so then the status goes underneath.
+        boolean clock = !disabled && preferences.watchLimit();
         LinearLayout hero = new LinearLayout(this);
-        hero.setOrientation(LinearLayout.HORIZONTAL);
-        hero.setGravity(Gravity.CENTER_VERTICAL);
+        hero.setOrientation(clock ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        if (clock) hero.setGravity(Gravity.CENTER_VERTICAL);
         parentCountdown = new TextView(this);
         parentCountdown.setText(countdown.getText().toString());
         parentCountdown.setTextSize(40);
@@ -336,8 +338,9 @@ public class MainActivity extends Activity {
         parentStatus.setTextColor(muted);
         parentStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         LinearLayout.LayoutParams statusLayout = new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1);
-        statusLayout.leftMargin = dp(14);
+                clock ? 0 : LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT, clock ? 1 : 0);
+        if (clock) statusLayout.leftMargin = dp(14);
         hero.addView(parentStatus, statusLayout);
         add(form, hero, 4);
         AlertDialog[] shown = new AlertDialog[1];
