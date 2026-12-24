@@ -1,0 +1,235 @@
+package com.j2kenton.screensessiontimer;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+
+/**
+ * Optional Android free-language detection: pure logic, no Android types, so
+ * it can be unit-tested. Signals come from two opt-in sources (visible
+ * captions/on-screen text via a dedicated accessibility service, and media
+ * session titles via notification access). The text itself is only ever
+ * passed through here in memory; callers keep just the verdict and its
+ * reason category. Anything unknown counts as usual: a language is only
+ * reported on positive evidence, never guessed.
+ */
+final class FreeLanguage {
+    enum Source { CAPTIONS, ON_SCREEN_TEXT, MEDIA_TITLE }
+
+    /** One detection observation. language "" means "looked, found nothing". */
+    static final class Signal {
+        final String app;
+        final String language;
+        final Source source;
+        final long at;
+
+        Signal(String app, String language, Source source, long at) {
+            this.app = app;
+            this.language = language == null ? "" : language;
+            this.source = source;
+            this.at = at;
+        }
+    }
+
+    /** A free verdict for one app, with the reason a parent can audit. */
+    static final class Verdict {
+        final String app;
+        final String language;
+        final Source source;
+
+        Verdict(String app, String language, Source source) {
+            this.app = app;
+            this.language = language;
+            this.source = source;
+        }
+
+        String reason() {
+            String name = new Locale(language).getDisplayLanguage(Locale.ENGLISH);
+            if (name == null || name.isEmpty()) name = language;
+            switch (source) {
+                case CAPTIONS: return name + " captions detected";
+                case ON_SCREEN_TEXT: return name + " on-screen text detected";
+                default: return name + " title detected";
+            }
+        }
+    }
+
+    // How long a signal stays believable without a refresh. Captions and
+    // on-screen text are re-scanned every few seconds while the app is in
+    // front; a media title is polled, so it expires sooner. Expiry is the
+    // backstop when a title changes without a fresh signal either way.
+    static final long TEXT_SIGNAL_MS = 45_000;
+    static final long MEDIA_SIGNAL_MS = 15_000;
+
+    /** Video apps free language can apply to by default. Games never do. */
+    static final List<String> DEFAULT_APPS = Collections.unmodifiableList(Arrays.asList(
+            "com.google.android.youtube", "com.google.android.apps.youtube.kids",
+            "com.netflix.mediaclient", "com.disney.disneyplus"));
+
+    /**
+     * Languages detection can actually recognise: distinctive scripts from
+     * any visible text, plus Latin-script languages from caption wording.
+     * Parents can add other codes, but those only match if a future signal
+     * reports them; the picker says so.
+     */
+    static final List<String> OFFERED_CODES = Collections.unmodifiableList(Arrays.asList(
+            "he", "ar", "ru", "el", "hy", "ka", "hi", "bn", "ta", "th", "ko", "ja", "zh",
+            "es", "fr", "de", "pt", "it", "nl"));
+
+    private FreeLanguage() { }
+
+    /** Primary subtag only ("he-IL" -> "he"); legacy Hebrew "iw" -> "he". */
+    static String normalize(String tag) {
+        if (tag == null) return "";
+        String primary = tag.trim().toLowerCase(Locale.ROOT).split("[-_]")[0];
+        if (!primary.matches("[a-z]{2,3}")) return "";
+        return primary.equals("iw") ? "he" : primary;
+    }
+
+    static Set<String> parseCodes(String stored) {
+        Set<String> codes = new TreeSet<>();
+        if (stored != null) {
+            for (String part : stored.split(",")) {
+                String code = normalize(part);
+                if (!code.isEmpty()) codes.add(code);
+            }
+        }
+        return codes;
+    }
+
+    static String formatCodes(Set<String> codes) {
+        return String.join(",", new TreeSet<>(codes));
+    }
+
+    // Same script table as chrome/playback.js, so both platforms read
+    // visible text the same way. Latin-script languages return "" here.
+    private static final Object[][] SCRIPTS = {
+            {"he", new int[][]{{0x0590, 0x05FF}}},
+            {"ar", new int[][]{{0x0600, 0x06FF}, {0x0750, 0x077F}}},
+            {"ru", new int[][]{{0x0400, 0x04FF}}},
+            {"el", new int[][]{{0x0370, 0x03FF}}},
+            {"hy", new int[][]{{0x0530, 0x058F}}},
+            {"ka", new int[][]{{0x10A0, 0x10FF}}},
+            {"hi", new int[][]{{0x0900, 0x097F}}},
+            {"bn", new int[][]{{0x0980, 0x09FF}}},
+            {"ta", new int[][]{{0x0B80, 0x0BFF}}},
+            {"th", new int[][]{{0x0E00, 0x0E7F}}},
+            {"ko", new int[][]{{0xAC00, 0xD7AF}}},
+            {"ja", new int[][]{{0x3040, 0x30FF}}},
+            {"zh", new int[][]{{0x4E00, 0x9FFF}}},
+    };
+
+    /**
+     * The language of the dominant distinctive script in text, or "".
+     * Requires at least minChars characters in that script and that it is
+     * at least half of all distinctive-script characters, so a stray word
+     * in another script (a channel name, a UI label) cannot label a video.
+     */
+    static String languageFromText(String text, int minChars) {
+        if (text == null || text.isEmpty()) return "";
+        String best = "";
+        int bestCount = 0;
+        int total = 0;
+        for (Object[] script : SCRIPTS) {
+            int count = 0;
+            for (int i = 0; i < text.length(); i++) {
+                int c = text.charAt(i);
+                for (int[] range : (int[][]) script[1]) {
+                    if (c >= range[0] && c <= range[1]) { count++; break; }
+                }
+            }
+            total += count;
+            if (count > bestCount) { bestCount = count; best = (String) script[0]; }
+        }
+        if (bestCount < minChars || bestCount * 2 < total) return "";
+        return best;
+    }
+
+    // Caption wording for Latin-script languages: common function words.
+    // Three different ones must appear, and the winner must beat the
+    // runner-up, so a name or loanword cannot label a video.
+    private static final Map<String, Set<String>> CAPTION_WORDS = new HashMap<>();
+    static {
+        CAPTION_WORDS.put("es", words("el la los las un una unos unas de del en y que es no se lo por con para como más pero su al"));
+        CAPTION_WORDS.put("fr", words("le la les un une des de du en et que est ne se pas pour avec sur qui dans au aux ce il elle nous vous"));
+        CAPTION_WORDS.put("de", words("der die das den dem ein eine einen einem und ist nicht es von zu mit sich des auf für ist im dem nicht ein eine als auch es an werden aus er hat dass sie nach wird bei einer um am sind noch wie einem über einen so zum haben nur oder aber vor einer bis mehr durch man sein war ich"));
+        CAPTION_WORDS.put("pt", words("o a os as um uma uns umas de do da dos das em e que é não se por com para como mais mas ao ele ela"));
+        CAPTION_WORDS.put("it", words("il lo la i gli le un uno una di del della in e che è non si per con come più ma su al lui lei"));
+        CAPTION_WORDS.put("nl", words("de het een van ik te dat die in een hij het niet zijn is wel op aan met als voor had er maar om hem door over ze uit der aan"));
+    }
+
+    private static Set<String> words(String list) {
+        return new HashSet<>(Arrays.asList(list.split(" ")));
+    }
+
+    /** Language from caption text: distinctive script first, then wording. */
+    static String languageFromCaptions(String text) {
+        String script = languageFromText(text, 4);
+        if (!script.isEmpty()) return script;
+        if (text == null || text.isEmpty()) return "";
+        Set<String> seen = new HashSet<>();
+        for (String word : text.toLowerCase(Locale.ROOT).split("[^\\p{L}]+")) {
+            if (!word.isEmpty()) seen.add(word);
+        }
+        String best = "";
+        int bestCount = 0;
+        int secondCount = 0;
+        for (Map.Entry<String, Set<String>> entry : CAPTION_WORDS.entrySet()) {
+            int count = 0;
+            for (String word : seen) if (entry.getValue().contains(word)) count++;
+            if (count > bestCount) { secondCount = bestCount; bestCount = count; best = entry.getKey(); }
+            else if (count > secondCount) secondCount = count;
+        }
+        return bestCount >= 3 && bestCount > secondCount ? best : "";
+    }
+
+    /**
+     * Combines the latest signal per source into one verdict for an app.
+     * A source's newest signal replaces its older one, so a re-scan that
+     * finds nothing (or another language) ends that source's free verdict
+     * at once; the other source can still sustain it. Expired signals and
+     * languages/apps the parent did not choose never count as free.
+     * Strongest evidence wins the reason: captions, then on-screen text,
+     * then a media title.
+     */
+    static Verdict verdict(String app, List<Signal> signals, long now,
+            boolean enabled, Set<String> codes, Set<String> apps) {
+        if (!enabled || app == null || codes.isEmpty() || !apps.contains(app)) return null;
+        Map<Source, Signal> latest = new HashMap<>();
+        for (Signal signal : signals) {
+            if (!app.equals(signal.app)) continue;
+            Signal previous = latest.get(signal.source);
+            if (previous == null || signal.at >= previous.at) latest.put(signal.source, signal);
+        }
+        for (Source source : Source.values()) {
+            Signal signal = latest.get(source);
+            if (signal == null) continue;
+            long lifetime = source == Source.MEDIA_TITLE ? MEDIA_SIGNAL_MS : TEXT_SIGNAL_MS;
+            if (now - signal.at > lifetime) continue;
+            if (codes.contains(signal.language)) return new Verdict(app, signal.language, source);
+        }
+        return null;
+    }
+
+    /** Display names for codes, in code order: "Hebrew (he), Spanish (es)". */
+    static String describeCodes(Set<String> codes) {
+        List<String> names = new ArrayList<>();
+        for (String code : new TreeSet<>(codes)) {
+            String name = new Locale(code).getDisplayLanguage(Locale.ENGLISH);
+            names.add(name == null || name.isEmpty() || name.equals(code) ? code : name + " (" + code + ")");
+        }
+        return String.join(", ", names);
+    }
+
+    static Set<String> defaultApps() {
+        return new LinkedHashSet<>(DEFAULT_APPS);
+    }
+}

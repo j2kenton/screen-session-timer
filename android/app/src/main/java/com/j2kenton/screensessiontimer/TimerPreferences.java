@@ -3,6 +3,9 @@ package com.j2kenton.screensessiontimer;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import java.util.HashSet;
+import java.util.Set;
+
 final class TimerPreferences {
     static final long UNTIL_ENABLED = -1;
     static final int MAX_DISABLE_HOURS = 24 * 365;
@@ -203,6 +206,26 @@ final class TimerPreferences {
                 .remove("session_elapsed").remove("session_running").remove("session_paused")
                 .remove("session_cutoff").remove("session_saved_wall")
                 .remove("session_saved_elapsed").remove("session_boot_count");
+    }
+
+    // Free languages on Android: off until a parent enables them and picks
+    // at least one language. Older installs have no keys, which reads as
+    // off with the default video apps preselected in the picker.
+    boolean freeLanguagesEnabled() { return preferences.getBoolean("free_languages_enabled", false); }
+
+    Set<String> freeLanguageCodes() {
+        return FreeLanguage.parseCodes(preferences.getString("free_language_codes", ""));
+    }
+
+    Set<String> freeLanguageApps() {
+        Set<String> stored = preferences.getStringSet("free_language_apps", null);
+        return stored == null ? FreeLanguage.defaultApps() : new HashSet<>(stored);
+    }
+
+    void saveFreeLanguages(boolean enabled, Set<String> codes, Set<String> apps) {
+        preferences.edit().putBoolean("free_languages_enabled", enabled)
+                .putString("free_language_codes", FreeLanguage.formatCodes(codes))
+                .putStringSet("free_language_apps", new HashSet<>(apps)).apply();
     }
 
     void setSpoken(boolean enabled) {

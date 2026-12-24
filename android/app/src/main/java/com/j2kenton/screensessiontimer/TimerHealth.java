@@ -14,18 +14,37 @@ final class TimerHealth {
         USAGE_ACCESS_OFF,
         ACCESSIBILITY_OFF,
         NOTIFICATIONS_OFF,
-        UNCLEAN_SHUTDOWN
+        UNCLEAN_SHUTDOWN,
+        FREE_LANGUAGE_READER_OFF,
+        FREE_LANGUAGE_NOTIFICATION_ACCESS_OFF
     }
 
     private TimerHealth() { }
 
     static List<Issue> evaluate(boolean usageAccess, boolean accessibilityConnected,
             boolean notificationsEnabled, boolean uncleanShutdown) {
+        return evaluate(usageAccess, accessibilityConnected, notificationsEnabled, uncleanShutdown,
+                false, true, true);
+    }
+
+    /**
+     * Free-language setup is only checked while a parent has free languages
+     * on: missing reader/notification access then means videos count as
+     * usual, which a parent should be able to see rather than wonder about.
+     */
+    static List<Issue> evaluate(boolean usageAccess, boolean accessibilityConnected,
+            boolean notificationsEnabled, boolean uncleanShutdown,
+            boolean freeLanguagesEnabled, boolean freeLanguageReaderConnected,
+            boolean notificationAccessGranted) {
         List<Issue> issues = new ArrayList<>();
         if (!usageAccess) issues.add(Issue.USAGE_ACCESS_OFF);
         if (!accessibilityConnected) issues.add(Issue.ACCESSIBILITY_OFF);
         if (!notificationsEnabled) issues.add(Issue.NOTIFICATIONS_OFF);
         if (uncleanShutdown) issues.add(Issue.UNCLEAN_SHUTDOWN);
+        if (freeLanguagesEnabled && !freeLanguageReaderConnected)
+            issues.add(Issue.FREE_LANGUAGE_READER_OFF);
+        if (freeLanguagesEnabled && !notificationAccessGranted)
+            issues.add(Issue.FREE_LANGUAGE_NOTIFICATION_ACCESS_OFF);
         return issues;
     }
 

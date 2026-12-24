@@ -195,7 +195,10 @@ public class MainActivity extends Activity {
         boolean hasUsageAccess = ForegroundApp.hasAccess(this);
         boolean canNotify = getSystemService(NotificationManager.class).areNotificationsEnabled();
         boolean armed = connected && service.isArmed();
-        List<TimerHealth.Issue> issues = TimerHealth.evaluate(hasUsageAccess, connected, canNotify, false);
+        List<TimerHealth.Issue> issues = TimerHealth.evaluate(hasUsageAccess, connected, canNotify, false,
+                preferences.freeLanguagesEnabled(),
+                FreeLanguageAccessibilityService.connected() != null,
+                MediaNotificationListener.hasAccess(this));
         if (issues.isEmpty()) {
             healthWarning.setVisibility(View.GONE);
         } else {
@@ -677,6 +680,8 @@ public class MainActivity extends Activity {
             case USAGE_ACCESS_OFF: return "usage access is off";
             case ACCESSIBILITY_OFF: return "the accessibility service is off";
             case NOTIFICATIONS_OFF: return "timer notifications are off";
+            case FREE_LANGUAGE_READER_OFF: return "the free-language reader is off";
+            case FREE_LANGUAGE_NOTIFICATION_ACCESS_OFF: return "notification access for free languages is off";
             default: return "the timer last stopped without a clean shutdown";
         }
     }
@@ -684,7 +689,10 @@ public class MainActivity extends Activity {
     /** Current permission problems plus anything recorded for a parent to see. */
     private int parentHealthCount() {
         int count = TimerHealth.evaluate(ForegroundApp.hasAccess(this), TimerService.connected() != null,
-                getSystemService(NotificationManager.class).areNotificationsEnabled(), false).size();
+                getSystemService(NotificationManager.class).areNotificationsEnabled(), false,
+                preferences.freeLanguagesEnabled(),
+                FreeLanguageAccessibilityService.connected() != null,
+                MediaNotificationListener.hasAccess(this)).size();
         if (preferences.healthEvent() != null) count++;
         if (preferences.serviceRunning() && TimerService.connected() == null) count++;
         return count;
@@ -695,7 +703,10 @@ public class MainActivity extends Activity {
         boolean connected = TimerService.connected() != null;
         boolean canNotify = getSystemService(NotificationManager.class).areNotificationsEnabled();
         boolean unclean = preferences.serviceRunning() && !connected;
-        List<TimerHealth.Issue> issues = TimerHealth.evaluate(usageAccess, connected, canNotify, unclean);
+        List<TimerHealth.Issue> issues = TimerHealth.evaluate(usageAccess, connected, canNotify, unclean,
+                preferences.freeLanguagesEnabled(),
+                FreeLanguageAccessibilityService.connected() != null,
+                MediaNotificationListener.hasAccess(this));
         StringBuilder message = new StringBuilder();
         for (TimerHealth.Issue issue : issues) {
             if (message.length() > 0) message.append("\n\n");
@@ -715,6 +726,18 @@ public class MainActivity extends Activity {
                     message.append("\u2022 Timer notifications are off, so the countdown and warning "
                             + "notifications (including alert chimes) will not show. Fix: tap Allow timer "
                             + "notifications on the main screen and allow them.");
+                    break;
+                case FREE_LANGUAGE_READER_OFF:
+                    message.append("\u2022 Free languages are on, but the free-language reader service "
+                            + "is off, so videos count as usual. Fix: Parent controls \u2192 Limits "
+                            + "\u2192 Free languages \u2192 Open accessibility settings, select "
+                            + "\u201cScreen Session Timer free languages\u201d, and turn it on.");
+                    break;
+                case FREE_LANGUAGE_NOTIFICATION_ACCESS_OFF:
+                    message.append("\u2022 Free languages are on, but notification access is off, so "
+                            + "playing titles cannot be checked (captions still can). Fix: Parent "
+                            + "controls \u2192 Limits \u2192 Free languages \u2192 Open notification "
+                            + "access settings, and allow Screen Session Timer free languages.");
                     break;
                 default:
                     message.append("\u2022 The timer service is not running and last stopped without a "
@@ -1381,15 +1404,138 @@ public class MainActivity extends Activity {
         return dialog;
     }
 
+    /**
+     * Free languages on this device: off by default. Detection is inference
+     * from visible captions/on-screen text and the playing title, in the
+     * apps chosen here only; unknown counts, bedtime still applies.
+     */
     private void showFreeLanguages() {
-        new AlertDialog.Builder(this).setTitle("Free languages")
-                .setMessage("Free languages are set on Windows, in Parent control panel \u2192 Free languages: "
-                        + "start typing a language name or code there and choose a suggestion. That is "
-                        + "where the Chrome extension can tell which language a video is in.\n\n"
-                        + "On Android the timer only knows which app is in the foreground, not the language "
-                        + "of a video inside it, so videos here always count.")
-                .setPositiveButton("OK", null)
-                .setOnDismissListener(dismissed -> { if (parentSession) showParentControls(); })
+        if (!requireScreenLock()) return;
+        LinearLayout form = settingsForm();
+        boolean[] enabled = {preferences.freeLanguagesEnabled()};
+        Set<String> codes = new HashSet<>(preferences.freeLanguageCodes());
+        Set<String> apps = new HashSet<>(preferences.freeLanguageApps());
+        Switch toggle = new Switch(this);
+        toggle.setText("Enable free languages on this device");
+        toggle.setMinHeight(dp(48));
+        toggle.setChecked(enabled[0]);
+        toggle.setOnCheckedChangeListener((view, checked) -> enabled[0] = checked);
+        add(form, toggle, 4);
+        addNote(form, "Videos detected in a chosen language do not count against the session "
+                + "or daily limit. Bedtime still applies, games always count, and anything "
+                + "whose language cannot be told counts as usual.");
+        TextView languagesSummary = addText(form, "", 15, muted, false);
+        Runnable refreshLanguages = () -> languagesSummary.setText(codes.isEmpty()
+                ? "Languages: none chosen yet"
+                : "Languages: " + FreeLanguage.describeCodes(codes));
+        refreshLanguages.run();
+        button(form, "Choose languages", 8, view -> chooseFreeLanguages(codes, refreshLanguages));
+        EditText customCode = new EditText(this);
+        customCode.setHint("Other language code, such as yi (optional)");
+        customCode.setInputType(InputType.TYPE_CLASS_TEXT);
+        add(form, customCode, 8);
+        TextView appsSummary = addText(form, "", 15, muted, false);
+        Runnable refreshApps = () -> appsSummary.setText("Apps: " + freeAppNames(apps));
+        refreshApps.run();
+        button(form, "Choose apps", 8, view -> chooseFreeApps(apps, refreshApps));
+        sectionHeading(form, "Setup");
+        boolean readerOn = FreeLanguageAccessibilityService.connected() != null;
+        boolean notificationAccess = MediaNotificationListener.hasAccess(this);
+        addNote(form, "Two one-time Android settings let the timer tell the language. "
+                + "The free-language reader looks at visible captions and titles only inside "
+                + "the apps chosen above, never password fields or other apps; the text is "
+                + "checked on this device and discarded, and only the verdict (for example "
+                + "\u201cHebrew captions detected\u201d) reaches the usage log. Notification access "
+                + "lets it see the playing video\u2019s title; notifications themselves are never read. "
+                + "Without either, videos simply count as usual.");
+        addNote(form, "Free-language reader: " + (readerOn ? "on" : "off")
+                + " \u00b7 Notification access: " + (notificationAccess ? "allowed" : "not allowed"));
+        button(form, "Open accessibility settings", 8,
+                view -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+        button(form, "Open notification access settings", 8,
+                view -> startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
+        AlertDialog dialog = settingsDialog("Free languages", form, "Save");
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            String extra = FreeLanguage.normalize(customCode.getText().toString());
+            if (!extra.isEmpty()) codes.add(extra);
+            if (enabled[0] && codes.isEmpty()) {
+                languagesSummary.setText("Choose at least one language, such as Hebrew.");
+                return;
+            }
+            if (enabled[0] && apps.isEmpty()) {
+                appsSummary.setText("Choose at least one app.");
+                return;
+            }
+            preferences.saveFreeLanguages(enabled[0], codes, apps);
+            UsageLog.append(this, enabled[0]
+                    ? "Parent enabled free languages: " + FreeLanguage.formatCodes(codes)
+                    : "Parent disabled free languages");
+            TimerService service = TimerService.connected();
+            if (service != null) service.settingsChanged();
+            render();
+            dialog.dismiss();
+        });
+    }
+
+    private String freeAppNames(Set<String> apps) {
+        if (apps.isEmpty()) return "none chosen yet";
+        TrackedApps tracked = new TrackedApps(this);
+        List<String> names = new ArrayList<>();
+        for (String app : apps) names.add(tracked.label(app));
+        java.util.Collections.sort(names, String.CASE_INSENSITIVE_ORDER);
+        return String.join(", ", names);
+    }
+
+    private void chooseFreeLanguages(Set<String> codes, Runnable refresh) {
+        List<String> offered = new ArrayList<>(FreeLanguage.OFFERED_CODES);
+        for (String code : codes) if (!offered.contains(code)) offered.add(code);
+        String[] labels = new String[offered.size()];
+        boolean[] checked = new boolean[offered.size()];
+        for (int i = 0; i < offered.size(); i++) {
+            String name = new Locale(offered.get(i)).getDisplayLanguage(Locale.ENGLISH);
+            labels[i] = (name == null || name.isEmpty() ? offered.get(i) : name)
+                    + " (" + offered.get(i) + ")";
+            checked[i] = codes.contains(offered.get(i));
+        }
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Free languages")
+                .setMessage("Detection recognises languages with a distinctive script (such as "
+                        + "Hebrew) from captions, titles and on-screen text, and the listed "
+                        + "Latin-script languages from caption wording.")
+                .setMultiChoiceItems(labels, checked, (window, which, isChecked) -> {
+                    if (isChecked) codes.add(offered.get(which));
+                    else codes.remove(offered.get(which));
+                })
+                .setPositiveButton("Done", (window, which) -> refresh.run())
+                .setNegativeButton("Cancel", null)
+                .show();
+        dialog.setOnDismissListener(dismissed -> refresh.run());
+    }
+
+    private void chooseFreeApps(Set<String> apps, Runnable refresh) {
+        TrackedApps tracked = new TrackedApps(this);
+        List<String> available = new ArrayList<>();
+        for (String app : FreeLanguage.DEFAULT_APPS) {
+            try {
+                getPackageManager().getApplicationInfo(app, 0);
+                available.add(app);
+            } catch (android.content.pm.PackageManager.NameNotFoundException notInstalled) { }
+        }
+        for (String app : tracked.extras()) if (!available.contains(app)) available.add(app);
+        for (String app : apps) if (!available.contains(app)) available.add(app);
+        String[] labels = new String[available.size()];
+        boolean[] checked = new boolean[available.size()];
+        for (int i = 0; i < available.size(); i++) {
+            labels[i] = tracked.label(available.get(i));
+            checked[i] = apps.contains(available.get(i));
+        }
+        new AlertDialog.Builder(this).setTitle("Free-language apps")
+                .setMultiChoiceItems(labels, checked, (window, which, isChecked) -> {
+                    if (isChecked) apps.add(available.get(which));
+                    else apps.remove(available.get(which));
+                })
+                .setPositiveButton("Done", null)
+                .setNegativeButton("Cancel", null)
+                .setOnDismissListener(dismissed -> refresh.run())
                 .show();
     }
 
