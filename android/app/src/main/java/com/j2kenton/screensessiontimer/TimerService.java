@@ -7,6 +7,10 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.graphics.drawable.Icon;
+import android.media.MediaMetadata;
+import android.media.session.MediaController;
+import android.media.session.MediaSessionManager;
+import android.media.session.PlaybackState;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -27,7 +31,9 @@ import java.time.temporal.ChronoUnit;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.HashSet;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -113,6 +119,12 @@ public final class TimerService extends AccessibilityService {
     private boolean loggedDisabled;
     private boolean loggedUsageAccessLost;
     private boolean trackedAppsSeeded;
+    // Current free-language verdict (null when everything counts) and the
+    // log transition key for it, so start/stop log once each.
+    private FreeLanguage.Verdict freeVerdict;
+    private String loggedFreeKey = "";
+    private long lastMediaPollAt = -10_000;
+    private final Map<String, Integer> mediaTitleHashes = new HashMap<>();
 
     private void log(String message) { UsageLog.append(this, message); }
 
@@ -239,6 +251,7 @@ public final class TimerService extends AccessibilityService {
         if (connected != this) return;
         log("Timer service stopped");
         connected = null;
+        FreeLanguageSignals.clear();
         // A clean disconnect (parent turning Accessibility off) clears the
         // marker; a kill or force-stop never reaches here, which is exactly
         // what the next start reports in Parent controls → Timer health.
@@ -314,6 +327,52 @@ public final class TimerService extends AccessibilityService {
             return Settings.Global.getInt(getContentResolver(), Settings.Global.BOOT_COUNT);
         } catch (Settings.SettingNotFoundException unavailable) {
             return -1;
+        }
+    }
+
+    /** A detection service reported a new verdict; re-evaluate promptly. */
+    void freeLanguageSignalChanged() {
+        handler.post(updateTimer);
+    }
+
+    /**
+     * Media-session titles for free-language detection, polled while free
+     * languages are on. Needs the parent-granted notification access;
+     * without it this quietly does nothing and videos count as usual. Only
+     * a playing session counts as evidence, and only the verdict is kept:
+     * the title text is examined in memory and discarded. A new title also
+     * drops what was read off the previous video's screen.
+     */
+    private void pollMediaSessions(long now) {
+        if (!preferences.freeLanguagesEnabled() || now - lastMediaPollAt < 2_000) return;
+        lastMediaPollAt = now;
+        MediaSessionManager sessions = getSystemService(MediaSessionManager.class);
+        if (sessions == null) return;
+        List<MediaController> controllers;
+        try {
+            controllers = sessions.getActiveSessions(MediaNotificationListener.component(this));
+        } catch (SecurityException noAccess) {
+            return;
+        }
+        java.util.Set<String> apps = preferences.freeLanguageApps();
+        for (MediaController controller : controllers) {
+            String app = controller.getPackageName();
+            if (app == null || !apps.contains(app)) continue;
+            PlaybackState state = controller.getPlaybackState();
+            boolean playing = state != null && (state.getState() == PlaybackState.STATE_PLAYING
+                    || state.getState() == PlaybackState.STATE_BUFFERING);
+            String language = "";
+            if (playing) {
+                MediaMetadata metadata = controller.getMetadata();
+                String title = metadata == null ? null : metadata.getString(MediaMetadata.METADATA_KEY_TITLE);
+                String artist = metadata == null ? null : metadata.getString(MediaMetadata.METADATA_KEY_ARTIST);
+                String text = ((title == null ? "" : title) + " " + (artist == null ? "" : artist)).trim();
+                Integer previous = mediaTitleHashes.put(app, text.hashCode());
+                if (previous != null && previous != text.hashCode()) FreeLanguageSignals.clearText(app);
+                language = FreeLanguage.titleLanguage(text);
+            }
+            FreeLanguageSignals.report(new FreeLanguage.Signal(app, language,
+                    FreeLanguage.Source.MEDIA_TITLE, now));
         }
     }
 
@@ -500,6 +559,8 @@ public final class TimerService extends AccessibilityService {
     boolean sessionExpired() { return sessionCutoff.pending(); }
 
     String status() {
+        if (freeVerdict != null)
+            return "Free language — not counting (" + freeVerdict.reason() + ")";
         if (sessionExpired()) return "Time’s up. Use Parent controls to start a new turn.";
         if (!session.isArmed()) return "Starts automatically in tracked apps";
         if (session.isRunning() && remaining() == 0) return "Buffer time. Time to stop.";
@@ -531,6 +592,8 @@ public final class TimerService extends AccessibilityService {
         LocalDateTime localNow = LocalDateTime.now();
         adjustClockChange(wallTime, now, localNow);
         if (remoteStop && sessionCutoff.pending()) {
+            freeVerdict = null;
+            loggedFreeKey = "";
             boolean visible = power.isInteractive() && !keyguard.isKeyguardLocked();
             if (sessionCutoff.observe(now, visible, keyguard.isDeviceSecure(), keyguard.isDeviceLocked())) {
                 clearSession();
@@ -560,6 +623,8 @@ public final class TimerService extends AccessibilityService {
             log(disabled ? "Timer disabled by parent" : "Timer enabled");
         }
         if (disabled) {
+            freeVerdict = null;
+            loggedFreeKey = "";
             previousActive = false;
             updateDaily(false, localNow, wallTime, now);
             if (session.isArmed() || showingOtherLimit) clearSession();
@@ -572,6 +637,8 @@ public final class TimerService extends AccessibilityService {
         boolean interactive = power.isInteractive();
         boolean visible = interactive && !keyguard.isKeyguardLocked();
         if (!ForegroundApp.hasAccess(this)) {
+            freeVerdict = null;
+            loggedFreeKey = "";
             previousActive = false;
             if (!loggedUsageAccessLost) {
                 loggedUsageAccessLost = true;
@@ -600,12 +667,35 @@ public final class TimerService extends AccessibilityService {
         }
         if (!visible) foreground.clearWindows();
         Set<String> apps = visible ? foreground.read() : Collections.emptySet();
-        boolean active = false;
-        for (String app : apps) {
-            if (tracked.contains(app)) { active = true; break; }
-        }
         Set<String> trackedNow = new HashSet<>();
         if (visible) for (String app : apps) if (tracked.contains(app)) trackedNow.add(app);
+        // Free language: a tracked app with a current free verdict does not
+        // count against the session or daily limit, but bedtime still
+        // applies, and any other tracked app counts as usual.
+        freeVerdict = null;
+        if (preferences.freeLanguagesEnabled() && !trackedNow.isEmpty()) {
+            pollMediaSessions(now);
+            FreeLanguageAccessibilityService reader = FreeLanguageAccessibilityService.connected();
+            if (reader != null) reader.scanNow();
+            List<FreeLanguage.Signal> signals = FreeLanguageSignals.snapshot();
+            for (String app : trackedNow) {
+                FreeLanguage.Verdict verdict = FreeLanguage.verdict(app, signals, now, true,
+                        preferences.freeLanguageCodes(), preferences.freeLanguageApps());
+                if (verdict != null) { freeVerdict = verdict; break; }
+            }
+        }
+        boolean freeActive = freeVerdict != null;
+        String freeKey = freeActive ? freeVerdict.app + ":" + freeVerdict.reason() : "";
+        if (!freeKey.equals(loggedFreeKey)) {
+            if (freeActive) log("Free-language playback not counting: " + tracked.label(freeVerdict.app)
+                    + " (" + freeVerdict.reason() + ")");
+            else if (!loggedFreeKey.isEmpty()) log("Free-language playback stopped");
+            loggedFreeKey = freeKey;
+        }
+        // From here on only what counts: the log would otherwise show the same
+        // minutes both as counted and as free-language time.
+        if (freeActive) trackedNow.remove(freeVerdict.app);
+        boolean active = !trackedNow.isEmpty();
         // On the first refresh the usage-event lookback reports whatever is
         // already open, so say that rather than calling it just started.
         for (String app : trackedNow)
@@ -620,18 +710,22 @@ public final class TimerService extends AccessibilityService {
         loggedTrackedApps.clear();
         loggedTrackedApps.addAll(trackedNow);
         LimitNotice daily = updateDaily(active, localNow, wallTime, now);
-        LimitNotice bedtime = active ? bedtimeNotice(localNow, wallTime) : null;
-        if (!active) {
+        LimitNotice bedtime = active || freeActive ? bedtimeNotice(localNow, wallTime) : null;
+        if (!active && !freeActive) {
             if (visible && !apps.isEmpty()) cutoffRetryAt = 0;
             else if (!visible && cutoffRetryAt > 0) cutoffRetryAt = -1;
         }
         if (!sessionExpired()) {
-            if (session.breakFinished(now)) {
+            if (!freeActive && session.breakFinished(now)) {
                 log("Break finished; session reset");
                 clearSession();
             }
             if (watchLimit && !session.isArmed() && active) beginSession(false);
-            session.update(active, now);
+            // Free playback pauses the turn without completing a break:
+            // watching in a free language neither uses the turn nor
+            // refreshes it.
+            if (freeActive && !active) session.suspend(now);
+            else session.update(active, now);
         }
         if (session.isArmed() && session.isRunning() != loggedRunning) {
             loggedRunning = session.isRunning();
@@ -652,8 +746,8 @@ public final class TimerService extends AccessibilityService {
         if (watch == null && daily == null && bedtime != null && !bedtime.grace
                 && bedtime.remaining > 10 * TimerSession.MINUTE_MS) bedtime = null;
         LimitNotice selected = LimitNotice.earlier(LimitNotice.earlier(watch, bedtime), daily);
-        boolean reentered = active && !previousActive;
-        previousActive = active;
+        boolean reentered = (active || freeActive) && !previousActive;
+        previousActive = active || freeActive;
         if (selected != null && selected.kind != LimitNotice.Kind.SESSION) {
             session.takeReminder(now);
             showOtherLimit(now, interactive, selected, reentered);
@@ -665,6 +759,18 @@ public final class TimerService extends AccessibilityService {
             notifications.cancel(WARNING_NOTIFICATION);
             notifiedDeadline = notifiedRemaining = -1;
             showingOtherLimit = false;
+        }
+        if (freeActive && !active) {
+            // Nothing counts right now. Say so on the overlay, keep any
+            // paused turn's remaining time in the notification, and keep
+            // polling so a language/title change counts again promptly.
+            if (preferences.overlay()) overlay.show("Free language — not counting", false, false, false);
+            else overlay.hide();
+            notifications.cancel(WARNING_NOTIFICATION);
+            if (session.isArmed())
+                showCountdown(now, session.remaining(now), false, Countdown.WATCH_LIMIT);
+            schedulePoll(interactive, -1);
+            return;
         }
         if (!session.isArmed()) {
             schedulePoll(interactive, -1);

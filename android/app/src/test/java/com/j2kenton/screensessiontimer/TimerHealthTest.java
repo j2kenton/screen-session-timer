@@ -24,6 +24,18 @@ public final class TimerHealthTest {
                 TimerHealth.evaluate(true, true, false, false));
     }
 
+    @Test public void freeLanguageSetupOnlyCheckedWhenEnabled() {
+        // Off: missing reader/notification access is not an issue.
+        assertEquals(Collections.emptyList(),
+                TimerHealth.evaluate(true, true, true, false, false, false, false));
+        // On: each missing piece is reported, so counted videos are explained.
+        assertEquals(Arrays.asList(TimerHealth.Issue.FREE_LANGUAGE_READER_OFF,
+                        TimerHealth.Issue.FREE_LANGUAGE_NOTIFICATION_ACCESS_OFF),
+                TimerHealth.evaluate(true, true, true, false, true, false, false));
+        assertEquals(Collections.emptyList(),
+                TimerHealth.evaluate(true, true, true, false, true, true, true));
+    }
+
     @Test public void onlyTurningOffCountsAsLost() {
         assertTrue(TimerHealth.lost(true, false));
         assertFalse(TimerHealth.lost(true, true));

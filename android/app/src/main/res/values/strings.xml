@@ -3,4 +3,6 @@
     <string name="app_name">Screen Session Timer</string>
     <string name="service_description">Shows the countdown over tracked apps, including split screen and picture-in-picture, and locks the screen when time runs out. It receives window-change events only to know which apps are on screen. Screen content and screenshots are disabled.</string>
     <string name="preview_description">Set limits for games, YouTube, YouTube Kids, Netflix, and Disney+.</string>
+    <string name="free_language_service_label">Screen Session Timer free languages</string>
+    <string name="free_language_service_description">Optional, for free languages only: reads visible captions and titles inside the video apps a parent chose, to tell which language is playing so it need not count. The text is checked on this device and discarded; only the language verdict is kept. It never reads password fields or other apps, and does nothing while free languages are off.</string>
 </resources>
