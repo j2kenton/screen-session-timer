@@ -1424,10 +1424,17 @@ public class MainActivity extends Activity {
         boolean[] sessionsView = {true};
         TextView text = new TextView(this);
         text.setTextSize(14);
+        text.setTextColor(ink);
         text.setTextIsSelectable(true);
         text.setPadding(dp(16), dp(12), dp(16), dp(12));
         ScrollView scroll = new ScrollView(this);
         scroll.addView(text);
+        // New lines arrive at the top, so a reader who has scrolled down
+        // stays on the same lines.
+        text.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            int added = (bottom - top) - (oldBottom - oldTop);
+            if (added != 0 && scroll.getScrollY() > 0) scroll.scrollBy(0, added);
+        });
         LinearLayout toggle = new LinearLayout(this);
         toggle.setOrientation(LinearLayout.HORIZONTAL);
         toggle.setPadding(dp(12), dp(8), dp(12), 0);
@@ -1437,10 +1444,15 @@ public class MainActivity extends Activity {
         Button rawTab = new Button(this);
         rawTab.setText("Raw log");
         rawTab.setContentDescription("Raw log entries, newest first, grouped by day");
-        LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        toggle.addView(sessionsTab, half);
-        toggle.addView(rawTab, half);
+        for (Button tab : new Button[] { sessionsTab, rawTab }) {
+            tab.setAllCaps(false);
+            tab.setTextSize(14);
+            tab.setMinHeight(dp(48));
+            LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            half.setMargins(dp(4), 0, dp(4), 0);
+            toggle.addView(tab, half);
+        }
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         body.addView(toggle);
@@ -1455,23 +1467,17 @@ public class MainActivity extends Activity {
             shownFor[0] = current;
             String shown = logViewText(sessionsView[0]);
             if (!shown.contentEquals(text.getText())) {
-                int y = scroll.getScrollY();
-                text.setText(shown);
+                text.setText(boldDayHeadings(shown));
                 text.setTypeface(sessionsView[0] ? Typeface.DEFAULT : Typeface.MONOSPACE);
                 text.setContentDescription(sessionsView[0]
                         ? "Sessions, most recent first, grouped by day"
                         : "Raw log entries, newest first, grouped by day");
-                sessionsTab.setTextColor(sessionsView[0] ? teal : muted);
-                rawTab.setTextColor(sessionsView[0] ? muted : teal);
-                sessionsTab.setTypeface(null, sessionsView[0] ? Typeface.BOLD : Typeface.NORMAL);
-                rawTab.setTypeface(null, sessionsView[0] ? Typeface.NORMAL : Typeface.BOLD);
-                sessionsTab.setSelected(sessionsView[0]);
-                rawTab.setSelected(!sessionsView[0]);
-                scroll.post(() -> scroll.scrollTo(0, y));
+                styleLogTab(sessionsTab, sessionsView[0]);
+                styleLogTab(rawTab, !sessionsView[0]);
             }
         };
-        sessionsTab.setOnClickListener(view -> { sessionsView[0] = true; refresh.run(); });
-        rawTab.setOnClickListener(view -> { sessionsView[0] = false; refresh.run(); });
+        sessionsTab.setOnClickListener(view -> { sessionsView[0] = true; scroll.scrollTo(0, 0); refresh.run(); });
+        rawTab.setOnClickListener(view -> { sessionsView[0] = false; scroll.scrollTo(0, 0); refresh.run(); });
         refresh.run();
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("Usage log")
@@ -1480,7 +1486,7 @@ public class MainActivity extends Activity {
                 .setNeutralButton("Copy", (window, which) -> {
                     try {
                         getSystemService(ClipboardManager.class).setPrimaryClip(
-                                ClipData.newPlainText("Screen Session Timer usage log", text.getText()));
+                                ClipData.newPlainText("Screen Session Timer usage log", text.getText().toString()));
                     } catch (RuntimeException error) {
                         new AlertDialog.Builder(this).setMessage("The log could not be copied.")
                                 .setPositiveButton("OK", null).show();
@@ -1509,6 +1515,31 @@ public class MainActivity extends Activity {
                         })
                         .setNegativeButton("Cancel", null)
                         .show());
+    }
+
+    // The same outlined shape as the quick-action chips; the open view is
+    // filled as well as bold, so the choice doesn't rest on color alone.
+    private void styleLogTab(Button tab, boolean open) {
+        GradientDrawable outline = new GradientDrawable();
+        outline.setCornerRadius(dp(24));
+        outline.setStroke(dp(1), open ? teal : hairline);
+        if (open) outline.setColor(cardTint);
+        tab.setBackground(outline);
+        tab.setTextColor(open ? teal : ink);
+        tab.setTypeface(null, open ? Typeface.BOLD : Typeface.NORMAL);
+        tab.setSelected(open);
+    }
+
+    private static final java.util.regex.Pattern DAY_HEADING = java.util.regex.Pattern.compile(
+            "(?m)^(?:Today — |Yesterday — )?[A-Z][a-z]{2} \\d{1,2} [A-Z][a-z]{2} \\d{4}$");
+
+    private static CharSequence boldDayHeadings(String shown) {
+        android.text.SpannableString styled = new android.text.SpannableString(shown);
+        java.util.regex.Matcher heading = DAY_HEADING.matcher(shown);
+        while (heading.find())
+            styled.setSpan(new android.text.style.StyleSpan(Typeface.BOLD), heading.start(), heading.end(),
+                    android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return styled;
     }
 
     private String logViewText(boolean sessions) {

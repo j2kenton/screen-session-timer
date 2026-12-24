@@ -147,6 +147,7 @@ public final class SessionLogTest {
         String shown = SessionLog.renderSessions(
                 "2026-12-24 16:00:00 Roblox state: Playing\n"
                         + "2026-12-24 16:20:00 Windows locked\n"
+                        + "2026-12-24 16:25:00 Windows unlocked\n"
                         + "2026-12-24 16:25:00 Roblox state: Playing\n"
                         + "2026-12-24 16:40:00 Screen off\n", NOW);
         assertTrue(shown.contains("Roblox  16:25–16:40  ·  15 min"));
