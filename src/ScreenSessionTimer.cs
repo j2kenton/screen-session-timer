@@ -193,14 +193,18 @@ internal sealed class WindowsSessionEvents : NativeWindow, IDisposable
 {
     private const int PowerBroadcast = 0x0218, SessionChange = 0x02B1;
     private const int ResumeAutomatic = 0x12, ResumeFromSuspend = 0x07;
+    private const int SuspendStarting = 0x04, EndSession = 0x0016;
     private const int SessionLock = 0x07, SessionUnlock = 0x08;
-    private readonly Action resumed;
+    private readonly Action suspending, resumed, shuttingDown;
     private readonly Action<bool> lockChanged;
     private readonly bool sessionNotification;
     private readonly IntPtr powerNotification;
 
-    public WindowsSessionEvents(Action resumed, Action<bool> lockChanged, Action<string> log)
+    public WindowsSessionEvents(Action suspending, Action resumed, Action shuttingDown,
+        Action<bool> lockChanged, Action<string> log)
     {
+        this.suspending = suspending;
+        this.shuttingDown = shuttingDown;
         this.resumed = resumed;
         this.lockChanged = lockChanged;
         CreateHandle(new CreateParams { Caption = "Screen Session Timer system events" });
@@ -218,6 +222,8 @@ internal sealed class WindowsSessionEvents : NativeWindow, IDisposable
             message.Result = new IntPtr(1);
             return;
         }
+        if (message.Msg == PowerBroadcast && message.WParam.ToInt32() == SuspendStarting) suspending();
+        if (message.Msg == EndSession && message.WParam != IntPtr.Zero) shuttingDown();
         if (message.Msg == SessionChange && (message.WParam.ToInt32() == SessionLock || message.WParam.ToInt32() == SessionUnlock))
             lockChanged(message.WParam.ToInt32() == SessionLock);
         base.WndProc(ref message);
@@ -1043,6 +1049,15 @@ internal sealed class TimerApp : ApplicationContext
     private bool adminSession;
     private Form controlPanel;
     private Form logViewer;
+    private Action refreshLogViewer;
+    private bool loggedBuffer;
+    // Sleep, lock and disabling the timer end the logged sessions. Whatever is
+    // still playing afterwards is logged again, so the Sessions view shows it
+    // resuming. The short wait lets a lock that Windows reports only after
+    // waking arrive first.
+    private const double RelogDelaySeconds = 5;
+    private bool relogActivity, windowsSuspended;
+    private double relogAfter;
     private Label panelStatus, panelLimitsStatus, panelFreeStatus, panelFamilyStatus, panelHealth;
     private Label panelUpdateStatus;
     private readonly string updateStatusPath;
@@ -1211,9 +1226,23 @@ internal sealed class TimerApp : ApplicationContext
             catch (Exception error) { Log("Family network settings unavailable: " + error.Message); }
         }
         windowsEvents = new WindowsSessionEvents(
-            delegate { resumedSinceLastTick = true; sessionCutoff.Resume(clock.Elapsed.TotalSeconds); },
+            delegate {
+                if (!windowsSuspended) Log("Windows going to sleep");
+                windowsSuspended = relogActivity = true;
+            },
+            delegate {
+                resumedSinceLastTick = true;
+                windowsSuspended = false;
+                relogAfter = clock.Elapsed.TotalSeconds + RelogDelaySeconds;
+                sessionCutoff.Resume(clock.Elapsed.TotalSeconds);
+            },
+            delegate { Log("Windows shutting down"); },
             delegate(bool locked) {
-                if (locked != screenLocked) Log(locked ? "Windows locked" : "Windows unlocked");
+                if (locked != screenLocked)
+                {
+                    Log(locked ? "Windows locked" : "Windows unlocked");
+                    relogActivity = true;
+                }
                 screenLocked = locked;
                 if (locked) overlay.Hide();
                 else sessionCutoff.Unlock(clock.Elapsed.TotalSeconds);
@@ -1567,33 +1596,79 @@ internal sealed class TimerApp : ApplicationContext
             : Math.Max(control.Height, flow.GetPreferredSize(new Size(control.Width, 0)).Height);
     }
 
-    // The usage log viewer, inside the PIN-protected control panel. Newest
-    // entries are at the bottom; the view opens scrolled to them.
+    // The usage log viewer, inside the PIN-protected control panel. Two
+    // views of the same log: Sessions (what was used, from when to when,
+    // most recent first, grouped by day) and the Raw log (every event,
+    // newest first, under date headings). The viewer refreshes itself
+    // while open and whenever it is brought back to the front, so it can
+    // never sit showing a stale snapshot.
     private void ShowLogs()
     {
         if (!Authorize("Enter the parent PIN to view the usage log.")) return;
-        if (logViewer != null && !logViewer.IsDisposed) { logViewer.Activate(); return; }
+        if (logViewer != null && !logViewer.IsDisposed)
+        {
+            if (refreshLogViewer != null) refreshLogViewer();
+            logViewer.Activate();
+            return;
+        }
         var form = new Form {
             Text = "Usage log",
             FormBorderStyle = FormBorderStyle.Sizable, StartPosition = FormStartPosition.CenterScreen,
             TopMost = true, MinimizeBox = false, Font = new Font("Segoe UI", 10),
             ClientSize = new Size(760, 520), MinimumSize = new Size(420, 300)
         };
-        var text = new TextBox {
-            Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, WordWrap = false,
-            ScrollBars = ScrollBars.Both, Font = new Font("Consolas", 9),
-            AccessibleName = "Usage log entries, oldest first",
-            Text = UsageLog.ReadAll(logPath)
+        var tabs = new TabControl { Dock = DockStyle.Fill, AccessibleName = "Usage log views" };
+        Func<string, string, TextBox> page = delegate(string title, string accessible)
+        {
+            var text = new TextBox {
+                Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, WordWrap = true,
+                ScrollBars = ScrollBars.Vertical, Font = new Font("Segoe UI", 10),
+                AccessibleName = accessible
+            };
+            var tab = new TabPage(title) { AccessibleName = title };
+            tab.Controls.Add(text);
+            tabs.TabPages.Add(tab);
+            return text;
         };
-        if (text.TextLength == 0) text.Text = "No log entries yet.";
+        TextBox sessions = page("Sessions", "Sessions, most recent first, grouped by day");
+        TextBox raw = page("Raw log", "Raw log entries, newest first, grouped by day");
+        raw.Font = new Font("Consolas", 9);
+        raw.WordWrap = false;
+        raw.ScrollBars = ScrollBars.Both;
+        // The log can reach 2 MB, so read and lay it out again only when it
+        // changed, or once a minute for the time so far of a running session.
+        string log = "", stamp = null;
+        long minute = -1;
+        Action refresh = delegate
+        {
+            string currentStamp = UsageLog.Stamp(logPath);
+            DateTime now = DateTime.Now;
+            long currentMinute = now.Ticks / TimeSpan.TicksPerMinute;
+            if (currentStamp == stamp && currentMinute == minute) return;
+            minute = currentMinute;
+            if (currentStamp != stamp)
+            {
+                stamp = currentStamp;
+                log = UsageLog.ReadAll(logPath);
+                SetLogText(raw, SessionLog.RenderRaw(log));
+            }
+            SetLogText(sessions, SessionLog.RenderSessions(log, now));
+        };
+        refresh();
+        var timer = new Timer { Interval = 2000 };
+        timer.Tick += delegate { refresh(); };
+        timer.Start();
+        form.Activated += delegate { refresh(); };
         var buttons = new FlowLayoutPanel {
             Dock = DockStyle.Bottom, FlowDirection = FlowDirection.RightToLeft,
             WrapContents = false, Height = 48, Padding = new Padding(8)
         };
         var close = new Button { Text = "Close", Width = 100, Height = 32, AccessibleName = "Close usage log" };
         close.Click += delegate { form.Close(); };
-        var copy = new Button { Text = "Copy log", Width = 100, Height = 32, AccessibleName = "Copy usage log" };
-        copy.Click += delegate { Clipboard.SetText(text.Text); };
+        var copy = new Button { Text = "Copy", Width = 100, Height = 32, AccessibleName = "Copy the view shown" };
+        copy.Click += delegate {
+            Clipboard.SetText(tabs.SelectedIndex == 0 ? sessions.Text : raw.Text);
+        };
         var clear = new Button { Text = "Clear log…", Width = 100, Height = 32, AccessibleName = "Clear usage log" };
         clear.Click += delegate {
             if (MessageBox.Show(form, "Clear the whole usage log on this device?", AppInfo.Name,
@@ -1601,25 +1676,56 @@ internal sealed class TimerApp : ApplicationContext
                 return;
             UsageLog.Clear(logPath);
             Log("Parent cleared the usage log");
-            text.Text = UsageLog.ReadAll(logPath);
-            text.SelectionStart = text.TextLength;
-            text.ScrollToCaret();
+            refresh();
         };
         buttons.Controls.Add(close);
         buttons.Controls.Add(copy);
         buttons.Controls.Add(clear);
-        form.Controls.Add(text);
+        form.Controls.Add(tabs);
         form.Controls.Add(buttons);
         form.AcceptButton = close;
         form.CancelButton = close;
-        form.Shown += delegate {
-            text.SelectionStart = text.TextLength;
-            text.ScrollToCaret();
-            text.Focus();
-        };
+        form.Shown += delegate { sessions.Focus(); };
         logViewer = form;
-        form.FormClosed += delegate { if (logViewer == form) logViewer = null; };
+        refreshLogViewer = refresh;
+        form.FormClosed += delegate {
+            timer.Stop(); timer.Dispose();
+            if (logViewer == form) { logViewer = null; refreshLogViewer = null; }
+        };
         form.Show(controlPanel);
+    }
+
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    private static extern IntPtr SendEditMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
+    private const int EditLineScroll = 0x00B6, EditLineCount = 0x00BA, EditFirstVisibleLine = 0x00CE;
+
+    internal static int FirstVisibleLine(TextBox text)
+    {
+        return SendEditMessage(text.Handle, EditFirstVisibleLine, IntPtr.Zero, IntPtr.Zero).ToInt32();
+    }
+
+    // Replace a log view only when it changed. New lines arrive at the top,
+    // so a reader who has scrolled down stays on the same lines; scrolling
+    // does not move the caret, so the caret can't be used for that.
+    internal static void SetLogText(TextBox text, string value)
+    {
+        if (text.Text == value) return;
+        int first = 0, lines = 0;
+        if (text.IsHandleCreated)
+        {
+            first = FirstVisibleLine(text);
+            lines = SendEditMessage(text.Handle, EditLineCount, IntPtr.Zero, IntPtr.Zero).ToInt32();
+        }
+        text.Text = value;
+        text.SelectionStart = 0; // Stops the first focus from selecting everything.
+        if (first <= 0) return;
+        int added = SendEditMessage(text.Handle, EditLineCount, IntPtr.Zero, IntPtr.Zero).ToInt32() - lines;
+        ScrollLines(text, Math.Max(0, first + added));
+    }
+
+    internal static void ScrollLines(TextBox text, int lines)
+    {
+        SendEditMessage(text.Handle, EditLineScroll, IntPtr.Zero, new IntPtr(lines));
     }
 
     private void UpdateControlPanel()
@@ -2449,7 +2555,7 @@ internal sealed class TimerApp : ApplicationContext
             catch (UnauthorizedAccessException error) { Log("Could not clear the expired timer pause: " + error.Message); }
         }
         state = robloxState = candidate = PlayerState.Closed;
-        chromeSite = "";
+        chromeSite = freeChromeSite = "";
         displayedLimit = null;
         cutoffRetryAt = 0;
         UpdateDaily(false, DateTimeOffset.Now, clock.Elapsed.TotalSeconds);
@@ -3050,6 +3156,14 @@ internal sealed class TimerApp : ApplicationContext
                     + " (" + playback.FreeLanguage + ")");
             else Log("Free-language playback stopped");
         }
+        if (relogActivity && !screenLocked && !windowsSuspended && now >= relogAfter)
+        {
+            relogActivity = false;
+            if (robloxState == PlayerState.Playing) Log("Roblox state: Playing");
+            if (chromeSite != "") Log("Chrome playback: " + ChromePlayback.DisplayName(chromeSite));
+            if (freeChromeSite != "") Log("Free-language playback not counting: "
+                + ChromePlayback.DisplayName(freeChromeSite) + " (" + playback.FreeLanguage + ")");
+        }
         bool chromePlaying = site != "" && !screenLocked;
         state = screenLocked ? PlayerState.Closed : chromePlaying ? PlayerState.Playing : robloxState;
         CheckChromeHeartbeat(now, site);
@@ -3103,6 +3217,15 @@ internal sealed class TimerApp : ApplicationContext
             // Log here, before the bedtime/daily early returns below can drop it.
             else if (!String.IsNullOrEmpty(session.Event))
                 Log(session.Event + " at " + FormatClock((int)session.Elapsed));
+            // Match Android's buffer line so the Sessions view can show
+            // when buffer time began.
+            bool inBuffer = session.TimeUp && !session.Finished && session.BufferSeconds > 0;
+            if (inBuffer && !loggedBuffer)
+            {
+                loggedBuffer = true;
+                Log("Session buffer started — sleep in " + FormatClock((int)Math.Ceiling(session.SecondsUntilSleep)));
+            }
+            else if (!inBuffer && !session.TimeUp) loggedBuffer = false;
         }
         if (!bedtimeActive) cutoffRetryAt = 0;
         var watch = active && trackingWatchLimit
@@ -3323,6 +3446,8 @@ internal sealed class TimerApp : ApplicationContext
         try
         {
             Log("Calling Windows sleep");
+            relogActivity = true;
+            relogAfter = clock.Elapsed.TotalSeconds + RelogDelaySeconds;
             WindowsSleep.Suspend();
             Log("Windows accepted the sleep request");
             return true;
@@ -3836,6 +3961,86 @@ internal static class Program
             if (File.Exists(baselinePath)) File.Delete(baselinePath);
         }
 
+        var sessionNow = new DateTime(2026, 12, 24, 17, 0, 0);
+        string sessionsShown = SessionLog.RenderSessions(
+            "2026-12-24 16:02:00 Roblox state: Playing\n"
+                + "2026-12-24 16:47:00 Roblox state: Home\n"
+                + "2026-12-24 15:00:00 Free-language playback not counting: YouTube (he)\n"
+                + "2026-12-24 15:20:00 Free-language playback stopped\n", sessionNow);
+        Assert(sessionsShown.Contains("Today — Thu 24 Dec 2026")
+                && sessionsShown.Contains("Roblox  16:02–16:47  ·  45 min")
+                && sessionsShown.Contains("Counted 45 min")
+                && sessionsShown.Contains("free language 20 min")
+                && sessionsShown.IndexOf("Roblox  16:02") < sessionsShown.IndexOf("YouTube  15:00"),
+            "Sessions view lists what was used, most recent first, with day totals");
+        Assert(SessionLog.RenderSessions(
+                "2026-12-24 16:30:00 Chrome playback: YouTube\n", sessionNow)
+                .Contains("YouTube  16:30–now  ·  30 min so far"),
+            "An ongoing session shows now and the elapsed time");
+        string midnight = SessionLog.RenderSessions(
+            "2026-12-23 23:30:00 Tracked app started: Roblox\n"
+                + "2026-12-24 00:30:00 Tracked app stopped: Roblox\n", sessionNow);
+        Assert(midnight.Contains("Roblox  00:00–00:30  ·  30 min  ·  continued from yesterday")
+                && midnight.Contains("Yesterday — Wed 23 Dec 2026")
+                && midnight.Contains("Roblox  23:30–00:00  ·  30 min"),
+            "A session crossing midnight splits across the two days");
+        Assert(SessionLog.RenderSessions(
+                "2026-12-24 10:00:00 Roblox state: Playing\n"
+                    + "2026-12-24 12:00:00 Timer started (version 1)\n", sessionNow)
+                .Contains("end not recorded"),
+            "A session whose end was never logged says so instead of inventing one");
+        foreach (string ending in new[] { "Calling Windows sleep", "Windows going to sleep",
+            "Windows shutting down", "Timer stopped", "Disabled until you turn it back on" })
+            Assert(SessionLog.RenderSessions(
+                    "2026-12-24 10:00:00 Roblox state: Playing\n"
+                        + "2026-12-24 10:45:00 " + ending + "\n"
+                        + "2026-12-24 16:00:00 Windows locked\n", sessionNow)
+                    .Contains("Roblox  10:00–10:45  ·  45 min"),
+                "A session ends at the moment of: " + ending);
+        string behindLock = SessionLog.RenderSessions(
+            "2026-12-24 10:00:00 Chrome playback: YouTube\n"
+                + "2026-12-24 10:20:00 Windows locked\n"
+                + "2026-12-24 10:30:00 Chrome playback stopped\n"
+                + "2026-12-24 10:30:05 Chrome playback: YouTube\n"
+                + "2026-12-24 12:00:00 Windows unlocked\n"
+                + "2026-12-24 12:00:01 Chrome playback: YouTube\n"
+                + "2026-12-24 12:10:00 Chrome playback stopped\n", sessionNow);
+        Assert(behindLock.Contains("YouTube  10:00–10:20  ·  20 min")
+                && behindLock.Contains("YouTube  12:00–12:10  ·  10 min")
+                && behindLock.Contains("Counted 30 min"),
+            "A video left playing behind the lock screen is not a session");
+        using (var logForm = new Form { ClientSize = new Size(300, 200) })
+        using (var logText = new TextBox { Multiline = true, WordWrap = false, Dock = DockStyle.Fill,
+            ScrollBars = ScrollBars.Both })
+        {
+            logForm.Controls.Add(logText);
+            logForm.CreateControl();
+            IntPtr created = logText.Handle;
+            var numbered = new List<string>();
+            for (int i = 0; i < 100; i++) numbered.Add("line " + i);
+            TimerApp.SetLogText(logText, String.Join("\r\n", numbered.ToArray()));
+            Assert(TimerApp.FirstVisibleLine(logText) == 0, "The log opens at the newest entry");
+            TimerApp.ScrollLines(logText, 40);
+            TimerApp.SetLogText(logText, "new 1\r\nnew 2\r\n" + String.Join("\r\n", numbered.ToArray()));
+            Assert(TimerApp.FirstVisibleLine(logText) == 42,
+                "New entries at the top leave a scrolled reader on the same lines");
+        }
+        Assert(SessionLog.RenderSessions(
+                "2026-12-24 16:00:00 Roblox state: Playing\n"
+                    + "2026-12-24 16:10:00 Chrome playback: YouTube\n"
+                    + "2026-12-24 16:40:00 Chrome playback stopped\n"
+                    + "2026-12-24 16:50:00 Roblox state: Home\n", sessionNow)
+                .Contains("Counted 50 min"),
+            "Overlapping counted activity counts once in the day total");
+        string rawShown = SessionLog.RenderRaw(
+            "10:00:00 undated old line\n2026-12-23 09:00:00 yesterday event\n"
+                + "2026-12-24 16:02:00 today event\n");
+        Assert(rawShown.StartsWith("Newest first.")
+                && rawShown.IndexOf("today event") < rawShown.IndexOf("yesterday event")
+                && rawShown.Contains("Earlier entries (no date was recorded"),
+            "Raw log is newest first under date headings, undated lines last");
+        Assert(SessionLog.RenderSessions("", sessionNow).Contains("No sessions recorded yet."),
+            "Sessions view has a friendly empty state");
         Assert(UsageLog.Format(new DateTime(2026, 12, 23, 19, 48, 5), "Session started")
                 == "2026-12-23 19:48:05 Session started",
             "Usage log lines carry the date and time");

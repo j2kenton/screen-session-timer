@@ -43,6 +43,7 @@ $iconSource = Join-Path $PSScriptRoot 'tools\TrayIconBuilder.cs'
 $testSource = Join-Path $PSScriptRoot 'tests\OverlayUiTest.cs'
 $chromeSource = Join-Path $PSScriptRoot 'src\ChromePlayback.cs'
 $usageLogSource = Join-Path $PSScriptRoot 'src\UsageLog.cs'
+$sessionLogSource = Join-Path $PSScriptRoot 'src\SessionLog.cs'
 $familySource = Join-Path $PSScriptRoot 'src\FamilyNetwork.cs'
 $familyControls = Join-Path $PSScriptRoot 'src\FamilyControls.cs'
 $bridgeSource = Join-Path $PSScriptRoot 'tools\ChromeTimerBridge.cs'
@@ -80,7 +81,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Tray icon generation failed.' }
 
 Invoke-Compiler @(
     '/target:winexe', '/optimize+', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', '/r:System.Security.dll', "/r:$speech",
-    "/win32icon:$icon", "/resource:$icon,ScreenSessionTimer.Tray.ico", "/out:$application", $timerSource, $settingsSource, $dailyUsageSource, $overlaySource, $chromeSource, $familySource, $familyControls, $usageLogSource
+    "/win32icon:$icon", "/resource:$icon,ScreenSessionTimer.Tray.ico", "/out:$application", $timerSource, $settingsSource, $dailyUsageSource, $overlaySource, $chromeSource, $familySource, $familyControls, $usageLogSource, $sessionLogSource
 )
 $updaterVersion = if ($Version) { @(Join-Path $output 'AssemblyVersionInfo.cs') } else { @() }
 Invoke-Compiler (@('/target:exe','/optimize+', "/win32icon:$icon", "/out:$updater") + $updaterVersion + @(
