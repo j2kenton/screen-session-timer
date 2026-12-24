@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -1046,6 +1047,9 @@ internal sealed class TimerApp : ApplicationContext
     private Label panelUpdateStatus;
     private readonly string updateStatusPath;
     private Button panelDisable, panelRemaining, panelNewTurn, panelEndTurn, panelFamilyRemaining, panelFamilyQuick;
+    private ListBox panelSections;
+    private PanelRowButton[] panelCategoryRows;
+    private string[] panelSummaries = new string[PanelSectionNames.Length];
     private CheckBox panelCountdown;
     private Button panelTest;
     // The parent's one-minute test: the turn it replaced, kept so it can be
@@ -1262,7 +1266,8 @@ internal sealed class TimerApp : ApplicationContext
         var form = new ControlPanelForm {
             Text = "Parent control panel",
             FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterScreen,
-            TopMost = true, MaximizeBox = false, MinimizeBox = false, Font = font
+            TopMost = true, MaximizeBox = false, MinimizeBox = false, Font = font,
+            BackColor = SystemColors.Window
         };
         controlPanel = form;
         // Size from the text itself, so a larger system font or display
@@ -1271,24 +1276,59 @@ internal sealed class TimerApp : ApplicationContext
         foreach (string text in new[] { "Stop one-minute test (restore previous turn)…",
                 "Show countdown over tracked apps", "Set time or stop another device…" })
             width = Math.Max(width, TextRenderer.MeasureText(text, font).Width + 40);
-        int listWidth = 150;
-        foreach (string name in PanelSectionNames)
-            listWidth = Math.Max(listWidth, TextRenderer.MeasureText(name, font).Width + 32);
+        // The list is wide enough for the longest usual summary, so the
+        // values under each name can be read instead of ending in "…".
+        int listWidth = 210;
+        using (var bold = new Font(font, FontStyle.Bold))
+            foreach (string name in PanelSectionNames)
+                listWidth = Math.Max(listWidth, TextRenderer.MeasureText(name, bold).Width + 70);
+        using (var small = new Font(font.FontFamily, font.Size - 1.5f))
+            foreach (string text in new[] { LimitsSummaryText(true, 120, 10, false, false),
+                    AlertsSummaryText("Key moments", false), DeviceSummaryText(0) })
+                listWidth = Math.Max(listWidth, TextRenderer.MeasureText(text, small).Width + 70);
         var sections = new ListBox {
             Width = listWidth, IntegralHeight = false, TabIndex = 0,
-            DrawMode = DrawMode.OwnerDrawFixed, ItemHeight = Math.Max(30, font.Height + 12),
+            DrawMode = DrawMode.OwnerDrawFixed, ItemHeight = Math.Max(52, font.Height * 2 + 18),
+            BackColor = SystemColors.Window,
             AccessibleName = "Parent control panel sections",
             AccessibleDescription = "Choose a section with the arrow keys. Control Tab switches section from anywhere."
         };
+        panelSections = sections;
+        // A new panel has new rows, so every summary must be filled in again.
+        panelSummaries = new string[PanelSectionNames.Length];
+        // Categories, not buttons: an icon in a tinted tile, the section
+        // name, and its live one-line summary underneath.
         sections.DrawItem += delegate(object sender, DrawItemEventArgs item) {
-            item.DrawBackground();
-            if (item.Index >= 0)
-                TextRenderer.DrawText(item.Graphics, PanelSectionNames[item.Index], item.Font,
-                    new Rectangle(item.Bounds.X + 10, item.Bounds.Y, item.Bounds.Width - 10, item.Bounds.Height),
-                    item.ForeColor, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPrefix);
+            if (item.Index < 0) return;
+            bool selected = (item.State & DrawItemState.Selected) != 0;
+            Color background = selected ? SystemColors.Highlight : SystemColors.Window;
+            Color ink = selected ? SystemColors.HighlightText : SystemColors.WindowText;
+            Color muted = selected ? SystemColors.HighlightText : SystemColors.GrayText;
+            using (var brush = new SolidBrush(background)) item.Graphics.FillRectangle(brush, item.Bounds);
+            var tile = new Rectangle(item.Bounds.X + 10, item.Bounds.Y + (item.Bounds.Height - 36) / 2, 36, 36);
+            if (!SystemInformation.HighContrast)
+                using (var path = RoundedRectangle(tile, 10))
+                using (var brush = new SolidBrush(selected ? Color.FromArgb(38, 255, 255, 255)
+                        : Color.FromArgb(221, 239, 235)))
+                    item.Graphics.FillPath(brush, path);
+            DrawPanelGlyph(item.Graphics, item.Index,
+                new Rectangle(tile.X + 7, tile.Y + 7, 22, 22),
+                selected || SystemInformation.HighContrast ? ink : PanelAccent);
+            int textLeft = tile.Right + 10;
+            var nameBounds = new Rectangle(textLeft, item.Bounds.Y + 7,
+                item.Bounds.Right - textLeft - 6, item.Font.Height + 2);
+            using (var bold = new Font(item.Font, FontStyle.Bold))
+                TextRenderer.DrawText(item.Graphics, PanelSectionNames[item.Index], bold, nameBounds, ink,
+                    TextFormatFlags.Left | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+            string summary = panelSummaries[item.Index];
+            if (!String.IsNullOrEmpty(summary))
+                using (var small = new Font(item.Font.FontFamily, item.Font.Size - 1.5f))
+                    TextRenderer.DrawText(item.Graphics, summary, small,
+                        new Rectangle(textLeft, nameBounds.Bottom, nameBounds.Width, small.Height + 2), muted,
+                        TextFormatFlags.Left | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
             item.DrawFocusRectangle();
         };
-        var host = new Panel { TabIndex = 1 };
+        var host = new Panel { TabIndex = 1, BackColor = SystemColors.Window };
         // Parent the list and host first, so section pages inherit the form
         // font while they are built and measured.
         form.Controls.Add(sections);
@@ -1302,12 +1342,13 @@ internal sealed class TimerApp : ApplicationContext
             var page = new FlowLayoutPanel {
                 Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false,
                 AutoScroll = true, Padding = new Padding(16, 10, 16, 0), Visible = false,
+                BackColor = SystemColors.Window,
                 AccessibleName = PanelSectionNames[index], AccessibleRole = AccessibleRole.Grouping
             };
             host.Controls.Add(page);
             sections.Items.Add(PanelSectionNames[index]);
             pages.Add(page);
-            PanelHeading(page, PanelSectionNames[index], width);
+            PanelTitle(page, PanelSectionNames[index], width);
             builders[index](page, width);
         }
         var close = new Button {
@@ -1345,14 +1386,36 @@ internal sealed class TimerApp : ApplicationContext
     private void BuildTodaySection(FlowLayoutPanel page, int width)
     {
         panelStatus = PanelStatusLabel(page, width, "Status", 3);
-        panelRemaining = PanelButton(page, "Set time remaining…", delegate { EditRemaining(); UpdateControlPanel(); }, width);
-        panelNewTurn = PanelButton(page, "Start new turn…", delegate { StartNewTurn(); UpdateControlPanel(); }, width);
-        panelEndTurn = PanelButton(page, "End turn…", delegate { EndTurn(); UpdateControlPanel(); }, width);
-        panelDisable = PanelButton(page, "Disable timer…", delegate { ChangeTrackingDisable(); UpdateControlPanel(); }, width);
+        panelStatus.Font = new Font(page.Font.FontFamily, 13, FontStyle.Bold);
+        if (!SystemInformation.HighContrast) panelStatus.ForeColor = PanelAccent;
+        PanelHeading(page, "Quick actions", width);
+        var chips = new FlowLayoutPanel {
+            Width = width, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            FlowDirection = FlowDirection.LeftToRight, WrapContents = true,
+            Margin = new Padding(0, 2, 0, 2), AccessibleName = "Quick actions",
+            AccessibleRole = AccessibleRole.Grouping
+        };
+        page.Controls.Add(chips);
+        panelRemaining = PanelChip(chips, "Set time remaining…", delegate { EditRemaining(); UpdateControlPanel(); }, false);
+        panelNewTurn = PanelChip(chips, "Start new turn…", delegate { StartNewTurn(); UpdateControlPanel(); }, false);
+        panelEndTurn = PanelChip(chips, "End turn…", delegate { EndTurn(); UpdateControlPanel(); }, false);
+        panelDisable = PanelChip(chips, "Disable timer…", delegate { ChangeTrackingDisable(); UpdateControlPanel(); }, false);
         // The same action as in Family, kept here because it is an everyday one.
         panelFamilyQuick = familyPath == null ? null
-            : PanelButton(page, "Set time or stop another device…", delegate { SetFamilyRemote(); }, width);
-        PanelButton(page, "View usage log…", delegate { ShowLogs(); }, width);
+            : PanelChip(chips, "Set time or stop another device…", delegate { SetFamilyRemote(); }, true);
+        PanelChip(chips, "View usage log…", delegate { ShowLogs(); }, false);
+        PanelHeading(page, "Settings", width);
+        panelCategoryRows = new PanelRowButton[PanelSectionNames.Length - 1];
+        for (int index = 1; index < PanelSectionNames.Length; index++)
+        {
+            int section = index;
+            var row = PanelButton(page, PanelSectionNames[index], delegate {
+                if (panelSections != null) { panelSections.SelectedIndex = section; panelSections.Focus(); }
+            }, width) as PanelRowButton;
+            row.Glyph = index;
+            row.AccessibleName = PanelSectionNames[index];
+            panelCategoryRows[index - 1] = row;
+        }
     }
 
     private void BuildLimitsSection(FlowLayoutPanel page, int width)
@@ -1497,8 +1560,11 @@ internal sealed class TimerApp : ApplicationContext
     private static int PanelControlHeight(Control control)
     {
         var label = control as Label;
-        return label == null ? control.Height
-            : Math.Max(control.Height, label.GetPreferredSize(new Size(control.Width, 0)).Height);
+        if (label != null)
+            return Math.Max(control.Height, label.GetPreferredSize(new Size(control.Width, 0)).Height);
+        var flow = control as FlowLayoutPanel;
+        return flow == null ? control.Height
+            : Math.Max(control.Height, flow.GetPreferredSize(new Size(control.Width, 0)).Height);
     }
 
     // The usage log viewer, inside the PIN-protected control panel. Newest
@@ -1580,6 +1646,63 @@ internal sealed class TimerApp : ApplicationContext
         SetPanelButton(panelFamilyRemaining, null, familyLink != null);
         SetPanelButton(panelFamilyQuick, null, familyLink != null);
         SetPanelLabel(panelUpdateStatus, UpdateStatusText());
+        string[] summaries = SectionSummaries();
+        for (int index = 0; index < summaries.Length; index++)
+        {
+            if (panelSummaries[index] == summaries[index]) continue;
+            panelSummaries[index] = summaries[index];
+            if (panelSections != null && !panelSections.IsDisposed && index < panelSections.Items.Count)
+            {
+                // Changing an item's text removes and reselects it. Today's
+                // line counts down every second, so it is only redrawn.
+                if (index > 0) panelSections.Items[index] = PanelSectionNames[index] + " \u2014 " + summaries[index];
+                panelSections.Invalidate(panelSections.GetItemRectangle(index));
+            }
+            if (index > 0 && panelCategoryRows != null && panelCategoryRows[index - 1] != null
+                    && !panelCategoryRows[index - 1].IsDisposed)
+            {
+                panelCategoryRows[index - 1].Summary = summaries[index];
+                panelCategoryRows[index - 1].AccessibleDescription = summaries[index];
+                panelCategoryRows[index - 1].Invalidate();
+            }
+        }
+    }
+
+    // The live one-line summary under each section name, in the list on
+    // the left and under the category rows on Today. The wording matches
+    // Android's Parent controls summaries.
+    private string[] SectionSummaries()
+    {
+        int healthIssues = (heartbeatWarned ? 1 : 0) + (!preview && !pin.Exists ? 1 : 0);
+        return new[] {
+            CurrentStatus().PanelLines().Split('\n')[0],
+            LimitsSummaryText(defaults.Enabled, defaults.StartingMinutes, defaults.BufferMinutes,
+                dailyLimit.Enabled, bedtime.Enabled),
+            AlertsSummaryText(preferences.Sounds == AlertSounds.Off ? "Off"
+                : preferences.Sounds == AlertSounds.KeyMoments ? "Key moments" : "All reminders",
+                preferences.ShowCountdown),
+            familyPath == null ? "Not available in preview" : familyLink != null ? "Linked" : "Not linked",
+            DeviceSummaryText(healthIssues)
+        };
+    }
+
+    internal static string LimitsSummaryText(bool sessionOn, int softMinutes, int bufferMinutes,
+            bool dailyOn, bool bedtimeOn)
+    {
+        return (sessionOn ? "Session " + softMinutes + " + " + bufferMinutes + " min" : "Session off")
+            + " \u00b7 Daily " + (dailyOn ? "on" : "off")
+            + " \u00b7 Bedtime " + (bedtimeOn ? "on" : "off");
+    }
+
+    internal static string AlertsSummaryText(string soundsLabel, bool countdownShown)
+    {
+        return "Sounds: " + soundsLabel + " \u00b7 Countdown " + (countdownShown ? "shown" : "hidden");
+    }
+
+    internal static string DeviceSummaryText(int healthIssues)
+    {
+        return (healthIssues == 0 ? "Timer health OK" : healthIssues + " to check")
+            + " \u00b7 Updates \u00b7 One-minute test";
     }
 
     private string LimitsStatusText()
@@ -1742,15 +1865,214 @@ internal sealed class TimerApp : ApplicationContext
         if (button.Enabled != enabled) button.Enabled = enabled;
     }
 
+    private static readonly Color PanelAccent = Color.FromArgb(23, 88, 85);
+
+    // A plain list row with a chevron, not a grey button slab: white
+    // space, a hairline underneath and type size do the grouping.
     private Button PanelButton(FlowLayoutPanel page, string text, EventHandler click, int width)
     {
-        var button = new Button {
-            Text = text, Width = width, Height = 36, Margin = new Padding(0, 3, 0, 3),
-            TextAlign = ContentAlignment.MiddleLeft, AccessibleName = text.TrimEnd('…')
+        var button = new PanelRowButton {
+            Text = text, Width = width, Height = Math.Max(44, page.Font.Height + 24),
+            Margin = new Padding(0, 0, 0, 0), AccessibleName = text.TrimEnd('\u2026')
         };
         if (click != null) button.Click += click;
         page.Controls.Add(button);
         return button;
+    }
+
+    // An everyday action as a compact outlined chip.
+    private Button PanelChip(FlowLayoutPanel chips, string text, EventHandler click, bool accent)
+    {
+        var chip = new PanelChipButton {
+            Text = text, AutoSize = true, MinimumSize = new Size(0, 36),
+            Padding = new Padding(12, 6, 12, 6), Margin = new Padding(0, 0, 8, 8),
+            AccessibleName = text.TrimEnd('\u2026'), Accent = accent
+        };
+        if (click != null) chip.Click += click;
+        chips.Controls.Add(chip);
+        return chip;
+    }
+
+    private sealed class PanelChipButton : Button
+    {
+        public bool Accent;
+        private bool hovering, pressing;
+
+        public PanelChipButton()
+        {
+            FlatStyle = FlatStyle.Flat;
+            FlatAppearance.BorderSize = 0;
+            BackColor = SystemColors.Window;
+            UseVisualStyleBackColor = false;
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { hovering = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hovering = false; pressing = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs e) { pressing = true; Invalidate(); base.OnMouseDown(e); }
+        protected override void OnMouseUp(MouseEventArgs e) { pressing = false; Invalidate(); base.OnMouseUp(e); }
+        protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
+        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            e.Graphics.Clear(Parent == null ? SystemColors.Window : Parent.BackColor);
+            var bounds = new Rectangle(0, 0, Width - 1, Height - 1);
+            bool highContrast = SystemInformation.HighContrast;
+            Color border = !Enabled ? SystemColors.GrayText
+                : Accent && !highContrast ? PanelAccent : SystemColors.ControlDark;
+            Color fill = highContrast ? SystemColors.Control
+                : pressing ? Color.FromArgb(204, 228, 223)
+                : hovering ? Color.FromArgb(230, 242, 240) : SystemColors.Window;
+            using (var path = RoundedRectangle(bounds, Height / 2))
+            {
+                using (var brush = new SolidBrush(fill)) e.Graphics.FillPath(brush, path);
+                using (var pen = new Pen(border)) e.Graphics.DrawPath(pen, path);
+            }
+            Color ink = !Enabled ? SystemColors.GrayText
+                : Accent && !highContrast ? PanelAccent : SystemColors.WindowText;
+            TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, ink,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter
+                | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+            if (Focused && ShowFocusCues)
+                ControlPaint.DrawFocusRectangle(e.Graphics, Rectangle.Inflate(ClientRectangle, -4, -4));
+        }
+    }
+
+    private sealed class PanelRowButton : Button
+    {
+        public string Summary;
+        public int Glyph = -1;
+        private bool hovering, pressing;
+
+        public PanelRowButton()
+        {
+            FlatStyle = FlatStyle.Flat;
+            FlatAppearance.BorderSize = 0;
+            BackColor = SystemColors.Window;
+            UseVisualStyleBackColor = false;
+            TextAlign = ContentAlignment.MiddleLeft;
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { hovering = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hovering = false; pressing = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs e) { pressing = true; Invalidate(); base.OnMouseDown(e); }
+        protected override void OnMouseUp(MouseEventArgs e) { pressing = false; Invalidate(); base.OnMouseUp(e); }
+        protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
+        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            bool highContrast = SystemInformation.HighContrast;
+            Color fill = highContrast ? SystemColors.Control
+                : pressing ? Color.FromArgb(219, 236, 232)
+                : hovering ? Color.FromArgb(238, 246, 244) : SystemColors.Window;
+            e.Graphics.Clear(fill);
+            int textLeft = 2;
+            if (Glyph >= 0)
+            {
+                var tile = new Rectangle(0, (Height - 36) / 2, 36, 36);
+                if (!highContrast)
+                    using (var path = RoundedRectangle(tile, 10))
+                    using (var brush = new SolidBrush(Color.FromArgb(221, 239, 235)))
+                        e.Graphics.FillPath(brush, path);
+                DrawPanelGlyph(e.Graphics, Glyph, new Rectangle(tile.X + 7, tile.Y + 7, 22, 22),
+                    Enabled && !highContrast ? PanelAccent : SystemColors.GrayText);
+                textLeft = tile.Right + 12;
+            }
+            Color ink = Enabled ? SystemColors.WindowText : SystemColors.GrayText;
+            int chevronWidth = 18;
+            if (String.IsNullOrEmpty(Summary))
+            {
+                TextRenderer.DrawText(e.Graphics, Text, Font,
+                    new Rectangle(textLeft, 0, Width - textLeft - chevronWidth, Height), ink,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter
+                    | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+            }
+            else
+            {
+                using (var bold = new Font(Font, FontStyle.Bold))
+                    TextRenderer.DrawText(e.Graphics, Text, bold,
+                        new Rectangle(textLeft, Height / 2 - Font.Height - 2,
+                            Width - textLeft - chevronWidth, Font.Height + 2), ink,
+                        TextFormatFlags.Left | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+                using (var small = new Font(Font.FontFamily, Font.Size - 1.5f))
+                    TextRenderer.DrawText(e.Graphics, Summary, small,
+                        new Rectangle(textLeft, Height / 2 + 1,
+                            Width - textLeft - chevronWidth, small.Height + 2),
+                        Enabled ? SystemColors.GrayText : SystemColors.GrayText,
+                        TextFormatFlags.Left | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+            }
+            using (var chevronFont = new Font(Font.FontFamily, Font.Size + 4))
+                TextRenderer.DrawText(e.Graphics, "\u203a", chevronFont,
+                    new Rectangle(Width - chevronWidth, 0, chevronWidth, Height), SystemColors.GrayText,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            using (var pen = new Pen(highContrast ? SystemColors.ControlDark : Color.FromArgb(206, 220, 217)))
+                e.Graphics.DrawLine(pen, 0, Height - 1, Width, Height - 1);
+            if (Focused && ShowFocusCues)
+                ControlPaint.DrawFocusRectangle(e.Graphics, Rectangle.Inflate(ClientRectangle, -2, -2));
+        }
+    }
+
+    private static GraphicsPath RoundedRectangle(Rectangle bounds, int radius)
+    {
+        int diameter = Math.Max(2, radius * 2);
+        var path = new GraphicsPath();
+        path.AddArc(bounds.X, bounds.Y, diameter, diameter, 180, 90);
+        path.AddArc(bounds.Right - diameter, bounds.Y, diameter, diameter, 270, 90);
+        path.AddArc(bounds.Right - diameter, bounds.Bottom - diameter, diameter, diameter, 0, 90);
+        path.AddArc(bounds.X, bounds.Bottom - diameter, diameter, diameter, 90, 90);
+        path.CloseFigure();
+        return path;
+    }
+
+    // Simple line glyphs for the five sections, drawn rather than shipped
+    // as assets: list, clock, bell, people, device.
+    private static void DrawPanelGlyph(Graphics graphics, int section, Rectangle bounds, Color color)
+    {
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        float x = bounds.X, y = bounds.Y, w = bounds.Width, h = bounds.Height;
+        using (var pen = new Pen(color, 1.8f))
+        {
+            pen.StartCap = LineCap.Round;
+            pen.EndCap = LineCap.Round;
+            switch (section)
+            {
+                case 0:
+                    for (int line = 0; line < 3; line++)
+                    {
+                        float lineY = y + h * (0.28f + line * 0.24f);
+                        graphics.DrawEllipse(pen, x + w * 0.08f, lineY - 1.5f, 3, 3);
+                        graphics.DrawLine(pen, x + w * 0.32f, lineY, x + w * 0.92f, lineY);
+                    }
+                    break;
+                case 1:
+                    graphics.DrawEllipse(pen, x + w * 0.08f, y + h * 0.08f, w * 0.84f, h * 0.84f);
+                    graphics.DrawLine(pen, x + w / 2, y + h / 2, x + w / 2, y + h * 0.28f);
+                    graphics.DrawLine(pen, x + w / 2, y + h / 2, x + w * 0.68f, y + h * 0.62f);
+                    break;
+                case 2:
+                    graphics.DrawArc(pen, x + w * 0.22f, y + h * 0.12f, w * 0.56f, h * 0.62f, 180, 180);
+                    graphics.DrawLine(pen, x + w * 0.22f, y + h * 0.43f, x + w * 0.22f, y + h * 0.72f);
+                    graphics.DrawLine(pen, x + w * 0.78f, y + h * 0.43f, x + w * 0.78f, y + h * 0.72f);
+                    graphics.DrawLine(pen, x + w * 0.12f, y + h * 0.78f, x + w * 0.88f, y + h * 0.78f);
+                    graphics.DrawEllipse(pen, x + w / 2 - 2, y + h * 0.86f, 4, 4);
+                    break;
+                case 3:
+                    graphics.DrawEllipse(pen, x + w * 0.16f, y + h * 0.14f, w * 0.3f, h * 0.3f);
+                    graphics.DrawArc(pen, x + w * 0.02f, y + h * 0.52f, w * 0.58f, h * 0.44f, 180, 180);
+                    graphics.DrawEllipse(pen, x + w * 0.58f, y + h * 0.2f, w * 0.26f, h * 0.26f);
+                    graphics.DrawArc(pen, x + w * 0.48f, y + h * 0.56f, w * 0.5f, h * 0.4f, 180, 180);
+                    break;
+                default:
+                    using (var path = RoundedRectangle(new Rectangle(
+                            (int)(x + w * 0.28f), (int)(y + h * 0.06f), (int)(w * 0.44f), (int)(h * 0.88f)), 4))
+                        graphics.DrawPath(pen, path);
+                    graphics.DrawLine(pen, x + w * 0.44f, y + h * 0.84f, x + w * 0.56f, y + h * 0.84f);
+                    break;
+            }
+        }
     }
 
     private CheckBox PanelCheckBox(FlowLayoutPanel page, string text, int width, bool on, Action<bool> changed)
@@ -1775,12 +2097,25 @@ internal sealed class TimerApp : ApplicationContext
         return label;
     }
 
+    private static void PanelTitle(FlowLayoutPanel page, string text, int width)
+    {
+        var title = PanelLabel(page, text, width);
+        title.Font = new Font(page.Font.FontFamily, 16, FontStyle.Bold);
+        title.Height = TextRenderer.MeasureText(text, title.Font, Size.Empty, TextFormatFlags.NoPrefix).Height + 4;
+        title.Margin = new Padding(0, 6, 0, 8);
+        title.AccessibleRole = AccessibleRole.StaticText;
+    }
+
+    // A small-caps section label; white space and type size do the
+    // grouping, so categories read as categories, not buttons.
     private static void PanelHeading(FlowLayoutPanel page, string text, int width)
     {
-        var heading = PanelLabel(page, text, width);
-        heading.Font = new Font(page.Font, FontStyle.Bold);
-        heading.Height = TextRenderer.MeasureText(text, heading.Font, Size.Empty, TextFormatFlags.NoPrefix).Height + 4;
-        heading.Margin = new Padding(0, page.Controls.Count == 1 ? 4 : 12, 0, 6);
+        var heading = PanelLabel(page, text.ToUpperInvariant(), width);
+        heading.AccessibleName = text;
+        heading.Font = new Font(page.Font.FontFamily, page.Font.Size - 1.5f, FontStyle.Bold);
+        if (!SystemInformation.HighContrast) heading.ForeColor = Color.FromArgb(65, 90, 87);
+        heading.Height = TextRenderer.MeasureText(heading.Text, heading.Font, Size.Empty, TextFormatFlags.NoPrefix).Height + 4;
+        heading.Margin = new Padding(0, 18, 0, 6);
         heading.AccessibleRole = AccessibleRole.StaticText;
     }
 
@@ -3591,6 +3926,15 @@ internal static class Program
                 && TimerApp.PanelBuffer(10) == "10 minutes buffer" && TimerApp.PanelMinutes(120) == "2 hours"
                 && TimerApp.PanelMinutes(90) == "90 minutes",
             "Panel limit summaries name each buffer, including none");
+        Assert(TimerApp.LimitsSummaryText(true, 60, 10, false, true)
+                == "Session 60 + 10 min \u00b7 Daily off \u00b7 Bedtime on"
+            && TimerApp.LimitsSummaryText(false, 60, 10, true, false)
+                == "Session off \u00b7 Daily on \u00b7 Bedtime off"
+            && TimerApp.AlertsSummaryText("All reminders", true)
+                == "Sounds: All reminders \u00b7 Countdown shown"
+            && TimerApp.DeviceSummaryText(0) == "Timer health OK \u00b7 Updates \u00b7 One-minute test"
+            && TimerApp.DeviceSummaryText(2) == "2 to check \u00b7 Updates \u00b7 One-minute test",
+            "Section summaries name the current values, matching Android's category rows");
         Assert(TimerApp.BreakNote().Contains(TimerApp.PanelMinutes((int)Math.Round(TimerApp.BreakSeconds / 60))),
             "The Limits note states the break length the timer uses: " + TimerApp.BreakNote());
         Assert(!TimerApp.NeedsPinPrompt(false, true) && TimerApp.NeedsPinPrompt(false, false)

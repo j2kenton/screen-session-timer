@@ -9,6 +9,7 @@ import android.app.TimePickerDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.content.pm.ApplicationInfo;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -18,6 +19,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.util.TypedValue;
 import android.text.InputType;
 import android.text.format.DateFormat;
 import android.text.format.DateUtils;
@@ -28,6 +30,7 @@ import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.ScrollView;
@@ -45,9 +48,14 @@ import java.util.Set;
 public class MainActivity extends Activity {
     public static final class OverlayControls extends MainActivity { }
 
-    private static final int INK = Color.rgb(24, 48, 47);
-    private static final int MUTED = Color.rgb(65, 90, 87);
-    private static final int TEAL = Color.rgb(23, 88, 85);
+    // Theme colours, resolved in onCreate so Parent controls and the main
+    // screen follow the system light/dark setting (values-night theme).
+    private int ink = Color.rgb(24, 48, 47);
+    private int muted = Color.rgb(65, 90, 87);
+    private int teal = Color.rgb(23, 88, 85);
+    private int cardTint = Color.rgb(221, 239, 235);
+    private int hairline = Color.rgb(206, 220, 217);
+    private int warningInk = Color.rgb(140, 60, 20);
     private static final int CONFIRM_PARENT = 1;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable updateScreen = new Runnable() {
@@ -81,6 +89,15 @@ public class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        if ((getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                == Configuration.UI_MODE_NIGHT_YES) {
+            ink = Color.rgb(226, 238, 235);
+            muted = Color.rgb(160, 184, 179);
+            teal = Color.rgb(127, 200, 188);
+            cardTint = Color.rgb(27, 48, 45);
+            hairline = Color.rgb(104, 130, 125);
+            warningInk = Color.rgb(255, 183, 140);
+        }
         preferences = new TimerPreferences(this);
         if (!(this instanceof OverlayControls)) AndroidUpdates.schedule(this, false);
         ScrollView scroll = new ScrollView(this);
@@ -97,21 +114,21 @@ public class MainActivity extends Activity {
         scroll.addView(page);
         setContentView(scroll);
 
-        addText(page, getString(R.string.app_name), 30, INK, true);
-        addText(page, getString(R.string.preview_description), 16, MUTED, false);
+        addText(page, getString(R.string.app_name), 30, ink, true);
+        addText(page, getString(R.string.preview_description), 16, muted, false);
 
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(20), dp(15), dp(20), dp(20));
         GradientDrawable background = new GradientDrawable();
-        background.setColor(Color.rgb(221, 239, 235));
+        background.setColor(cardTint);
         background.setCornerRadius(dp(16));
         card.setBackground(background);
         add(page, card, 24);
-        countdown = addText(card, TimerSession.format(preferences.soft() * TimerSession.MINUTE_MS), 54, TEAL, true);
-        status = addText(card, "", 16, INK, false);
+        countdown = addText(card, TimerSession.format(preferences.soft() * TimerSession.MINUTE_MS), 54, teal, true);
+        status = addText(card, "", 16, ink, false);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        healthWarning = addText(card, "", 15, Color.rgb(140, 60, 20), true);
+        healthWarning = addText(card, "", 15, warningInk, true);
         healthWarning.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         healthWarning.setVisibility(View.GONE);
 
@@ -127,7 +144,7 @@ public class MainActivity extends Activity {
                 new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                         .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName())));
         View divider = new View(this);
-        divider.setBackgroundColor(Color.rgb(206, 220, 217));
+        divider.setBackgroundColor(hairline);
         LinearLayout.LayoutParams line = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1));
         line.topMargin = dp(12);
         page.addView(divider, line);
@@ -143,7 +160,7 @@ public class MainActivity extends Activity {
         parentControls.setCompoundDrawablePadding(dp(10));
         parentLockNotice = addText(page,
                 "Parent controls are unavailable until a parent-only device PIN or screen lock is set.",
-                15, MUTED, false);
+                15, muted, false);
         parentLockNotice.setVisibility(View.GONE);
         if (state == null && this instanceof OverlayControls) authenticateParent();
     }
@@ -301,40 +318,80 @@ public class MainActivity extends Activity {
         boolean armed = service != null && service.isArmed();
         boolean disabled = TimerPreferences.isDisabled(preferences.disabledUntil(), System.currentTimeMillis());
         LinearLayout form = parentForm();
-        parentCountdown = addText(form, countdown.getText().toString(), 34, TEAL, true);
-        parentStatus = addText(form, status.getText().toString(), 16, INK, false);
+        // Hero: the countdown with its status beside it, not stacked above
+        // a pile of buttons. Words in place of the clock ("Watch limit off")
+        // can fill the whole row, so then the status goes underneath.
+        boolean clock = !disabled && preferences.watchLimit();
+        LinearLayout hero = new LinearLayout(this);
+        hero.setOrientation(clock ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        if (clock) hero.setGravity(Gravity.CENTER_VERTICAL);
+        parentCountdown = new TextView(this);
+        parentCountdown.setText(countdown.getText().toString());
+        parentCountdown.setTextSize(40);
+        parentCountdown.setTextColor(teal);
+        parentCountdown.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        hero.addView(parentCountdown, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        parentStatus = new TextView(this);
+        parentStatus.setText(status.getText().toString());
+        parentStatus.setTextSize(15);
+        parentStatus.setTextColor(muted);
         parentStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        LinearLayout.LayoutParams statusLayout = new LinearLayout.LayoutParams(
+                clock ? 0 : LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT, clock ? 1 : 0);
+        if (clock) statusLayout.leftMargin = dp(14);
+        hero.addView(parentStatus, statusLayout);
+        add(form, hero, 4);
         AlertDialog[] shown = new AlertDialog[1];
-        if (!disabled && armed && preferences.watchLimit())
-            parentItem(form, shown, "Set time remaining", () -> editRemaining(service));
-        if (!disabled && preferences.watchLimit())
-            parentItem(form, shown, "Start new turn", () -> { startSession(false); showParentControls(); });
-        if (!disabled && armed && preferences.watchLimit())
-            parentItem(form, shown, "End turn", () -> {
+        sectionHeading(form, "Quick actions");
+        java.util.List<String[]> quickLabels = new ArrayList<>();
+        java.util.List<Runnable> quickActions = new ArrayList<>();
+        if (!disabled && armed && preferences.watchLimit()) {
+            quickLabels.add(new String[] {"Set time remaining", ""});
+            quickActions.add(() -> editRemaining(service));
+        }
+        if (!disabled && preferences.watchLimit()) {
+            quickLabels.add(new String[] {"Start new turn", ""});
+            quickActions.add(() -> { startSession(false); showParentControls(); });
+        }
+        if (!disabled && armed && preferences.watchLimit()) {
+            quickLabels.add(new String[] {"End turn", ""});
+            quickActions.add(() -> {
                 TimerService connected = TimerService.connected();
                 if (connected != null) connected.stop();
                 render();
                 showParentControls();
             });
-        if (disabled) parentItem(form, shown, "Enable timer now", () -> {
-            if (requireScreenLock()) { setTrackingDisabledUntil(0); showParentControls(); }
-        });
-        else parentItem(form, shown, "Disable timer", () -> { if (requireScreenLock()) editTrackingDisable(); });
-        if (FamilyNetwork.Link.load(this) != null)
-            parentItem(form, shown, "Set time or stop another device", () -> { if (requireScreenLock()) findFamilyDevices(); });
-        parentItem(form, shown, "View usage log", () -> { if (requireScreenLock()) showLogs(); });
+        }
+        if (disabled) {
+            quickLabels.add(new String[] {"Enable timer now", ""});
+            quickActions.add(() -> {
+                if (requireScreenLock()) { setTrackingDisabledUntil(0); showParentControls(); }
+            });
+        } else {
+            quickLabels.add(new String[] {"Disable timer", ""});
+            quickActions.add(() -> { if (requireScreenLock()) editTrackingDisable(); });
+        }
+        if (FamilyNetwork.Link.load(this) != null) {
+            quickLabels.add(new String[] {"Set time or stop another device", "accent"});
+            quickActions.add(() -> { if (requireScreenLock()) findFamilyDevices(); });
+        }
+        quickLabels.add(new String[] {"View usage log", ""});
+        quickActions.add(() -> { if (requireScreenLock()) showLogs(); });
+        quickActionChips(form, shown, quickLabels, quickActions);
 
         sectionHeading(form, "Settings");
-        sectionItem(form, shown, "Limits", (preferences.watchLimit()
-                ? "Session " + preferences.soft() + " + " + preferences.sessionBuffer() + " min" : "Session off")
-                + " \u00b7 Daily " + (preferences.dailyEnabled() ? "on" : "off")
-                + " \u00b7 Bedtime " + (preferences.bedtime().enabled ? "on" : "off"));
-        sectionItem(form, shown, "Alerts & countdown", "Sounds: " + preferences.alertSounds().label
-                + " \u00b7 Countdown " + (preferences.overlay() ? "shown" : "hidden"));
-        sectionItem(form, shown, "Family", FamilyNetwork.Link.load(this) != null ? "Linked" : "Not linked");
-        int health = parentHealthCount();
-        sectionItem(form, shown, "This device", (health == 0 ? "Timer health OK" : health + " to check")
-                + " \u00b7 Updates \u00b7 One-minute test");
+        sectionItem(form, shown, R.drawable.ic_limits, "Limits",
+                ParentPanelText.limitsSummary(preferences.watchLimit(), preferences.soft(),
+                        preferences.sessionBuffer(), preferences.dailyEnabled(),
+                        preferences.bedtime().enabled));
+        sectionItem(form, shown, R.drawable.ic_alerts, "Alerts & countdown",
+                ParentPanelText.alertsSummary(preferences.alertSounds().label, preferences.overlay()));
+        sectionItem(form, shown, R.drawable.ic_family, "Family",
+                ParentPanelText.familySummary(FamilyNetwork.Link.load(this) != null));
+        sectionItem(form, shown, R.drawable.ic_device, "This device",
+                ParentPanelText.deviceSummary(parentHealthCount()));
 
         AlertDialog.Builder panel = new AlertDialog.Builder(this).setTitle("Parent controls").setView(scrolled(form))
                 .setOnCancelListener(dialog -> closeParentControls());
@@ -439,36 +496,152 @@ public class MainActivity extends Activity {
         return scroll;
     }
 
+    // A small-caps section label; white space and type size do the
+    // grouping, so categories read as categories, not buttons.
     private void sectionHeading(LinearLayout form, String text) {
-        TextView heading = addText(form, text, 18, INK, true);
+        TextView heading = addText(form, text, 12, muted, true);
+        heading.setAllCaps(true);
+        heading.setLetterSpacing(0.12f);
         heading.setAccessibilityHeading(true);
-        heading.setPadding(0, dp(16), 0, 0);
+        heading.setPadding(0, dp(20), 0, dp(2));
+    }
+
+    private View hairline() {
+        View line = new View(this);
+        line.setBackgroundColor(hairline);
+        line.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        return line;
+    }
+
+    private android.graphics.drawable.Drawable rowBackground() {
+        TypedValue ripple = new TypedValue();
+        getTheme().resolveAttribute(android.R.attr.selectableItemBackground, ripple, true);
+        return getDrawable(ripple.resourceId);
     }
 
     private void addNote(LinearLayout form, String text) {
-        addText(form, text, 15, MUTED, false);
+        addText(form, text, 15, muted, false);
     }
 
-    // A control inside Parent controls: its dialog closes first, and the
-    // setting dialog it opens returns to that section when dismissed.
+    // Everyday actions as compact outlined chips, two to a row when they
+    // are short; a long label gets its own row rather than truncating.
+    private void quickActionChips(LinearLayout form, AlertDialog[] shown,
+            java.util.List<String[]> labels, java.util.List<Runnable> actions) {
+        LinearLayout row = null;
+        for (int index = 0; index < labels.size(); index++) {
+            String label = labels.get(index)[0];
+            boolean accent = "accent".equals(labels.get(index)[1]);
+            Runnable action = actions.get(index);
+            Button chip = new Button(this);
+            chip.setText(label);
+            chip.setAllCaps(false);
+            chip.setTextSize(14);
+            chip.setTextColor(accent ? teal : ink);
+            chip.setMinHeight(dp(48));
+            chip.setPadding(dp(14), 0, dp(14), 0);
+            GradientDrawable outline = new GradientDrawable();
+            outline.setCornerRadius(dp(24));
+            outline.setStroke(dp(1), accent ? teal : hairline);
+            chip.setBackground(outline);
+            chip.setContentDescription(label);
+            chip.setOnClickListener(view -> {
+                if (shown[0] != null) shown[0].dismiss();
+                action.run();
+            });
+            boolean pair = label.length() <= 18;
+            if (!pair || row == null || row.getChildCount() == 2) {
+                row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                add(form, row, 8);
+            }
+            LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(
+                    pair ? 0 : LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, pair ? 1 : 0);
+            if (row.getChildCount() == 1) layout.leftMargin = dp(8);
+            row.addView(chip, layout);
+            if (!pair) row = null;
+        }
+    }
+
+    // A control inside Parent controls: a plain list row with a chevron,
+    // not a grey button slab. Its dialog closes first, and the setting
+    // dialog it opens returns to that section when dismissed.
     private void parentItem(LinearLayout form, AlertDialog[] shown, String label, Runnable action) {
-        Button item = button(form, label, 8, view -> {
+        LinearLayout row = panelRow(0, label, null, label, () -> {
             if (shown[0] != null) shown[0].dismiss();
             action.run();
         });
-        item.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        item.setPaddingRelative(dp(16), 0, dp(16), 0);
+        form.addView(hairline(), new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
+        add(form, row, 0);
     }
 
-    private void sectionItem(LinearLayout form, AlertDialog[] shown, String section, String summary) {
-        Button item = button(form, section + "\n" + summary, 8, view -> {
+    private void sectionItem(LinearLayout form, AlertDialog[] shown, int icon, String section, String summary) {
+        LinearLayout row = panelRow(icon, section, summary, section + ". " + summary, () -> {
             if (shown[0] != null) shown[0].dismiss();
             showParentSection(section);
         });
-        item.setAllCaps(false);
-        item.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        item.setPaddingRelative(dp(16), dp(8), dp(16), dp(8));
-        item.setContentDescription(section + ". " + summary);
+        form.addView(hairline(), new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
+        add(form, row, 0);
+    }
+
+    // Icon in a tinted rounded tile, title, live summary, chevron. The
+    // whole row is one touch target (at least 48dp tall) with one
+    // TalkBack label.
+    private LinearLayout panelRow(int icon, String title, String summary,
+            String contentDescription, Runnable action) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(56));
+        row.setPadding(0, dp(10), 0, dp(10));
+        row.setBackground(rowBackground());
+        row.setClickable(true);
+        row.setFocusable(true);
+        row.setContentDescription(contentDescription);
+        row.setOnClickListener(view -> action.run());
+        if (icon != 0) {
+            LinearLayout tile = new LinearLayout(this);
+            tile.setGravity(Gravity.CENTER);
+            GradientDrawable tileBackground = new GradientDrawable();
+            tileBackground.setColor(cardTint);
+            tileBackground.setCornerRadius(dp(11));
+            tile.setBackground(tileBackground);
+            tile.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            ImageView image = new ImageView(this);
+            image.setImageResource(icon);
+            image.setColorFilter(teal);
+            tile.addView(image, new LinearLayout.LayoutParams(dp(22), dp(22)));
+            row.addView(tile, new LinearLayout.LayoutParams(dp(40), dp(40)));
+        }
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        TextView heading = new TextView(this);
+        heading.setText(title);
+        heading.setTextSize(16);
+        heading.setTextColor(ink);
+        texts.addView(heading);
+        if (summary != null) {
+            TextView detail = new TextView(this);
+            detail.setText(summary);
+            detail.setTextSize(13);
+            detail.setTextColor(muted);
+            texts.addView(detail);
+        }
+        LinearLayout.LayoutParams textsLayout = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1);
+        textsLayout.leftMargin = dp(icon != 0 ? 12 : 2);
+        row.addView(texts, textsLayout);
+        TextView chevron = new TextView(this);
+        chevron.setText("\u203a");
+        chevron.setTextSize(22);
+        chevron.setTextColor(muted);
+        chevron.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        row.addView(chevron, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        return row;
     }
 
     private Switch parentSwitch(LinearLayout form, String label, boolean on,
@@ -684,7 +857,7 @@ public class MainActivity extends Activity {
 
     private void renameFamilyDevice(FamilyNetwork.Link link) {
         LinearLayout form = settingsForm();
-        addText(form, "Device name (leave blank to use the default)", 16, INK, false);
+        addText(form, "Device name (leave blank to use the default)", 16, ink, false);
         EditText name = new EditText(this);
         name.setSingleLine();
         name.setText(link.displayName());
@@ -707,10 +880,10 @@ public class MainActivity extends Activity {
         LinearLayout form = settingsForm();
         EditText code = new EditText(this);
         if (current == null) {
-            addText(form, "Family code (leave blank to create a family)", 16, INK, false);
+            addText(form, "Family code (leave blank to create a family)", 16, ink, false);
             code.setSingleLine();
             form.addView(code);
-        } else addText(form, "Use the same family passphrase on all linked devices.", 16, INK, false);
+        } else addText(form, "Use the same family passphrase on all linked devices.", 16, ink, false);
         EditText passphrase = familyPassphrase(form);
         AlertDialog dialog = settingsDialog(current == null ? "Family network" : "Update family passphrase",
                 form, current == null ? "Link" : "Save");
@@ -769,7 +942,7 @@ public class MainActivity extends Activity {
 
     private EditText familyPassphrase(LinearLayout form) {
         String label = "Family passphrase";
-        TextView caption = addText(form, label, 16, INK, false);
+        TextView caption = addText(form, label, 16, ink, false);
         EditText input = new EditText(this);
         input.setId(View.generateViewId());
         caption.setLabelFor(input.getId());
@@ -792,7 +965,7 @@ public class MainActivity extends Activity {
         if (link == null) return;
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
-        TextView count = addText(panel, "Looking for linked devices…", 15, MUTED, false);
+        TextView count = addText(panel, "Looking for linked devices…", 15, muted, false);
         count.setPadding(dp(24), dp(8), dp(24), dp(8));
         ListView list = new ListView(this);
         int listHeight = Math.min(dp(288), getResources().getDisplayMetrics().heightPixels / 3);
@@ -809,7 +982,7 @@ public class MainActivity extends Activity {
                 String time = device.status.timeLeft();
                 subtitle.setText(device.status.label() + (time.isEmpty() ? "" : " · " + time));
                 subtitle.setTypeface(null, device.status.active() ? Typeface.BOLD : Typeface.NORMAL);
-                subtitle.setTextColor(device.status.active() ? TEAL : MUTED);
+                subtitle.setTextColor(device.status.active() ? teal : muted);
                 return view;
             }
 
@@ -865,7 +1038,7 @@ public class MainActivity extends Activity {
         EditText minutes = minutesField(form, "Minutes left in the current turn", 15);
         boolean canEdit = device.status.canEdit();
         minutes.setEnabled(canEdit);
-        if (!canEdit) addText(form, "No current turn to edit. You can still stop this device now.", 15, MUTED, false);
+        if (!canEdit) addText(form, "No current turn to edit. You can still stop this device now.", 15, muted, false);
         Button stop = button(form, "Stop now", 12, null);
         stop.setContentDescription("Stop " + device.name + " now");
         AlertDialog dialog = settingsDialog(device.name, form, "Apply", false);
@@ -1018,7 +1191,7 @@ public class MainActivity extends Activity {
             hours.setEnabled(checked);
             buffer.setEnabled(checked);
         });
-        addText(form, "Total game and video time resets at midnight.", 15, MUTED, false);
+        addText(form, "Total game and video time resets at midnight.", 15, muted, false);
         AlertDialog dialog = settingsDialog("Daily limit", form, "Save");
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             int minutes = preferences.dailyMinutes();
@@ -1063,7 +1236,7 @@ public class MainActivity extends Activity {
 
     private void editTrackingDisable() {
         LinearLayout form = settingsForm();
-        addText(form, "Disable for", 16, INK, true);
+        addText(form, "Disable for", 16, ink, true);
         LinearLayout row = new LinearLayout(this);
         row.setGravity(android.view.Gravity.CENTER_VERTICAL);
         form.addView(row);
@@ -1221,7 +1394,7 @@ public class MainActivity extends Activity {
     }
 
     private EditText minutesField(LinearLayout form, String label, int value) {
-        TextView caption = addText(form, label, 16, INK, false);
+        TextView caption = addText(form, label, 16, ink, false);
         EditText input = new EditText(this);
         input.setId(View.generateViewId());
         caption.setLabelFor(input.getId());
