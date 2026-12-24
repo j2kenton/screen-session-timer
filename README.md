@@ -92,7 +92,7 @@ Chrome's `ExtensionInstallForcelist` policy can force-install an extension and s
 To opt in, click the tray icon, open **Parent control panel**, enter the parent PIN once, and choose **This device → Automatic updates**. The updater checks after at least five minutes between turns and rechecks activity before restarting. ZIP installations use versioned GitHub releases and verify the download. Git clones automatically fast-forward a clean `master` checkout from the official `origin`. If the Chrome extension changes, reload it from `chrome://extensions` after updating.
 
 1. Click the stopwatch in the Windows tray and choose **Parent control panel → This device → Check for updates now…**. If the timer is closed or its tray menu is from an older version, open **Update Screen Session Timer.exe** from the timer folder.
-2. If the timer is open and needs to restart, enter your parent PIN when it prompts you.
+2. If the timer needs to restart and the control panel is closed, enter your parent PIN when it prompts you. With the panel already open, no second prompt appears.
 3. The updater installs the latest release and reopens the timer. If it asks you to exit Chrome to update the bridge, close Chrome and run the updater again. If the extension changed, reload **Screen Session Timer** at `chrome://extensions` and refresh open video tabs.
 
 If your folder doesn't have the updater yet, exit the timer from its control panel, download the [latest Windows ZIP](https://github.com/j2kenton/screen-session-timer/releases/latest/download/Screen-Session-Timer-Windows-x64.zip), and extract it into the same folder, replacing the existing app files. That adds the updater for next time.
