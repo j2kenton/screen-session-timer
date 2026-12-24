@@ -2388,10 +2388,18 @@ internal sealed class TimerApp : ApplicationContext
 
     private static bool StartsWithWindows() { return WindowsStartup.IsEnabled(); }
 
+    // The dashboard session covers everything inside it, updates included:
+    // the PIN is asked when the panel opens and not again until it closes.
+    // Entry points outside the panel (tray, overlay, an updater asking a
+    // closed-panel timer to restart) still prompt.
+    internal static bool NeedsPinPrompt(bool preview, bool adminSession)
+    {
+        return !preview && !adminSession;
+    }
+
     private bool Authorize(string instruction = "Enter the parent PIN.", bool update = false)
     {
-        if (preview) return true;
-        if (adminSession && !update) return true;
+        if (!NeedsPinPrompt(preview, adminSession)) return true;
         string value = ParentPin.Prompt(AppInfo.Name, instruction, false, update);
         if (value == null) { Log("Parent PIN prompt cancelled"); return false; }
         if (pin.Matches(value)) { Log("Parent PIN accepted"); return true; }
@@ -3585,6 +3593,9 @@ internal static class Program
             "Panel limit summaries name each buffer, including none");
         Assert(TimerApp.BreakNote().Contains(TimerApp.PanelMinutes((int)Math.Round(TimerApp.BreakSeconds / 60))),
             "The Limits note states the break length the timer uses: " + TimerApp.BreakNote());
+        Assert(!TimerApp.NeedsPinPrompt(false, true) && TimerApp.NeedsPinPrompt(false, false)
+                && !TimerApp.NeedsPinPrompt(true, false),
+            "An open control panel covers every inner action, updates included; outside it the PIN is asked");
 
         Log(log, "PASSED: shared activity, configurable limits, manual extensions, warning schedules, grace, break, PIN, sleep request, overlay, preferences, session restore, one-minute test, status text, startup default, tamper checks, usage log, and parent panel sections.");
     }
