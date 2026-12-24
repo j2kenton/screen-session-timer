@@ -148,6 +148,16 @@ internal static class UsageLog
         }
     }
 
+    // Changes whenever the log does, without reading it.
+    public static string Stamp(string path)
+    {
+        lock (Gate)
+        {
+            var info = new FileInfo(path);
+            return info.Exists ? info.Length + ":" + info.LastWriteTimeUtc.Ticks : "";
+        }
+    }
+
     public static void Clear(string path)
     {
         lock (Gate)

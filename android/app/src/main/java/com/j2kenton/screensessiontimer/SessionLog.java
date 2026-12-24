@@ -43,10 +43,17 @@ final class SessionLog {
     static List<Entry> parse(List<String> lines) {
         List<Entry> done = new ArrayList<>();
         Map<String, Entry> open = new LinkedHashMap<>();
+        boolean locked = false;
         for (String line : lines) {
             LocalDateTime when = parseStamp(line);
             if (when == null || line.length() < 20) continue;
             String message = line.substring(20).trim();
+            // A video left playing behind the lock screen does not count, so
+            // it is not a session; the timer logs it again at the unlock.
+            if (message.equals("Windows locked")) locked = true;
+            else if (message.equals("Windows unlocked") || message.startsWith("Timer started")) locked = false;
+            else if (locked && (message.equals("Roblox state: Playing") || message.startsWith("Chrome playback: ")
+                    || message.startsWith("Free-language playback not counting: "))) continue;
             if (message.equals("Roblox state: Playing")) start(open, "Roblox", when, false);
             else if (message.startsWith("Roblox state:")) end(open, done, "Roblox", when);
             else if (message.startsWith("Chrome playback: ")) {
@@ -65,6 +72,8 @@ final class SessionLog {
             else if (message.equals("Free-language playback stopped")) endFree(open, done, when);
             else if (message.startsWith("Tracked app started: "))
                 start(open, message.substring("Tracked app started: ".length()).trim(), when, false);
+            else if (message.startsWith("Tracked app already open: "))
+                start(open, message.substring("Tracked app already open: ".length()).trim(), when, false);
             else if (message.startsWith("Tracked app stopped: "))
                 end(open, done, message.substring("Tracked app stopped: ".length()).trim(), when);
             else if (message.startsWith("Session buffer started")) {
@@ -73,11 +82,17 @@ final class SessionLog {
             }
             else if (message.equals("Windows locked") || message.equals("Screen off")
                     || message.equals("Session sleep cutoff reached")
-                    || message.startsWith("Locking the phone"))
+                    || message.equals("Calling Windows sleep") || message.equals("Windows going to sleep")
+                    || message.equals("Windows shutting down")
+                    || message.startsWith("Locking the phone")
+                    // Nothing is watched while the timer is disabled or stopped,
+                    // so what was playing is known only up to that moment.
+                    || message.startsWith("Disabled until") || message.equals("Timer disabled by parent")
+                    || message.startsWith("Usage access unavailable")
+                    || message.equals("Timer stopped") || message.equals("Timer service stopped"))
                 endAll(open, done, when, false);
             else if (message.startsWith("Timer started") || message.startsWith("Timer service started")
-                    || message.startsWith("Previous run did not shut down cleanly")
-                    || message.equals("Timer service stopped"))
+                    || message.startsWith("Previous run did not shut down cleanly"))
                 // Anything still open ended some time before this; say so
                 // rather than inventing an end time.
                 endAll(open, done, when, true);
@@ -202,11 +217,12 @@ final class SessionLog {
         List<Segment> segments = segments(entries, now);
         segments.sort((a, b) -> b.start.compareTo(a.start));
         boolean truncated = segments.size() > MAX_SESSIONS_SHOWN;
-        if (truncated) segments = segments.subList(0, MAX_SESSIONS_SHOWN);
+        // Day totals still use every session, so the oldest day shown is whole.
+        List<Segment> listed = truncated ? segments.subList(0, MAX_SESSIONS_SHOWN) : segments;
         StringBuilder text = new StringBuilder();
         text.append("Most recent first. Updates while this window is open.");
         LocalDate day = null;
-        for (Segment segment : segments) {
+        for (Segment segment : listed) {
             if (day == null || !segment.start.toLocalDate().equals(day)) {
                 day = segment.start.toLocalDate();
                 text.append("\n\n").append(dayHeading(day, now.toLocalDate()));
@@ -231,7 +247,9 @@ final class SessionLog {
         Duration counted = union(segments, day, false);
         Duration free = union(segments, day, true);
         Map<String, Duration> perApp = new HashMap<>();
+        boolean missing = false;
         for (Segment segment : segments) {
+            if (segment.start.toLocalDate().equals(day) && segment.entry.endMissing) missing = true;
             if (!segment.start.toLocalDate().equals(day) || segment.entry.free
                     || segment.entry.endMissing) continue;
             perApp.merge(segment.entry.app, Duration.between(segment.start, segment.end),
@@ -239,8 +257,10 @@ final class SessionLog {
         }
         List<Map.Entry<String, Duration>> apps = new ArrayList<>(perApp.entrySet());
         apps.sort((a, b) -> b.getValue().compareTo(a.getValue()));
-        StringBuilder summary = new StringBuilder("Counted ").append(duration(counted));
+        StringBuilder summary = new StringBuilder("Counted ")
+                .append(counted.isZero() ? "0 min" : duration(counted));
         if (!free.isZero()) summary.append(" · free language ").append(duration(free));
+        if (missing) summary.append(" · plus time with no recorded end");
         if (!apps.isEmpty()) {
             summary.append("  (");
             for (int i = 0; i < apps.size(); i++) {
@@ -284,7 +304,9 @@ final class SessionLog {
         else
             line.append(TIME.format(segment.end)).append("  ·  ")
                     .append(duration(Duration.between(segment.start, segment.end)));
-        if (segment.continued) line.append("  ·  continued from yesterday");
+        if (segment.continued)
+            line.append(segment.start.toLocalDate().equals(now.toLocalDate())
+                    ? "  ·  continued from yesterday" : "  ·  continued from the day before");
         if (entry.free) line.append("  ·  free language, not counting");
         if (entry.bufferFrom != null && entry.bufferFrom.toLocalDate().equals(segment.start.toLocalDate())
                 && !entry.bufferFrom.isBefore(segment.start)

@@ -50,7 +50,66 @@ public final class SessionLogTest {
                 "2026-12-24 10:00:00 Tracked app started: Roblox\n"
                         + "2026-12-24 12:00:00 Timer service started (version 1)\n", NOW);
         assertTrue(shown.contains("Roblox  10:00–?  ·  end not recorded"));
-        assertTrue(shown.contains("Counted under 1 min"));
+        assertTrue(shown.contains("Counted 0 min · plus time with no recorded end"));
+    }
+
+    @Test public void sleepStopAndDisableEndSessionsAtThatMoment() {
+        for (String event : new String[] { "Calling Windows sleep", "Windows going to sleep",
+                "Windows shutting down", "Timer stopped", "Timer service stopped",
+                "Disabled until you turn it back on", "Timer disabled by parent",
+                "Usage access unavailable; tracking suspended" }) {
+            String shown = SessionLog.renderSessions(
+                    "2026-12-24 10:00:00 Roblox state: Playing\n"
+                            + "2026-12-24 10:45:00 " + event + "\n"
+                            + "2026-12-24 16:00:00 Windows locked\n"
+                            + "2026-12-24 16:01:00 Timer started (version 1)\n", NOW);
+            assertTrue(event, shown.contains("Roblox  10:00–10:45  ·  45 min"));
+            assertTrue(event, shown.contains("Counted 45 min  ("));
+        }
+    }
+
+    @Test public void playbackBehindTheLockScreenIsNotASession() {
+        String shown = SessionLog.renderSessions(
+                "2026-12-24 10:00:00 Chrome playback: YouTube\n"
+                        + "2026-12-24 10:20:00 Windows locked\n"
+                        + "2026-12-24 10:30:00 Chrome playback stopped\n"
+                        + "2026-12-24 10:30:05 Chrome playback: YouTube\n"
+                        + "2026-12-24 12:00:00 Windows unlocked\n"
+                        + "2026-12-24 12:00:01 Chrome playback: YouTube\n"
+                        + "2026-12-24 12:10:00 Chrome playback stopped\n", NOW);
+        assertTrue(shown.contains("YouTube  10:00–10:20  ·  20 min"));
+        assertTrue(shown.contains("YouTube  12:00–12:10  ·  10 min"));
+        assertTrue(shown.contains("Counted 30 min"));
+    }
+
+    @Test public void appAlreadyOpenAtRestartIsASession() {
+        String shown = SessionLog.renderSessions(
+                "2026-12-24 16:00:00 Timer service started (version 1)\n"
+                        + "2026-12-24 16:00:01 Tracked app already open: Roblox\n"
+                        + "2026-12-24 16:30:01 Tracked app stopped: Roblox\n", NOW);
+        assertTrue(shown.contains("Roblox  16:00–16:30  ·  30 min"));
+    }
+
+    @Test public void theOldestDayShownKeepsItsWholeTotal() {
+        StringBuilder log = new StringBuilder();
+        for (int i = 0; i < 230; i++) {
+            int minute = i * 5;
+            log.append(String.format(java.util.Locale.ROOT,
+                    "2026-12-23 %02d:%02d:00 Tracked app started: Roblox\n"
+                            + "2026-12-23 %02d:%02d:00 Tracked app stopped: Roblox\n",
+                    minute / 60, minute % 60, (minute + 2) / 60, (minute + 2) % 60));
+        }
+        String shown = SessionLog.renderSessions(log.toString(), NOW);
+        assertTrue(shown.contains("Counted 7 h 40 min"));
+        assertTrue(shown.contains("Showing the most recent 200 sessions"));
+    }
+
+    @Test public void continuedSaysYesterdayOnlyUnderToday() {
+        String shown = SessionLog.renderSessions(
+                "2026-12-20 23:30:00 Tracked app started: Roblox\n"
+                        + "2026-12-21 00:30:00 Tracked app stopped: Roblox\n", NOW);
+        assertTrue(shown.contains("continued from the day before"));
+        assertFalse(shown.contains("continued from yesterday"));
     }
 
     @Test public void overlappingCountedActivityCountsOnceInTheTotal() {

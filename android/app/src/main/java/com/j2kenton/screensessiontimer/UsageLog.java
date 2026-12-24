@@ -164,6 +164,14 @@ final class UsageLog {
         }
     }
 
+    /** Changes whenever the log does, without reading it. */
+    static String stamp(Context context) {
+        synchronized (GATE) {
+            File file = new File(context.getFilesDir(), NAME);
+            return file.length() + ":" + file.lastModified();
+        }
+    }
+
     static void clear(Context context) {
         synchronized (GATE) {
             File file = new File(context.getFilesDir(), NAME);

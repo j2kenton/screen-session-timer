@@ -28,10 +28,17 @@ internal static class SessionLog
     {
         var done = new List<Entry>();
         var open = new Dictionary<string, Entry>();
+        bool locked = false;
         foreach (string line in lines)
         {
             DateTime when; string message;
             if (!TryParseLine(line, out when, out message)) continue;
+            // A video left playing behind the lock screen does not count, so
+            // it is not a session; the timer logs it again at the unlock.
+            if (message == "Windows locked") locked = true;
+            else if (message == "Windows unlocked" || message.StartsWith("Timer started")) locked = false;
+            else if (locked && (message == "Roblox state: Playing" || message.StartsWith("Chrome playback: ")
+                    || message.StartsWith("Free-language playback not counting: "))) continue;
             if (message == "Roblox state: Playing") Start(open, "Roblox", when, false);
             else if (message.StartsWith("Roblox state:")) End(open, done, "Roblox", when);
             else if (message.StartsWith("Chrome playback: "))
@@ -53,6 +60,8 @@ internal static class SessionLog
             else if (message == "Free-language playback stopped") EndFree(open, done, when);
             else if (message.StartsWith("Tracked app started: "))
                 Start(open, message.Substring("Tracked app started: ".Length).Trim(), when, false);
+            else if (message.StartsWith("Tracked app already open: "))
+                Start(open, message.Substring("Tracked app already open: ".Length).Trim(), when, false);
             else if (message.StartsWith("Tracked app stopped: "))
                 End(open, done, message.Substring("Tracked app stopped: ".Length).Trim(), when);
             else if (message.StartsWith("Session buffer started"))
@@ -62,11 +71,17 @@ internal static class SessionLog
             }
             else if (message == "Windows locked" || message == "Screen off"
                     || message == "Session sleep cutoff reached"
-                    || message.StartsWith("Locking the phone"))
+                    || message == "Calling Windows sleep" || message == "Windows going to sleep"
+                    || message == "Windows shutting down"
+                    || message.StartsWith("Locking the phone")
+                    // Nothing is watched while the timer is disabled or stopped,
+                    // so what was playing is known only up to that moment.
+                    || message.StartsWith("Disabled until") || message == "Timer disabled by parent"
+                    || message.StartsWith("Usage access unavailable")
+                    || message == "Timer stopped" || message == "Timer service stopped")
                 EndAll(open, done, when, false);
             else if (message.StartsWith("Timer started") || message.StartsWith("Timer service started")
-                    || message.StartsWith("Previous run did not shut down cleanly")
-                    || message == "Timer service stopped")
+                    || message.StartsWith("Previous run did not shut down cleanly"))
                 // Anything still open ended some time before this; say so
                 // rather than inventing an end time.
                 EndAll(open, done, when, true);
@@ -206,18 +221,19 @@ internal static class SessionLog
         var segments = Segments(entries, now);
         segments.Sort(delegate(Segment a, Segment b) { return b.Start.CompareTo(a.Start); });
         bool truncated = segments.Count > MaxSessionsShown;
-        if (truncated) segments.RemoveRange(MaxSessionsShown, segments.Count - MaxSessionsShown);
+        // Day totals still use every session, so the oldest day shown is whole.
+        var listed = truncated ? segments.GetRange(0, MaxSessionsShown) : segments;
         var text = new StringBuilder();
         text.AppendLine("Most recent first. Updates while this window is open.");
         DateTime? day = null;
-        foreach (Segment segment in segments)
+        foreach (Segment segment in listed)
         {
             if (day == null || segment.Start.Date != day.Value)
             {
                 day = segment.Start.Date;
                 text.AppendLine();
                 text.AppendLine(DayHeading(day.Value, now.Date));
-                text.AppendLine(DaySummary(segments, day.Value, now));
+                text.AppendLine(DaySummary(segments, day.Value));
             }
             text.AppendLine(SessionLine(segment, now));
         }
@@ -237,13 +253,15 @@ internal static class SessionLog
         return date;
     }
 
-    private static string DaySummary(List<Segment> segments, DateTime day, DateTime now)
+    private static string DaySummary(List<Segment> segments, DateTime day)
     {
         TimeSpan counted = Union(segments, day, false);
         TimeSpan free = Union(segments, day, true);
         var perApp = new Dictionary<string, TimeSpan>();
+        bool missing = false;
         foreach (Segment segment in segments)
         {
+            if (segment.Start.Date == day && segment.Entry.EndMissing) missing = true;
             if (segment.Start.Date != day || segment.Entry.Free || segment.Entry.EndMissing) continue;
             TimeSpan soFar;
             perApp.TryGetValue(segment.Entry.App, out soFar);
@@ -253,8 +271,9 @@ internal static class SessionLog
         apps.Sort(delegate(KeyValuePair<string, TimeSpan> a, KeyValuePair<string, TimeSpan> b)
             { return b.Value.CompareTo(a.Value); });
         var parts = new List<string>();
-        parts.Add("Counted " + Duration(counted));
+        parts.Add("Counted " + (counted == TimeSpan.Zero ? "0 min" : Duration(counted)));
         if (free > TimeSpan.Zero) parts.Add("free language " + Duration(free));
+        if (missing) parts.Add("plus time with no recorded end");
         var names = new List<string>();
         foreach (KeyValuePair<string, TimeSpan> app in apps) names.Add(app.Key + " " + Duration(app.Value));
         string summary = String.Join(" · ", parts.ToArray());
@@ -294,7 +313,9 @@ internal static class SessionLog
         else
             line.Append(segment.End.ToString("HH:mm", CultureInfo.InvariantCulture))
                 .Append("  ·  ").Append(Duration(segment.End - segment.Start));
-        if (segment.Continued) line.Append("  ·  continued from yesterday");
+        if (segment.Continued)
+            line.Append(segment.Start.Date == now.Date ? "  ·  continued from yesterday"
+                : "  ·  continued from the day before");
         if (entry.Free) line.Append("  ·  free language, not counting");
         if (entry.BufferFrom.HasValue && entry.BufferFrom.Value.Date == segment.Start.Date
                 && entry.BufferFrom.Value >= segment.Start && entry.BufferFrom.Value <= segment.End)

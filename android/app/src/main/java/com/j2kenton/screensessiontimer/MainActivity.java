@@ -1445,7 +1445,14 @@ public class MainActivity extends Activity {
         body.setOrientation(LinearLayout.VERTICAL);
         body.addView(toggle);
         body.addView(scroll);
+        // The log can reach 2 MB, so read and lay it out again only when it
+        // changed, or once a minute for the time so far of a running session.
+        String[] shownFor = {null};
         Runnable refresh = () -> {
+            String current = sessionsView[0] + " " + System.currentTimeMillis() / 60_000
+                    + " " + UsageLog.stamp(this);
+            if (current.equals(shownFor[0])) return;
+            shownFor[0] = current;
             String shown = logViewText(sessionsView[0]);
             if (!shown.contentEquals(text.getText())) {
                 int y = scroll.getScrollY();
@@ -1485,7 +1492,8 @@ public class MainActivity extends Activity {
         dialog.show();
         Runnable live = new Runnable() {
             @Override public void run() {
-                if (!dialog.isShowing()) return;
+                // A rotated or closed activity leaves its dialog "showing".
+                if (!dialog.isShowing() || isDestroyed()) return;
                 refresh.run();
                 handler.postDelayed(this, 2000);
             }
