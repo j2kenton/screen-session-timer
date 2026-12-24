@@ -1559,25 +1559,80 @@ public class MainActivity extends Activity {
         return -1;
     }
 
-    /** The usage log viewer, inside the credential-gated Parent controls. */
+    /**
+     * The usage log viewer, inside the credential-gated Parent controls.
+     * Two views of the same log: Sessions (what was used, from when to
+     * when, most recent first, grouped by day) and the Raw log (every
+     * event, newest first, under date headings). It refreshes itself
+     * while open, so it never sits showing a stale snapshot.
+     */
     private void showLogs() {
+        boolean[] sessionsView = {true};
         TextView text = new TextView(this);
-        text.setText(logViewText());
-        text.setTextSize(13);
-        text.setTypeface(Typeface.MONOSPACE);
+        text.setTextSize(14);
+        text.setTextColor(ink);
         text.setTextIsSelectable(true);
-        text.setContentDescription("Usage log entries, oldest first");
         text.setPadding(dp(16), dp(12), dp(16), dp(12));
         ScrollView scroll = new ScrollView(this);
         scroll.addView(text);
+        // New lines arrive at the top, so a reader who has scrolled down
+        // stays on the same lines.
+        text.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            int added = (bottom - top) - (oldBottom - oldTop);
+            if (added != 0 && scroll.getScrollY() > 0) scroll.scrollBy(0, added);
+        });
+        LinearLayout toggle = new LinearLayout(this);
+        toggle.setOrientation(LinearLayout.HORIZONTAL);
+        toggle.setPadding(dp(12), dp(8), dp(12), 0);
+        Button sessionsTab = new Button(this);
+        sessionsTab.setText("Sessions");
+        sessionsTab.setContentDescription("Sessions, most recent first, grouped by day");
+        Button rawTab = new Button(this);
+        rawTab.setText("Raw log");
+        rawTab.setContentDescription("Raw log entries, newest first, grouped by day");
+        for (Button tab : new Button[] { sessionsTab, rawTab }) {
+            tab.setAllCaps(false);
+            tab.setTextSize(14);
+            tab.setMinHeight(dp(48));
+            LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            half.setMargins(dp(4), 0, dp(4), 0);
+            toggle.addView(tab, half);
+        }
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.addView(toggle);
+        body.addView(scroll);
+        // The log can reach 2 MB, so read and lay it out again only when it
+        // changed, or once a minute for the time so far of a running session.
+        String[] shownFor = {null};
+        Runnable refresh = () -> {
+            String current = sessionsView[0] + " " + System.currentTimeMillis() / 60_000
+                    + " " + UsageLog.stamp(this);
+            if (current.equals(shownFor[0])) return;
+            shownFor[0] = current;
+            String shown = logViewText(sessionsView[0]);
+            if (!shown.contentEquals(text.getText())) {
+                text.setText(boldDayHeadings(shown));
+                text.setTypeface(sessionsView[0] ? Typeface.DEFAULT : Typeface.MONOSPACE);
+                text.setContentDescription(sessionsView[0]
+                        ? "Sessions, most recent first, grouped by day"
+                        : "Raw log entries, newest first, grouped by day");
+                styleLogTab(sessionsTab, sessionsView[0]);
+                styleLogTab(rawTab, !sessionsView[0]);
+            }
+        };
+        sessionsTab.setOnClickListener(view -> { sessionsView[0] = true; scroll.scrollTo(0, 0); refresh.run(); });
+        rawTab.setOnClickListener(view -> { sessionsView[0] = false; scroll.scrollTo(0, 0); refresh.run(); });
+        refresh.run();
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("Usage log")
-                .setView(scroll)
+                .setView(body)
                 .setPositiveButton("Close", null)
-                .setNeutralButton("Copy log", (window, which) -> {
+                .setNeutralButton("Copy", (window, which) -> {
                     try {
                         getSystemService(ClipboardManager.class).setPrimaryClip(
-                                ClipData.newPlainText("Screen Session Timer usage log", text.getText()));
+                                ClipData.newPlainText("Screen Session Timer usage log", text.getText().toString()));
                     } catch (RuntimeException error) {
                         new AlertDialog.Builder(this).setMessage("The log could not be copied.")
                                 .setPositiveButton("OK", null).show();
@@ -1587,26 +1642,61 @@ public class MainActivity extends Activity {
                 .setOnDismissListener(dismissed -> { if (parentSession) showParentControls(); })
                 .create();
         dialog.show();
-        // Newest entries are at the bottom; open scrolled to them.
-        scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+        Runnable live = new Runnable() {
+            @Override public void run() {
+                // A rotated or closed activity leaves its dialog "showing".
+                if (!dialog.isShowing() || isDestroyed()) return;
+                refresh.run();
+                handler.postDelayed(this, 2000);
+            }
+        };
+        handler.postDelayed(live, 2000);
         dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(view ->
                 new AlertDialog.Builder(this)
                         .setMessage("Clear the whole usage log on this device?")
                         .setPositiveButton("Clear log", (window, which) -> {
                             UsageLog.clear(this);
                             UsageLog.append(this, "Parent cleared the usage log");
-                            text.setText(logViewText());
+                            refresh.run();
                         })
                         .setNegativeButton("Cancel", null)
                         .show());
     }
 
-    private String logViewText() {
+    // The same outlined shape as the quick-action chips; the open view is
+    // filled as well as bold, so the choice doesn't rest on color alone.
+    private void styleLogTab(Button tab, boolean open) {
+        GradientDrawable outline = new GradientDrawable();
+        outline.setCornerRadius(dp(24));
+        outline.setStroke(dp(1), open ? teal : hairline);
+        if (open) outline.setColor(cardTint);
+        tab.setBackground(outline);
+        tab.setTextColor(open ? teal : ink);
+        tab.setTypeface(null, open ? Typeface.BOLD : Typeface.NORMAL);
+        tab.setSelected(open);
+    }
+
+    private static final java.util.regex.Pattern DAY_HEADING = java.util.regex.Pattern.compile(
+            "(?m)^(?:Today — |Yesterday — )?[A-Z][a-z]{2} \\d{1,2} [A-Z][a-z]{2} \\d{4}$");
+
+    private static CharSequence boldDayHeadings(String shown) {
+        android.text.SpannableString styled = new android.text.SpannableString(shown);
+        java.util.regex.Matcher heading = DAY_HEADING.matcher(shown);
+        while (heading.find())
+            styled.setSpan(new android.text.style.StyleSpan(Typeface.BOLD), heading.start(), heading.end(),
+                    android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return styled;
+    }
+
+    private String logViewText(boolean sessions) {
         String entries = UsageLog.readAll(this);
-        if (entries.isEmpty()) return "No log entries yet.";
-        String shown = UsageLog.recent(entries, UsageLog.VIEW_CHARS);
-        return shown.length() == entries.length() ? shown
-                : "Showing the most recent entries. Older entries stay on this device.\n\n" + shown;
+        if (sessions) return SessionLog.renderSessions(entries, java.time.LocalDateTime.now());
+        String shown = SessionLog.renderRaw(entries);
+        // Newest first, so the clipboard cap cuts the oldest end.
+        if (shown.length() <= UsageLog.VIEW_CHARS) return shown;
+        int cut = shown.lastIndexOf('\n', UsageLog.VIEW_CHARS);
+        return shown.substring(0, cut < 0 ? UsageLog.VIEW_CHARS : cut)
+                + "\n\nOlder entries stay on this device.";
     }
 
     private void chooseApps() {

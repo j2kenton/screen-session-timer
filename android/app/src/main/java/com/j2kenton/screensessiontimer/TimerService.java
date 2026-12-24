@@ -603,7 +603,12 @@ public final class TimerService extends AccessibilityService {
                 schedulePoll(power.isInteractive(), -1);
                 return;
             }
-            if (!visible) foreground.clearWindows();
+            if (!visible) {
+                foreground.clearWindows();
+                // The lock ended the logged session; an app still in front
+                // after the unlock is logged as a new start.
+                loggedTrackedApps.clear();
+            }
             boolean active = false;
             if (visible) {
                 for (String app : foreground.read()) {
@@ -694,11 +699,13 @@ public final class TimerService extends AccessibilityService {
         for (String app : trackedNow) {
             if (freeVerdict == null || !app.equals(freeVerdict.app)) { active = true; break; }
         }
-        // Seed silently on the first refresh: the usage-event lookback would
-        // otherwise report whatever is already open as just started.
+        // On the first refresh the usage-event lookback reports whatever is
+        // already open, so say that rather than calling it just started.
+        for (String app : trackedNow)
+            if (!loggedTrackedApps.contains(app))
+                log((trackedAppsSeeded ? "Tracked app started: " : "Tracked app already open: ")
+                        + tracked.label(app));
         if (trackedAppsSeeded) {
-            for (String app : trackedNow)
-                if (!loggedTrackedApps.contains(app)) log("Tracked app started: " + tracked.label(app));
             for (String app : loggedTrackedApps)
                 if (!trackedNow.contains(app)) log("Tracked app stopped: " + tracked.label(app));
         }
