@@ -24,7 +24,15 @@ import java.util.TreeSet;
 final class FreeLanguage {
     enum Source { CAPTIONS, ON_SCREEN_TEXT, MEDIA_TITLE }
 
-    /** One detection observation. language "" means "looked, found nothing". */
+    /** Media source only: playing, but the title shows no language we know. */
+    static final String TITLE_UNRECOGNISED = "?";
+    /** Media source only: playing, but the app gives no title. */
+    static final String NO_TITLE = "-";
+
+    /**
+     * One detection observation. language "" means "looked, found nothing";
+     * for the media source it means nothing is playing.
+     */
     static final class Signal {
         final String app;
         final String language;
@@ -62,10 +70,9 @@ final class FreeLanguage {
         }
     }
 
-    // How long a signal stays believable without a refresh. Captions and
-    // on-screen text are re-scanned every few seconds while the app is in
-    // front; a media title is polled, so it expires sooner. Expiry is the
-    // backstop when a title changes without a fresh signal either way.
+    // How long a signal stays believable without a refresh. Captions come
+    // and go between lines, so theirs outlasts a quiet stretch; a media
+    // title is polled every couple of seconds, so it expires sooner.
     static final long TEXT_SIGNAL_MS = 45_000;
     static final long MEDIA_SIGNAL_MS = 15_000;
 
@@ -77,8 +84,6 @@ final class FreeLanguage {
     /**
      * Languages detection can actually recognise: distinctive scripts from
      * any visible text, plus Latin-script languages from caption wording.
-     * Parents can add other codes, but those only match if a future signal
-     * reports them; the picker says so.
      */
     static final List<String> OFFERED_CODES = Collections.unmodifiableList(Arrays.asList(
             "he", "ar", "ru", "el", "hy", "ka", "hi", "bn", "ta", "th", "ko", "ja", "zh",
@@ -192,13 +197,39 @@ final class FreeLanguage {
     }
 
     /**
+     * What a look at the caption area says: a language, "" when the captions
+     * are now clearly in something else, or null when it says nothing new (no
+     * line showing, or a line too short to tell) and the last answer stands
+     * until it expires. Otherwise every gap between two lines would flip the
+     * timer between counting and not counting.
+     */
+    static String captionUpdate(String text, String previous) {
+        String language = languageFromCaptions(text);
+        if (!language.isEmpty()) return language;
+        int letters = 0;
+        for (int i = 0; i < text.length(); i++) if (Character.isLetter(text.charAt(i))) letters++;
+        // A line with no Hebrew in it is not Hebrew. Wording is less certain:
+        // a short Spanish line may simply have too few common words.
+        boolean script = !previous.isEmpty() && !CAPTION_WORDS.containsKey(previous);
+        return letters >= 4 && script ? "" : null;
+    }
+
+    /** What a playing title says; never "", which means nothing is playing. */
+    static String titleLanguage(String title) {
+        if (title == null || title.trim().isEmpty()) return NO_TITLE;
+        String language = languageFromText(title, 3);
+        return language.isEmpty() ? TITLE_UNRECOGNISED : language;
+    }
+
+    /**
      * Combines the latest signal per source into one verdict for an app.
-     * A source's newest signal replaces its older one, so a re-scan that
-     * finds nothing (or another language) ends that source's free verdict
-     * at once; the other source can still sustain it. Expired signals and
+     * A source's newest signal replaces its older one. Expired signals and
      * languages/apps the parent did not choose never count as free.
-     * Strongest evidence wins the reason: captions, then on-screen text,
-     * then a media title.
+     * Captions are the strongest evidence, then the playing title. Text
+     * elsewhere on screen is used only while something plays without a title:
+     * suggestions, comments and the app's own Hebrew interface sit around an
+     * English video too, and must not make it free. When the app reports that
+     * nothing is playing (browsing, paused), it counts.
      */
     static Verdict verdict(String app, List<Signal> signals, long now,
             boolean enabled, Set<String> codes, Set<String> apps) {
@@ -209,9 +240,13 @@ final class FreeLanguage {
             Signal previous = latest.get(signal.source);
             if (previous == null || signal.at >= previous.at) latest.put(signal.source, signal);
         }
+        Signal media = latest.get(Source.MEDIA_TITLE);
+        String playing = media == null || now - media.at > MEDIA_SIGNAL_MS ? null : media.language;
+        if ("".equals(playing)) return null;
         for (Source source : Source.values()) {
             Signal signal = latest.get(source);
             if (signal == null) continue;
+            if (source == Source.ON_SCREEN_TEXT && !NO_TITLE.equals(playing)) continue;
             long lifetime = source == Source.MEDIA_TITLE ? MEDIA_SIGNAL_MS : TEXT_SIGNAL_MS;
             if (now - signal.at > lifetime) continue;
             if (codes.contains(signal.language)) return new Verdict(app, signal.language, source);

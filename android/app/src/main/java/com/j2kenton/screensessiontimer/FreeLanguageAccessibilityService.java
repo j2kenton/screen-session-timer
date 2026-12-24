@@ -110,7 +110,12 @@ public final class FreeLanguageAccessibilityService extends AccessibilityService
             boolean captionNode = viewId != null && (viewId.contains("caption")
                     || viewId.contains("subtitle"));
             CharSequence text = node.getText();
-            if (text == null || text.length() == 0) text = node.getContentDescription();
+            // Captions are plain text. A description or a tappable view is the
+            // captions button, labelled in the app's language, not the video's.
+            if (captionNode && (text == null || text.length() == 0 || node.isClickable())) {
+                captionNode = false;
+                text = null;
+            } else if (text == null || text.length() == 0) text = node.getContentDescription();
             if (text != null && text.length() > 0) {
                 if (captionNode) append(captions, text);
                 // Title-like or long visible text only: short labels are
@@ -125,12 +130,13 @@ public final class FreeLanguageAccessibilityService extends AccessibilityService
             }
         }
         // Text is discarded here; only the verdict crosses into the timer.
-        String captionLanguage = FreeLanguage.languageFromCaptions(captions.toString());
-        FreeLanguageSignals.report(new FreeLanguage.Signal(app, captionLanguage,
-                FreeLanguage.Source.CAPTIONS, now));
-        String screenLanguage = captionLanguage.isEmpty()
-                ? FreeLanguage.languageFromText(onScreen.toString(), 6) : "";
-        FreeLanguageSignals.report(new FreeLanguage.Signal(app, screenLanguage,
+        String captionLanguage = FreeLanguage.captionUpdate(captions.toString(),
+                FreeLanguageSignals.language(app, FreeLanguage.Source.CAPTIONS));
+        if (captionLanguage != null)
+            FreeLanguageSignals.report(new FreeLanguage.Signal(app, captionLanguage,
+                    FreeLanguage.Source.CAPTIONS, now));
+        FreeLanguageSignals.report(new FreeLanguage.Signal(app,
+                FreeLanguage.languageFromText(onScreen.toString(), 6),
                 FreeLanguage.Source.ON_SCREEN_TEXT, now));
     }
 

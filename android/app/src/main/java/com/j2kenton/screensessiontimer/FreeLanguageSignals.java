@@ -31,6 +31,19 @@ final class FreeLanguageSignals {
         return new ArrayList<>(SIGNALS);
     }
 
+    /** The app's current language for a source, or "" when there is none. */
+    static synchronized String language(String app, FreeLanguage.Source source) {
+        for (FreeLanguage.Signal signal : SIGNALS)
+            if (signal.app.equals(app) && signal.source == source) return signal.language;
+        return "";
+    }
+
+    /** Another video started: what was read off the last one no longer applies. */
+    static synchronized void clearText(String app) {
+        SIGNALS.removeIf(signal -> signal.app.equals(app)
+                && signal.source != FreeLanguage.Source.MEDIA_TITLE);
+    }
+
     static synchronized void clear() {
         SIGNALS.clear();
     }

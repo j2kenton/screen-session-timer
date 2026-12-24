@@ -340,8 +340,8 @@ public final class TimerService extends AccessibilityService {
      * languages are on. Needs the parent-granted notification access;
      * without it this quietly does nothing and videos count as usual. Only
      * a playing session counts as evidence, and only the verdict is kept:
-     * the title text is examined in memory and discarded. A title change
-     * to something unrecognised clears the verdict at once.
+     * the title text is examined in memory and discarded. A new title also
+     * drops what was read off the previous video's screen.
      */
     private void pollMediaSessions(long now) {
         if (!preferences.freeLanguagesEnabled() || now - lastMediaPollAt < 2_000) return;
@@ -359,22 +359,17 @@ public final class TimerService extends AccessibilityService {
             String app = controller.getPackageName();
             if (app == null || !apps.contains(app)) continue;
             PlaybackState state = controller.getPlaybackState();
-            boolean playing = state != null && state.getState() == PlaybackState.STATE_PLAYING;
+            boolean playing = state != null && (state.getState() == PlaybackState.STATE_PLAYING
+                    || state.getState() == PlaybackState.STATE_BUFFERING);
             String language = "";
             if (playing) {
                 MediaMetadata metadata = controller.getMetadata();
                 String title = metadata == null ? null : metadata.getString(MediaMetadata.METADATA_KEY_TITLE);
                 String artist = metadata == null ? null : metadata.getString(MediaMetadata.METADATA_KEY_ARTIST);
                 String text = ((title == null ? "" : title) + " " + (artist == null ? "" : artist)).trim();
-                int hash = text.hashCode();
-                Integer previous = mediaTitleHashes.put(app, hash);
-                language = FreeLanguage.languageFromText(text, 3);
-                if (language.isEmpty() && previous != null && previous != hash) {
-                    // New title, no free language in it: counted from here.
-                    FreeLanguageSignals.report(new FreeLanguage.Signal(app, "",
-                            FreeLanguage.Source.MEDIA_TITLE, now));
-                    continue;
-                }
+                Integer previous = mediaTitleHashes.put(app, text.hashCode());
+                if (previous != null && previous != text.hashCode()) FreeLanguageSignals.clearText(app);
+                language = FreeLanguage.titleLanguage(text);
             }
             FreeLanguageSignals.report(new FreeLanguage.Signal(app, language,
                     FreeLanguage.Source.MEDIA_TITLE, now));
@@ -597,6 +592,8 @@ public final class TimerService extends AccessibilityService {
         LocalDateTime localNow = LocalDateTime.now();
         adjustClockChange(wallTime, now, localNow);
         if (remoteStop && sessionCutoff.pending()) {
+            freeVerdict = null;
+            loggedFreeKey = "";
             boolean visible = power.isInteractive() && !keyguard.isKeyguardLocked();
             if (sessionCutoff.observe(now, visible, keyguard.isDeviceSecure(), keyguard.isDeviceLocked())) {
                 clearSession();
@@ -677,9 +674,9 @@ public final class TimerService extends AccessibilityService {
         // applies, and any other tracked app counts as usual.
         freeVerdict = null;
         if (preferences.freeLanguagesEnabled() && !trackedNow.isEmpty()) {
+            pollMediaSessions(now);
             FreeLanguageAccessibilityService reader = FreeLanguageAccessibilityService.connected();
             if (reader != null) reader.scanNow();
-            pollMediaSessions(now);
             List<FreeLanguage.Signal> signals = FreeLanguageSignals.snapshot();
             for (String app : trackedNow) {
                 FreeLanguage.Verdict verdict = FreeLanguage.verdict(app, signals, now, true,
@@ -695,10 +692,10 @@ public final class TimerService extends AccessibilityService {
             else if (!loggedFreeKey.isEmpty()) log("Free-language playback stopped");
             loggedFreeKey = freeKey;
         }
-        boolean active = false;
-        for (String app : trackedNow) {
-            if (freeVerdict == null || !app.equals(freeVerdict.app)) { active = true; break; }
-        }
+        // From here on only what counts: the log would otherwise show the same
+        // minutes both as counted and as free-language time.
+        if (freeActive) trackedNow.remove(freeVerdict.app);
+        boolean active = !trackedNow.isEmpty();
         // On the first refresh the usage-event lookback reports whatever is
         // already open, so say that rather than calling it just started.
         for (String app : trackedNow)

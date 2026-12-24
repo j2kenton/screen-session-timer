@@ -97,6 +97,47 @@ public final class FreeLanguageTest {
                 3_500, true, HEBREW, APPS));
     }
 
+    @Test public void englishVideoAmongHebrewTextCounts() {
+        FreeLanguage.Signal hebrewScreen = signal(YOUTUBE, "he", FreeLanguage.Source.ON_SCREEN_TEXT, 1_000);
+        // Hebrew suggestions, comments or phone language around an English title.
+        assertNull(FreeLanguage.verdict(YOUTUBE, Arrays.asList(hebrewScreen,
+                signal(YOUTUBE, FreeLanguage.titleLanguage("Building a castle in Minecraft"),
+                        FreeLanguage.Source.MEDIA_TITLE, 1_000)),
+                2_000, true, HEBREW, APPS));
+        // Browsing or paused, and no notification access to tell what plays.
+        assertNull(FreeLanguage.verdict(YOUTUBE, Arrays.asList(hebrewScreen,
+                signal(YOUTUBE, "", FreeLanguage.Source.MEDIA_TITLE, 1_000)),
+                2_000, true, HEBREW, APPS));
+        assertNull(FreeLanguage.verdict(YOUTUBE, Collections.singletonList(hebrewScreen),
+                2_000, true, HEBREW, APPS));
+        // The app plays something but gives no title: the screen may answer.
+        assertNotNull(FreeLanguage.verdict(YOUTUBE, Arrays.asList(hebrewScreen,
+                signal(YOUTUBE, FreeLanguage.titleLanguage(" "), FreeLanguage.Source.MEDIA_TITLE, 1_000)),
+                2_000, true, HEBREW, APPS));
+        assertNotNull(FreeLanguage.verdict(YOUTUBE, Collections.singletonList(
+                signal(YOUTUBE, FreeLanguage.titleLanguage("סרטון בעברית"),
+                        FreeLanguage.Source.MEDIA_TITLE, 1_000)),
+                2_000, true, HEBREW, APPS));
+    }
+
+    @Test public void pausedVideoCountsEvenWithCaptionsShowing() {
+        assertNull(FreeLanguage.verdict(YOUTUBE, Arrays.asList(
+                signal(YOUTUBE, "he", FreeLanguage.Source.CAPTIONS, 1_000),
+                signal(YOUTUBE, "", FreeLanguage.Source.MEDIA_TITLE, 1_000)),
+                2_000, true, HEBREW, APPS));
+    }
+
+    @Test public void gapsBetweenCaptionLinesKeepTheLastAnswer() {
+        assertEquals("he", FreeLanguage.captionUpdate("אנחנו הולכים הביתה", ""));
+        assertNull(FreeLanguage.captionUpdate("", "he"));
+        assertNull(FreeLanguage.captionUpdate("[♪]", "he"));
+        // English captions end Hebrew at once.
+        assertEquals("", FreeLanguage.captionUpdate("Let's go home now", "he"));
+        // A short Spanish line has too few common words to tell.
+        assertNull(FreeLanguage.captionUpdate("¡Vamos, amigo!", "es"));
+        assertNull(FreeLanguage.captionUpdate("Let's go home now", ""));
+    }
+
     @Test public void verdictsExpireWithoutRefresh() {
         FreeLanguage.Signal title = signal(YOUTUBE, "he", FreeLanguage.Source.MEDIA_TITLE, 0);
         assertNotNull(FreeLanguage.verdict(YOUTUBE, Collections.singletonList(title),
