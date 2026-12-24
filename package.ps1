@@ -23,7 +23,7 @@ $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $icon = Join-Path $output 'ScreenSessionTimer.ico'
 $setup = Join-Path $portable 'Set Up Chrome.exe'
 $setupSource = Join-Path $PSScriptRoot 'tools\ChromeSetup.cs'
-$setupVersion = if ($Version) { @(Join-Path $output 'AssemblyVersionInfo.cs') } else { @() }
+$setupVersion = @(if ($Version) { Join-Path $output 'AssemblyVersionInfo.cs' })
 & $compiler /nologo /target:winexe /platform:x64 /codepage:65001 /optimize+ /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll "/win32icon:$icon" "/out:$setup" $setupSource @setupVersion
 if ($LASTEXITCODE -ne 0) { throw 'The portable Chrome setup failed to compile.' }
 
