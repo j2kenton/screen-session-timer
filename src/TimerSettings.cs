@@ -909,6 +909,50 @@ internal sealed class FreeLanguages
         return Enabled ? new HashSet<string>(Codes) : new HashSet<string>();
     }
 
+    // The ending for a warning that time is running out: free videos do not
+    // use the session or daily limit, so switching keeps the PC awake. Empty
+    // while the feature is off. Bedtime and a parent's stop apply to free
+    // videos too, so their warnings never carry it.
+    public string SwitchHint()
+    {
+        string names = Names();
+        return names == "" ? "" : "To keep watching, switch to a video in " + names + ".";
+    }
+
+    // The same, for a warning that comes too late to switch before the PC sleeps.
+    public string AfterSleepHint()
+    {
+        string names = Names();
+        return names == "" ? "" : "After that, you can still watch videos in " + names + ".";
+    }
+
+    // "Hebrew", "Hebrew or Spanish", "Hebrew, Spanish or French".
+    private string Names()
+    {
+        if (!Enabled || Codes.Count == 0) return "";
+        var names = new List<string>();
+        foreach (string code in Codes)
+        {
+            string name = LanguageCatalog.ForCode(code).EnglishName;
+            names.Add(name == "" ? code : name);
+        }
+        string last = names[names.Count - 1];
+        names.RemoveAt(names.Count - 1);
+        return names.Count == 0 ? last : String.Join(", ", names.ToArray()) + " or " + last;
+    }
+
+    // A hint as the next sentence of a spoken warning.
+    public static string Say(string warning, string hint)
+    {
+        return hint == "" ? warning : warning.TrimEnd('.') + ". " + hint;
+    }
+
+    // A hint on its own line under the countdown's message.
+    public static string Show(string message, string hint)
+    {
+        return hint == "" ? message : message + "\n" + hint;
+    }
+
     public static List<string> Parse(string text)
     {
         var codes = new List<string>();

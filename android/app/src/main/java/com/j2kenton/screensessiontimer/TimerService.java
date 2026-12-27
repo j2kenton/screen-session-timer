@@ -94,6 +94,7 @@ public final class TimerService extends AccessibilityService {
     private boolean remoteStop;
     private final EnumMap<LimitNotice.Kind, LimitNotice> limitWarnings = new EnumMap<>(LimitNotice.Kind.class);
     private boolean showingOtherLimit;
+    private long hintUntil;
     private long cutoffRetryAt;
     private boolean previousActive;
     private LimitNotice.Kind reentryGraceKind;
@@ -475,7 +476,7 @@ public final class TimerService extends AccessibilityService {
             remoteStop = true;
             cutoffWarningShown = true;
             if (preferences.spoken()) spoken.prepare();
-            postReminder("Stopped by a parent. The phone will lock now.", ReminderKind.TIME_UP);
+            postReminder("Stopped by a parent. The phone will lock now.", ReminderKind.TIME_UP, "");
             persistSession(true);
             log(hadTurn
                     ? "Parent stopped this device from another family device. Turn expired; locking now."
@@ -764,7 +765,7 @@ public final class TimerService extends AccessibilityService {
             // Nothing counts right now. Say so on the overlay, keep any
             // paused turn's remaining time in the notification, and keep
             // polling so a language/title change counts again promptly.
-            if (preferences.overlay()) overlay.show("Free language — not counting", false, false, false);
+            if (preferences.overlay()) overlay.show("Free language — not counting", "", false, false, false);
             else overlay.hide();
             notifications.cancel(WARNING_NOTIFICATION);
             if (session.isArmed())
@@ -789,12 +790,13 @@ public final class TimerService extends AccessibilityService {
         }
 
         TimerSession.Reminder reminder = session.takeReminder(now);
-        if (reminder != null) postReminder(reminder.message, reminder.kind);
+        if (reminder != null) postReminder(reminder.message, reminder.kind, switchHint());
         if (!session.isRunning()) notifications.cancel(WARNING_NOTIFICATION);
         boolean overdue = remaining == 0;
         if (session.isRunning() && preferences.overlay()) {
             overlay.show(overdue ? "Buffer time · " + TimerSession.format(lockRemaining) + " to lock"
-                    : TimerSession.format(remaining) + " left", overdue, reminder != null,
+                    : TimerSession.format(remaining) + " left", overlayHint(now, overdue, switchHint()),
+                    overdue, reminder != null,
                     lockRemaining <= TimerSession.WARNING_MS);
         } else overlay.hide();
         showCountdown(now, overdue ? lockRemaining : remaining, overdue, Countdown.WATCH_LIMIT);
@@ -829,15 +831,17 @@ public final class TimerService extends AccessibilityService {
         boolean effective = active || force;
         long remaining = effective ? sessionCutoff.remaining(now) : 0;
         boolean reminder = effective && remaining > 0 && !cutoffWarningShown;
+        // A parent's stop locks the phone whatever is playing.
+        String hint = remoteStop ? "" : switchHint();
         if (reminder) {
             cutoffWarningShown = true;
             postReminder(remoteStop ? "Stopped by a parent. The phone will lock now."
                     : "Time’s up. Use Parent controls to start a new turn. The phone will lock if you keep watching or playing.",
-                    ReminderKind.TIME_UP);
+                    ReminderKind.TIME_UP, hint);
         }
         if (effective && preferences.overlay()) {
             overlay.show((remoteStop ? "Stopped by a parent · " : "Time’s up · ")
-                    + TimerSession.format(remaining) + " to lock", true,
+                    + TimerSession.format(remaining) + " to lock", remaining > 0 ? hint : "", true,
                     reminder, remaining <= TimerSession.WARNING_MS);
         } else overlay.hide();
         showCountdown(now, remaining, true, Countdown.SESSION_CUTOFF);
@@ -930,6 +934,9 @@ public final class TimerService extends AccessibilityService {
         }
         boolean newWarning = reentryGrace || (limit.warningLevel() > 0 && (previous == null || previous.window != limit.window
                 || previous.warningLevel() < limit.warningLevel()));
+        // Free videos keep going past the daily limit, but not past bedtime.
+        boolean locksNow = limit.grace && limit.remaining == 0 && !reentryGrace;
+        String hint = bedtime ? "" : switchHint();
         if (newWarning) {
             limitWarnings.put(limit.kind, limit);
             long minutes = (limit.remaining + TimerSession.MINUTE_MS - 1) / TimerSession.MINUTE_MS;
@@ -945,7 +952,8 @@ public final class TimerService extends AccessibilityService {
                     : limit.remaining <= TimerSession.WARNING_MS ? " Buffer time. The phone will lock in ten seconds."
                     : " Buffer time. The phone will lock in " + duration + " if you keep playing or watching.");
             if (preferences.spoken()) spoken.prepare();
-            postReminder(reminder, ReminderKind.forLimit(limit.grace, limit.remaining, limit.warningStage()));
+            postReminder(reminder, ReminderKind.forLimit(limit.grace, limit.remaining, limit.warningStage()),
+                    bedtime || !locksNow ? hint : FreeLanguage.afterLockHint(freeLanguagesNow()));
         }
 
         if (limit.grace && limit.remaining == 0 && cutoffRetryAt < 0) cutoffRetryAt = now + TimerSession.WARNING_MS;
@@ -955,7 +963,7 @@ public final class TimerService extends AccessibilityService {
             String title = limit.grace ? name + (limit.buffer > 0 ? " buffer" : "")
                     + (displayed > 0 ? " · " + TimerSession.format(displayed) + " to lock" : " · locking")
                     : bedtime ? "Bedtime in " + TimerSession.format(displayed) : "Daily limit · " + TimerSession.format(displayed) + " left";
-            overlay.show(title, limit.grace, newWarning, limit.grace && displayed <= TimerSession.WARNING_MS);
+            overlay.show(title, displayed > 0 ? overlayHint(now, limit.grace, hint) : "", limit.grace, newWarning, limit.grace && displayed <= TimerSession.WARNING_MS);
         } else overlay.hide();
         showCountdown(now, displayed, limit.grace, kind);
         if (limit.grace && displayed == 0) {
@@ -965,8 +973,25 @@ public final class TimerService extends AccessibilityService {
         }
         schedulePoll(interactive, displayed > 0 ? displayed : -1);
     }
-    private void postReminder(String reminder, ReminderKind kind) {
-        log("Warning shown: " + reminder);
+
+    /** The free languages a video would be recognised in right now; empty while the feature is off. */
+    private Set<String> freeLanguagesNow() {
+        if (!preferences.freeLanguagesEnabled() || preferences.freeLanguageApps().isEmpty()) return Collections.emptySet();
+        return FreeLanguage.detectable(preferences.freeLanguageCodes(),
+                FreeLanguageAccessibilityService.connected() != null, MediaNotificationListener.hasAccess(this));
+    }
+
+    private String switchHint() { return FreeLanguage.switchHint(freeLanguagesNow()); }
+
+    /** The countdown carries the hint while a warning shows and all through the buffer. */
+    private String overlayHint(long now, boolean buffer, String hint) {
+        return buffer || now < hintUntil ? hint : "";
+    }
+
+    private void postReminder(String warning, ReminderKind kind, String hint) {
+        log("Warning shown: " + warning);
+        hintUntil = SystemClock.elapsedRealtime() + TimerSession.WARNING_MS;
+        String reminder = hint.isEmpty() ? warning : warning + " " + hint;
         // As on Windows, a spoken reminder replaces the chime; if speech is
         // unavailable the alert-sound setting decides whether it chimes.
         boolean said = preferences.spoken() && spoken.speak(reminder);

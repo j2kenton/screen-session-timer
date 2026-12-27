@@ -69,6 +69,24 @@ internal static class OverlayUiTest
                 overlay.Pulse();
                 Check(!minimize.Enabled && close.Enabled, "Final countdown keeps minimize disabled and leaves parent close available.");
                 Save(overlay, args[1]);
+                var usual = overlay.Size;
+                overlay.Display(IntPtr.Zero, "Buffer time", "The computer will sleep in 10 minutes\n"
+                    + "To keep watching, switch to a video in Hebrew or Spanish.", true);
+                var detail = overlay.Controls.OfType<Label>().Single(label => label.Text.Contains("Hebrew"));
+                Check(overlay.Height > usual.Height && overlay.Width == usual.Width
+                      && detail.Bottom <= buttons["Move overlay down"].Top
+                      && buttons["Move overlay down"].Bottom == overlay.ClientSize.Height
+                      && buttons["Move overlay left"].Height == overlay.ClientSize.Height,
+                    "A longer warning must make the countdown taller, with its arrows still around it.");
+                Check(detail.Height >= detail.GetPreferredSize(new Size(detail.Width, 0)).Height,
+                    "The names of the free languages must not be cut off.");
+                Check(overlay.Location == OverlayPosition.Anchor(OverlayCorner.BottomLeft, area, overlay.Size),
+                    "A taller countdown must stay in its corner.");
+                Save(overlay, Path.Combine(args[2], "overlay-free-language.png"));
+                overlay.Display(IntPtr.Zero, "Roblox  36:52", "In experience", false);
+                Check(overlay.Size == usual
+                      && overlay.Location == OverlayPosition.Anchor(OverlayCorner.BottomLeft, area, usual),
+                    "The countdown must return to its usual size.");
             }
             TestTimingDialogs(args[2]);
             TestTrackingDisable(args[2]);

@@ -148,4 +148,21 @@ public final class FreeLanguageTest {
         assertNull(FreeLanguage.verdict(YOUTUBE, Collections.singletonList(captions),
                 FreeLanguage.TEXT_SIGNAL_MS + 1, true, HEBREW, APPS));
     }
+
+    @Test public void warningsNameTheFreeLanguagesToSwitchTo() {
+        assertEquals("To keep watching, switch to a video in Hebrew.", FreeLanguage.switchHint(HEBREW));
+        assertEquals("To keep watching, switch to a video in Spanish, French or Hebrew.",
+                FreeLanguage.switchHint(FreeLanguage.parseCodes("fr,he,es")));
+        assertEquals("After that, you can still watch videos in Hebrew.", FreeLanguage.afterLockHint(HEBREW));
+        assertEquals("", FreeLanguage.switchHint(Collections.emptySet()));
+        assertEquals("", FreeLanguage.afterLockHint(Collections.emptySet()));
+    }
+
+    @Test public void warningsLeaveOutLanguagesThatCannotBeDetected() {
+        Set<String> codes = FreeLanguage.parseCodes("he,es");
+        assertEquals(codes, FreeLanguage.detectable(codes, true, false));
+        // Spanish is only told from captions, which needs the reader.
+        assertEquals(HEBREW, FreeLanguage.detectable(codes, false, true));
+        assertEquals(Collections.emptySet(), FreeLanguage.detectable(codes, false, false));
+    }
 }

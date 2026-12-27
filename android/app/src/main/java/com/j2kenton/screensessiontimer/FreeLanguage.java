@@ -60,8 +60,7 @@ final class FreeLanguage {
         }
 
         String reason() {
-            String name = new Locale(language).getDisplayLanguage(Locale.ENGLISH);
-            if (name == null || name.isEmpty()) name = language;
+            String name = languageName(language);
             switch (source) {
                 case CAPTIONS: return name + " captions detected";
                 case ON_SCREEN_TEXT: return name + " on-screen text detected";
@@ -252,6 +251,46 @@ final class FreeLanguage {
             if (codes.contains(signal.language)) return new Verdict(app, signal.language, source);
         }
         return null;
+    }
+
+    private static String languageName(String code) {
+        String name = new Locale(code).getDisplayLanguage(Locale.ENGLISH);
+        return name == null || name.isEmpty() ? code : name;
+    }
+
+    /**
+     * The chosen languages that can be detected with the access the parent
+     * has given: Latin-script ones are only recognised from captions, which
+     * needs the reader. Naming any other would promise time that runs out.
+     */
+    static Set<String> detectable(Set<String> codes, boolean reader, boolean titles) {
+        Set<String> found = new TreeSet<>();
+        for (String code : codes)
+            if (reader || (titles && !CAPTION_WORDS.containsKey(code))) found.add(code);
+        return found;
+    }
+
+    /**
+     * The ending for a warning that time is running out: free videos do not
+     * use the session or daily limit, so switching keeps the phone unlocked.
+     * Bedtime and a parent's stop apply to free videos too, so their
+     * warnings never carry it.
+     */
+    static String switchHint(Set<String> codes) {
+        return codes.isEmpty() ? "" : "To keep watching, switch to a video in " + either(codes) + ".";
+    }
+
+    /** The same, for a warning that comes too late to switch before the phone locks. */
+    static String afterLockHint(Set<String> codes) {
+        return codes.isEmpty() ? "" : "After that, you can still watch videos in " + either(codes) + ".";
+    }
+
+    /** "Hebrew", "Hebrew or Spanish", "Spanish, French or Hebrew". */
+    private static String either(Set<String> codes) {
+        List<String> names = new ArrayList<>();
+        for (String code : new TreeSet<>(codes)) names.add(languageName(code));
+        String last = names.remove(names.size() - 1);
+        return names.isEmpty() ? last : String.join(", ", names) + " or " + last;
     }
 
     /** Display names for codes, in code order: "Hebrew (he), Spanish (es)". */
