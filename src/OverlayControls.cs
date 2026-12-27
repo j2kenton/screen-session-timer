@@ -120,6 +120,7 @@ internal static class OverlayPosition
 internal sealed class TimerOverlay : Form
 {
     private const int Edge = 19;
+    private const int DetailHeight = 32;
     private const double SlideSeconds = 0.18;
     private const double PulseSeconds = 0.42;
     private static readonly Color Surface = Color.FromArgb(25, 30, 39);
@@ -133,6 +134,7 @@ internal sealed class TimerOverlay : Form
     private OverlayCorner corner;
     private Rectangle workArea;
     private Rectangle pulseArea;
+    private readonly int twoLines;
     private Point slideFrom, target;
     private double slideStart = -1, pulseStart = -1;
 
@@ -168,10 +170,13 @@ internal sealed class TimerOverlay : Form
             Bounds = new Rectangle(30, 25, 180, 25), Font = new Font("Segoe UI", 12, FontStyle.Bold), ForeColor = Color.White
         };
         detail = new Label {
-            Bounds = new Rectangle(30, 54, 265, 32), Font = new Font("Segoe UI", 10), ForeColor = Color.FromArgb(211, 219, 231)
+            Bounds = new Rectangle(30, 54, 265, DetailHeight), Font = new Font("Segoe UI", 10), ForeColor = Color.FromArgb(211, 219, 231)
         };
         Controls.Add(title);
         Controls.Add(detail);
+        detail.Text = "A\nA";
+        twoLines = detail.GetPreferredSize(new Size(detail.Width, 0)).Height;
+        detail.Text = "";
         // Clicking the countdown (not the arrows or window buttons, which
         // are separate controls) opens the parent control panel. The
         // overlay never takes activation, so this cannot steal the game's
@@ -251,17 +256,36 @@ internal sealed class TimerOverlay : Form
     public void Display(IntPtr window, string heading, string text, bool alert, bool canHide = true)
     {
         var area = (window == IntPtr.Zero ? Screen.PrimaryScreen : Screen.FromHandle(window)).WorkingArea;
+        detail.Text = text;
+        bool resized = FitText();
         Point anchor = OverlayPosition.Anchor(corner, area, Size);
-        if (!Visible || area != workArea)
+        if (!Visible || area != workArea || resized)
         {
             workArea = area;
             MoveTo(anchor, false);
         }
         title.Text = heading;
-        detail.Text = text;
         title.ForeColor = alert ? Accent : Color.White;
         minimize.Enabled = canHide;
         if (!Visible) Show();
+    }
+
+    // The countdown has room for two lines. A longer message, such as a
+    // warning that also names the free languages, makes it taller while it shows.
+    private bool FitText()
+    {
+        int needed = detail.GetPreferredSize(new Size(detail.Width, 0)).Height;
+        int height = needed <= twoLines ? DetailHeight : needed + 4;
+        int change = height - detail.Height;
+        if (change == 0) return false;
+        detail.Height = height;
+        ClientSize = new Size(ClientSize.Width, ClientSize.Height + change);
+        arrows[Direction.Left].Height += change;
+        arrows[Direction.Right].Height += change;
+        arrows[Direction.Down].Top += change;
+        pulseArea.Height += change;
+        Invalidate();
+        return true;
     }
 
     public void Pulse()

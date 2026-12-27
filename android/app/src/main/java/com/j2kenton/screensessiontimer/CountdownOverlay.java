@@ -12,6 +12,9 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.RelativeSizeSpan;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -57,15 +60,21 @@ final class CountdownOverlay {
         swipeThreshold = Math.max(touchSlop, dp(14));
     }
 
-    void show(String text, boolean overdue, boolean newWarning, boolean finalWarning) {
+    /** The hint, when there is one, goes in smaller text under the countdown. */
+    void show(String countdown, String hint, boolean overdue, boolean newWarning, boolean finalWarning) {
         this.finalWarning = finalWarning;
         if (newWarning || finalWarning) restore();
         if (isSnoozed(SystemClock.elapsedRealtime())) return;
         if (label == null && SystemClock.elapsedRealtime() < nextAttachAt) return;
         if (label == null && !attach()) return;
+        String text = hint.isEmpty() ? countdown : countdown + "\n" + hint;
         if (!text.contentEquals(label.getText())) {
-            label.setText(text);
-            label.setContentDescription(text + ". Tap for parent controls. Accessibility actions can move or hide it.");
+            SpannableString styled = new SpannableString(text);
+            if (!hint.isEmpty()) styled.setSpan(new RelativeSizeSpan(0.85f), countdown.length(), text.length(),
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            label.setText(styled);
+            label.setContentDescription((hint.isEmpty() ? countdown : countdown + ". " + hint.replaceAll("\\.$", ""))
+                    + ". Tap for parent controls. Accessibility actions can move or hide it.");
         }
         background.setColor(overdue ? Color.rgb(100, 52, 25) : Color.rgb(19, 52, 50));
     }
@@ -81,6 +90,7 @@ final class CountdownOverlay {
     private boolean attach() {
         TextView view = new TextView(context);
         view.setTextSize(16);
+        view.setMaxWidth(dp(260));
         view.setTextColor(Color.WHITE);
         view.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         view.setPadding(dp(12), dp(7), dp(12), dp(7));

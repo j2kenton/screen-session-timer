@@ -1044,6 +1044,7 @@ internal sealed class TimerApp : ApplicationContext
     private string freeChromeSite = "";
     private readonly string freeLanguagesPath;
     private FreeLanguages freeLanguages;
+    private double limitHintUntil;
     // True while the parent control panel is open: the PIN is asked once,
     // when the panel opens, and not again until it is closed.
     private bool adminSession;
@@ -3281,6 +3282,7 @@ internal sealed class TimerApp : ApplicationContext
                 : session.TimeUp && (state == PlayerState.Playing || session.Finished) ? "Time’s up"
                 : (chromePlaying ? ChromePlayback.DisplayName(site)
                     : state != PlayerState.Playing && lastActivityWasChrome ? "Session" : "Roblox") + "  " + FormatClock(session.SecondsRemaining);
+            if (alert || overdue) message = FreeLanguages.Show(message, freeLanguages.SwitchHint());
             overlay.Display(window, heading, message, alert || overdue, !critical);
             if (session.Alert != Reminder.None || (overdue && now >= nextOverduePulse))
             {
@@ -3291,9 +3293,9 @@ internal sealed class TimerApp : ApplicationContext
 
         if (session.Alert != Reminder.None)
         {
-            bool spoken = preferences.SpeakReminders && SpeakReminder(session.Alert == Reminder.FinalCountdown
-                ? "The computer will go to sleep in a few seconds."
-                : session.Message);
+            bool spoken = preferences.SpeakReminders && SpeakReminder(FreeLanguages.Say(
+                session.Alert == Reminder.FinalCountdown ? "The computer will go to sleep in a few seconds."
+                    : session.Message, freeLanguages.SwitchHint()));
             if (!spoken) sounds.Alert(preferences.Sounds, session.Alert);
             Log("Warning shown: " + session.Alert + (spoken ? " with speech" : TimerSounds.ShouldPlay(preferences.Sounds, session.Alert) ? " with sound" : ""));
         }
@@ -3317,7 +3319,7 @@ internal sealed class TimerApp : ApplicationContext
         if (sessionCutoff.SleepFailed)
             message = preview && !realSleepTest ? "Test complete · Sleep simulated"
                 : test ? "Sleep failed. Parent: stop the test from the tray to restore the previous turn"
-                : "Sleep failed. Parent: Start new turn";
+                : FreeLanguages.Show("Sleep failed. Parent: Start new turn", force ? "" : freeLanguages.SwitchHint());
         // Hiding the countdown permanently hides this too, but the sleep
         // below still happens. A parent's remote stop is not the countdown,
         // so its short notice still shows.
@@ -3398,8 +3400,13 @@ internal sealed class TimerApp : ApplicationContext
         int stage = limit.WarningStage;
         bool warn = limit.WarningLevel > 0 && (!limitWarnings.TryGetValue(limit.Kind, out previous)
             || previous.Window != limit.Window || previous.WarningLevel < limit.WarningLevel);
+        // Free videos keep going past the daily limit, but not past bedtime.
+        string hint = bedtimeLimit ? ""
+            : limit.Grace && limit.Remaining == 0 ? freeLanguages.AfterSleepHint() : freeLanguages.SwitchHint();
+        if (warn) limitHintUntil = now + 10;
         if (preferences.ShowCountdown && visibility.Show(now, warn || critical, warn || critical))
         {
+            if (limit.Grace || now < limitHintUntil) message = FreeLanguages.Show(message, hint);
             overlay.Display(window, heading, message, warn || limit.Grace, !critical);
             if (warn || (limit.Grace && now >= nextOverduePulse))
             {
@@ -3427,7 +3434,7 @@ internal sealed class TimerApp : ApplicationContext
                 : !limit.Grace ? Reminder.OneMinuteLeft
                 : stage == 3 ? Reminder.TimeUp : stage == 4 ? Reminder.FiveMinutesOver
                 : stage == 5 ? Reminder.OneMinuteLeft : Reminder.FinalCountdown;
-            if (!preferences.SpeakReminders || !SpeakReminder(warning)) sounds.Alert(preferences.Sounds, sound);
+            if (!preferences.SpeakReminders || !SpeakReminder(FreeLanguages.Say(warning, hint))) sounds.Alert(preferences.Sounds, sound);
             Log(warning);
         }
         if (limit.Grace && limit.Remaining == 0 && now >= cutoffRetryAt && !editingTime)
@@ -3604,6 +3611,17 @@ internal static class Program
         var freeVideo = new ChromePlaybackState { Free = "youtube", FreeLanguage = "he" };
         Assert(TimerApp.BedtimeApplies(false, freeVideo, false), "Bedtime still applies to a free-language video");
         Assert(!TimerApp.BedtimeApplies(false, freeVideo, true), "A locked screen stops bedtime tracking");
+        string oneLanguage = new FreeLanguages(true, new List<string> { "he" }).SwitchHint();
+        Assert(oneLanguage == "To keep watching, switch to a video in Hebrew.", "Name the free language: " + oneLanguage);
+        var twoLanguages = new FreeLanguages(true, new List<string> { "he", "es" });
+        Assert(twoLanguages.SwitchHint().EndsWith(" in Hebrew or Spanish.")
+            && twoLanguages.AfterSleepHint() == "After that, you can still watch videos in Hebrew or Spanish.",
+            "Name every free language");
+        Assert(new FreeLanguages(false, new List<string> { "he" }).SwitchHint() == ""
+            && new FreeLanguages(true, null).AfterSleepHint() == "", "No hint while free languages are off or none is chosen");
+        Assert(FreeLanguages.Say("Time to stop", oneLanguage) == "Time to stop. " + oneLanguage
+            && FreeLanguages.Say("Buffer time.", oneLanguage) == "Buffer time. " + oneLanguage
+            && FreeLanguages.Say("Buffer time.", "") == "Buffer time.", "A spoken hint is its own sentence");
         Assert(!TimerApp.BedtimeApplies(false, new ChromePlaybackState(), false), "Nothing playing, no bedtime");
         Assert(TimerApp.BedtimeApplies(true, new ChromePlaybackState(), false), "Counted activity keeps bedtime");
         Assert(TimerApp.CountsForDayLimits(PlayerState.Unknown) && TimerApp.CountsForDayLimits(PlayerState.Playing)
