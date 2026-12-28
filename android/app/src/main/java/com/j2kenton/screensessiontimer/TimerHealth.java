@@ -28,7 +28,7 @@ final class TimerHealth {
     }
 
     /**
-     * Free-language setup is only checked while a parent has free languages
+     * Bonus-language setup is only checked while a parent has bonus languages
      * on: missing reader/notification access then means videos count as
      * usual, which a parent should be able to see rather than wonder about.
      */

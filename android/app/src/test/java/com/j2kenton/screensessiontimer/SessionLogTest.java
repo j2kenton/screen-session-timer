@@ -123,12 +123,16 @@ public final class SessionLogTest {
         assertTrue(shown.contains("YouTube 30 min"));
     }
 
-    @Test public void freeLanguageIsSeparateFromCounted() {
+    @Test public void bonusLanguagesAreSeparateFromCounted() {
         String shown = SessionLog.renderSessions(
                 "2026-12-24 15:00:00 Free-language playback not counting: YouTube (he)\n"
-                        + "2026-12-24 15:20:00 Free-language playback stopped\n", NOW);
-        assertTrue(shown.contains("YouTube  15:00–15:20  ·  20 min  ·  free language, not counting"));
-        assertTrue(shown.contains("free language 20 min"));
+                        + "2026-12-24 15:20:00 Free-language playback stopped\n"
+                        + "2026-12-24 15:30:00 Bonus-language playback: YouTube (Spanish captions detected)\n"
+                        + "2026-12-24 15:40:00 Bonus-language playback: YouTube (Hebrew title detected)\n"
+                        + "2026-12-24 15:50:00 Bonus-language playback stopped\n", NOW);
+        assertTrue(shown.contains("YouTube  15:00–15:20  ·  20 min  ·  Hebrew"));
+        assertTrue(shown.contains("YouTube  15:30–15:40  ·  10 min  ·  Spanish"));
+        assertTrue(shown.contains("Counted 0 min · Hebrew 30 min · Spanish 10 min"));
     }
 
     @Test public void briefInterruptionMergesAndBufferIsShown() {

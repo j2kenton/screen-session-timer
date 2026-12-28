@@ -32,23 +32,27 @@ internal static class ChromeBridgeTest
             Assert(ChromePlayback.Read(folder, DateTime.UtcNow) == "", "Expire an abandoned heartbeat");
             Send(file, "{\"site\":\"\"}");
             Assert(!File.Exists(file), "Clear paused playback");
-            var free = new HashSet<string> { "he" };
+            var bonus = new HashSet<string> { "he", "es" };
             Send(file, "{\"site\":\"youtube\",\"entries\":[{\"site\":\"youtube\",\"language\":\"he-IL\"}]}");
-            var state = ChromePlayback.Read(folder, DateTime.UtcNow, free);
-            Assert(state.Counted == "" && state.Free == "youtube" && state.FreeLanguage == "he",
-                "Free-language playback does not count");
+            var state = ChromePlayback.Read(folder, DateTime.UtcNow, bonus);
+            Assert(state.Counted == "" && state.Bonus.Count == 1 && state.Bonus["he"] == "youtube",
+                "Bonus-language playback is reported with its language");
+            Send(file, "{\"entries\":[{\"site\":\"youtube\",\"language\":\"he\"},{\"site\":\"netflix\",\"language\":\"es\"}]}");
+            state = ChromePlayback.Read(folder, DateTime.UtcNow, bonus);
+            Assert(state.Counted == "" && state.Bonus["he"] == "youtube" && state.Bonus["es"] == "netflix",
+                "Two bonus languages playing at once are both reported");
             Assert(ChromePlayback.Read(folder, DateTime.UtcNow, null).Counted == "youtube",
-                "Same playback counts while free languages are off");
+                "Same playback counts while bonus languages are off");
             Send(file, "{\"entries\":[{\"site\":\"youtube\",\"language\":\"he\"},{\"site\":\"netflix\",\"language\":\"\"}]}");
-            Assert(ChromePlayback.Read(folder, DateTime.UtcNow, free).Counted == "netflix",
-                "A counted video wins over a free-language one");
+            Assert(ChromePlayback.Read(folder, DateTime.UtcNow, bonus).Counted == "netflix",
+                "A counted video wins over a bonus-language one");
             Send(file, "{\"entries\":[{\"site\":\"disney-plus\",\"language\":\"he\"}]}");
-            state = ChromePlayback.Read(folder, DateTime.UtcNow, free);
-            Assert(state.Counted == "" && state.Free == "disney-plus"
+            state = ChromePlayback.Read(folder, DateTime.UtcNow, bonus);
+            Assert(state.Counted == "" && state.Bonus["he"] == "disney-plus"
                 && ChromePlayback.DisplayName("disney-plus") == "Disney+",
-                "Free-language Disney+ playback does not count");
+                "Bonus-language Disney+ playback does not count");
             Send(file, "{\"site\":\"twitch\"}");
-            Assert(ChromePlayback.Read(folder, DateTime.UtcNow, free).Counted == "twitch"
+            Assert(ChromePlayback.Read(folder, DateTime.UtcNow, bonus).Counted == "twitch"
                 && ChromePlayback.DisplayName("prime-video") == "Prime Video"
                 && ChromePlayback.DisplayName("twitch") == "Twitch",
                 "Twitch and Prime Video are supported sites");
@@ -63,7 +67,7 @@ internal static class ChromeBridgeTest
             File.SetLastWriteTimeUtc(heartbeat, DateTime.UtcNow.AddHours(1));
             Assert(ChromePlayback.LastHeartbeat(folder, DateTime.UtcNow) == null,
                 "A heartbeat timestamp from the future is ignored");
-            Console.WriteLine("PASSED: native messaging, allowed sites, pause, playback and heartbeat expiry, and free languages.");
+            Console.WriteLine("PASSED: native messaging, allowed sites, pause, playback and heartbeat expiry, and bonus languages.");
             return 0;
         }
         catch (Exception error) { Console.Error.WriteLine(error); return 1; }

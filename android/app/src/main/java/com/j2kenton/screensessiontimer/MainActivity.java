@@ -33,6 +33,8 @@ import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
@@ -43,7 +45,9 @@ import java.util.Calendar;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 
 public class MainActivity extends Activity {
     public static final class OverlayControls extends MainActivity { }
@@ -234,9 +238,10 @@ public class MainActivity extends Activity {
         else if (!connected) message = "Enable Screen Session Timer in Accessibility settings to allow screen lock.";
         else if (!watchLimit) message = preferences.dailyEnabled() ? "Daily limit is on."
                 : preferences.bedtime().enabled ? "Bedtime schedule is on." : "Bedtime schedule is off.";
-        else if (overdue && !service.sessionExpired()) message = "Buffer time. Countdown to screen lock.";
+        else if (overdue && !service.sessionExpired() && !service.bonusLanguagePlaying()) message = "Buffer time. Countdown to screen lock.";
         else message = service.status();
-        setText(status, message);
+        String languages = connected ? service.languageLines() : "";
+        setText(status, languages.isEmpty() ? message : message + "\n" + languages);
         mirrorParentStatus();
     }
 
@@ -423,7 +428,7 @@ public class MainActivity extends Activity {
                         + " minutes away from tracked apps starts a fresh turn.");
                 sectionHeading(form, "What counts");
                 parentItem(form, shown, "Tracked apps", this::chooseApps);
-                parentItem(form, shown, "Free languages", this::showFreeLanguages);
+                parentItem(form, shown, "Bonus languages", this::showFreeLanguages);
                 break;
             case "Alerts & countdown": {
                 parentItem(form, shown, "Alert sounds: " + preferences.alertSounds().label, this::chooseAlertSounds);
@@ -682,8 +687,8 @@ public class MainActivity extends Activity {
             case USAGE_ACCESS_OFF: return "usage access is off";
             case ACCESSIBILITY_OFF: return "the accessibility service is off";
             case NOTIFICATIONS_OFF: return "timer notifications are off";
-            case FREE_LANGUAGE_READER_OFF: return "the free-language reader is off";
-            case FREE_LANGUAGE_NOTIFICATION_ACCESS_OFF: return "notification access for free languages is off";
+            case FREE_LANGUAGE_READER_OFF: return "the bonus-language reader is off";
+            case FREE_LANGUAGE_NOTIFICATION_ACCESS_OFF: return "notification access for bonus languages is off";
             default: return "the timer last stopped without a clean shutdown";
         }
     }
@@ -730,16 +735,16 @@ public class MainActivity extends Activity {
                             + "notifications on the main screen and allow them.");
                     break;
                 case FREE_LANGUAGE_READER_OFF:
-                    message.append("\u2022 Free languages are on, but the free-language reader service "
+                    message.append("\u2022 Bonus languages are on, but the bonus-language reader service "
                             + "is off, so videos count as usual. Fix: Parent controls \u2192 Limits "
-                            + "\u2192 Free languages \u2192 Open accessibility settings, select "
-                            + "\u201cScreen Session Timer free languages\u201d, and turn it on.");
+                            + "\u2192 Bonus languages \u2192 Open accessibility settings, select "
+                            + "\u201cScreen Session Timer bonus languages\u201d, and turn it on.");
                     break;
                 case FREE_LANGUAGE_NOTIFICATION_ACCESS_OFF:
-                    message.append("\u2022 Free languages are on, but notification access is off, so "
+                    message.append("\u2022 Bonus languages are on, but notification access is off, so "
                             + "playing titles cannot be checked (captions still can). Fix: Parent "
-                            + "controls \u2192 Limits \u2192 Free languages \u2192 Open notification "
-                            + "access settings, and allow Screen Session Timer free languages.");
+                            + "controls \u2192 Limits \u2192 Bonus languages \u2192 Open notification "
+                            + "access settings, and allow Screen Session Timer bonus languages.");
                     break;
                 default:
                     message.append("\u2022 The timer service is not running and last stopped without a "
@@ -1407,31 +1412,47 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * Free languages on this device: off by default. Detection is inference
+     * Bonus languages on this device: off by default. Detection is inference
      * from visible captions and the playing title, in the
-     * apps chosen here only; unknown counts, bedtime still applies.
+     * apps chosen here only; unknown is premium, bedtime still applies.
      */
     private void showFreeLanguages() {
         if (!requireScreenLock()) return;
         LinearLayout form = settingsForm();
         boolean[] enabled = {preferences.freeLanguagesEnabled()};
-        Set<String> codes = new HashSet<>(preferences.freeLanguageCodes());
+        Map<String, Integer> languages = new TreeMap<>(preferences.languageLimits());
         Set<String> apps = new HashSet<>(preferences.freeLanguageApps());
         Switch toggle = new Switch(this);
-        toggle.setText("Enable free languages on this device");
+        toggle.setText("Enable bonus languages on this device");
         toggle.setMinHeight(dp(48));
         toggle.setChecked(enabled[0]);
         toggle.setOnCheckedChangeListener((view, checked) -> enabled[0] = checked);
         add(form, toggle, 4);
-        addNote(form, "Videos detected in a chosen language do not count against the session "
-                + "or daily limit. Bedtime still applies, games always count, and anything "
-                + "whose language cannot be told counts as usual.");
+        addNote(form, "Each language you add has its own time, or no limit. Games and videos in "
+                + "every other language are premium: they share the session and daily limits. "
+                + "Bedtime applies to everything, and a video whose language cannot be told is premium.");
+        sectionHeading(form, "Your bonus languages");
         TextView languagesSummary = addText(form, "", 15, muted, false);
-        Runnable refreshLanguages = () -> languagesSummary.setText(codes.isEmpty()
-                ? "Languages: none chosen yet"
-                : "Languages: " + FreeLanguage.describeCodes(codes));
-        refreshLanguages.run();
-        button(form, "Choose languages", 8, view -> chooseFreeLanguages(codes, refreshLanguages));
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        add(form, rows, 8);
+        Runnable[] refreshLanguages = new Runnable[1];
+        refreshLanguages[0] = () -> {
+            rows.removeAllViews();
+            languagesSummary.setText(languages.isEmpty() ? "None chosen yet." : "Tap a language to set its time. "
+                    + (preferences.watchLimit() ? "A new turn or a five-minute break gives the time back, "
+                            + "until the daily limit is used up." : "The time comes back at midnight."));
+            for (Map.Entry<String, Integer> language : languages.entrySet()) {
+                String name = FreeLanguage.languageName(language.getKey());
+                String time = languageTimeLabel(language.getValue());
+                rows.addView(hairline(), new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
+                add(rows, panelRow(0, name, time, name + ", " + time,
+                        () -> editLanguageTime(language.getKey(), languages, refreshLanguages[0])), 0);
+            }
+        };
+        refreshLanguages[0].run();
+        button(form, "Choose languages", 8, view -> chooseFreeLanguages(languages, refreshLanguages[0]));
         addNote(form, "Spanish, French, German, Portuguese, Italian and Dutch are recognised only "
                 + "while captions are showing. The others are also recognised from the video\u2019s title.");
         TextView appsSummary = addText(form, "", 15, muted, false);
@@ -1440,21 +1461,21 @@ public class MainActivity extends Activity {
         button(form, "Choose apps", 8, view -> chooseFreeApps(apps, refreshApps));
         sectionHeading(form, "Setup");
         addNote(form, "Two one-time Android settings let the timer tell the language. "
-                + "The free-language reader looks at visible captions and titles only inside "
+                + "The bonus-language reader looks at visible captions and titles only inside "
                 + "the apps chosen above, never password fields or other apps; the text is "
                 + "checked on this device and discarded, and only the verdict (for example "
                 + "\u201cHebrew captions detected\u201d) reaches the usage log. Notification access "
                 + "lets it see the playing video\u2019s title; notifications themselves are never read. "
-                + "Without either, videos simply count as usual.");
+                + "Without either, every video is premium.");
         // Kept current by render(), so it is right on return from Settings.
         freeLanguageSetup = addText(form, freeLanguageSetupStatus(), 15, ink, true);
         button(form, "Open accessibility settings", 8,
                 view -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
         button(form, "Open notification access settings", 8,
                 view -> startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
-        AlertDialog dialog = settingsDialog("Free languages", form, "Save");
+        AlertDialog dialog = settingsDialog("Bonus languages", form, "Save");
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
-            if (enabled[0] && codes.isEmpty()) {
+            if (enabled[0] && languages.isEmpty()) {
                 languagesSummary.setText("Choose at least one language, such as Hebrew.");
                 return;
             }
@@ -1462,10 +1483,10 @@ public class MainActivity extends Activity {
                 appsSummary.setText("Choose at least one app.");
                 return;
             }
-            preferences.saveFreeLanguages(enabled[0], codes, apps);
+            preferences.saveFreeLanguages(enabled[0], languages, apps);
             UsageLog.append(this, enabled[0]
-                    ? "Parent enabled free languages: " + FreeLanguage.formatCodes(codes)
-                    : "Parent disabled free languages");
+                    ? "Parent set bonus languages: " + FreeLanguage.describe(languages)
+                    : "Parent turned bonus languages off");
             TimerService service = TimerService.connected();
             if (service != null) service.settingsChanged();
             render();
@@ -1492,15 +1513,55 @@ public class MainActivity extends Activity {
     }
 
     private String freeLanguageSetupStatus() {
-        return "Free-language reader: " + (FreeLanguageAccessibilityService.connected() != null ? "on" : "off")
+        return "Bonus-language reader: " + (FreeLanguageAccessibilityService.connected() != null ? "on" : "off")
                 + "\nNotification access: " + (MediaNotificationListener.hasAccess(this) ? "allowed" : "not allowed");
     }
 
-    private void chooseFreeLanguages(Set<String> codes, Runnable refresh) {
+    private String languageTimeLabel(int minutes) {
+        return minutes == 0 ? "Unlimited" : minutes + (minutes == 1 ? " minute" : " minutes")
+                + (preferences.watchLimit() ? " a turn" : " a day");
+    }
+
+    private void editLanguageTime(String code, Map<String, Integer> languages, Runnable refresh) {
+        LinearLayout form = settingsForm();
+        int saved = languages.get(code);
+        RadioGroup choice = new RadioGroup(this);
+        RadioButton unlimited = new RadioButton(this);
+        unlimited.setId(View.generateViewId());
+        unlimited.setText("Unlimited");
+        unlimited.setMinHeight(dp(48));
+        RadioButton limited = new RadioButton(this);
+        limited.setId(View.generateViewId());
+        limited.setText("Limited time");
+        limited.setMinHeight(dp(48));
+        choice.addView(unlimited);
+        choice.addView(limited);
+        choice.check(saved == 0 ? unlimited.getId() : limited.getId());
+        add(form, choice, 4);
+        EditText minutes = minutesField(form, preferences.watchLimit() ? "Minutes a turn" : "Minutes a day",
+                saved == 0 ? FreeLanguage.DEFAULT_MINUTES : saved);
+        minutes.setEnabled(saved != 0);
+        choice.setOnCheckedChangeListener((group, checked) -> minutes.setEnabled(checked == limited.getId()));
+        AlertDialog dialog = settingsDialog("Time for " + FreeLanguage.languageName(code), form, "Done", false);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            int value = limited.isChecked() ? readMinutes(minutes, 1) : 0;
+            if (value < 0) return;
+            languages.put(code, value);
+            refresh.run();
+            dialog.dismiss();
+        });
+    }
+
+    private void chooseFreeLanguages(Map<String, Integer> languages, Runnable refresh) {
         List<String> labels = new ArrayList<>();
         for (String code : FreeLanguage.OFFERED_CODES)
-            labels.add(new Locale(code).getDisplayLanguage(Locale.ENGLISH));
-        chooseSeveral("Choose languages", FreeLanguage.OFFERED_CODES, labels, codes, refresh);
+            labels.add(FreeLanguage.languageName(code));
+        Set<String> codes = new HashSet<>(languages.keySet());
+        chooseSeveral("Choose languages", FreeLanguage.OFFERED_CODES, labels, codes, () -> {
+            languages.keySet().retainAll(codes);
+            for (String code : codes) languages.putIfAbsent(code, 0);
+            refresh.run();
+        });
     }
 
     private void chooseFreeApps(Set<String> apps, Runnable refresh) {

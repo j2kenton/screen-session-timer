@@ -246,43 +246,110 @@ internal static class TimerSettingsDialog
         }
     }
 
-    public static FreeLanguages FreeLanguagesDialog(FreeLanguages current)
+    // One chosen language in the dialog, with its minutes (0 for unlimited).
+    internal sealed class LanguageRow
     {
-        using (var form = Create("Free languages",
-            "Videos in these languages do not count against the session or daily limit, but bedtime still applies. "
-            + "Start typing a language name or code, then choose a suggestion.", 80))
+        public readonly LanguageOption Option;
+        public int Minutes;
+        private readonly string period;
+
+        public LanguageRow(LanguageOption option, int minutes, string period)
         {
-            form.ClientSize = new Size(DialogWidth, 444);
-            var enabled = new CheckBox { Text = "Enable free languages", Checked = current.Enabled,
+            Option = option;
+            Minutes = minutes;
+            this.period = period;
+        }
+
+        public string Name { get { return Option.EnglishName == "" ? Option.Code : Option.EnglishName; } }
+
+        public override string ToString()
+        {
+            return Name + ": " + (Minutes == 0 ? "unlimited"
+                : Minutes + (Minutes == 1 ? " minute " : " minutes ") + period);
+        }
+    }
+
+    // perTurn is false while the session limit is off: there are no turns then,
+    // so a language's time is for the day.
+    public static FreeLanguages FreeLanguagesDialog(FreeLanguages current, bool perTurn = true)
+    {
+        using (var form = Create("Bonus languages",
+            "Each language you add has its own time, or no limit. Games and videos in every other language "
+            + "are premium: they share the session and daily limits. Bedtime applies to everything.", 80))
+        {
+            string period = perTurn ? "a turn" : "a day";
+            form.ClientSize = new Size(DialogWidth, 536);
+            var enabled = new CheckBox { Text = "Enable bonus languages", Checked = current.Enabled,
                 Left = 16, Top = 98, Width = ContentWidth, Height = 30 };
             form.Controls.Add(enabled);
 
-            form.Controls.Add(new Label { Text = "Selected languages", Left = 16, Top = 136, Width = ContentWidth, Height = 24 });
-            var selected = new ListBox { AccessibleName = "Selected free languages", Left = 16, Top = 160,
+            form.Controls.Add(new Label { Text = "Add a language: type its name or code", Left = 16, Top = 134, Width = ContentWidth, Height = 24 });
+            var picker = new ComboBox { AccessibleName = "Add a language: type a language name or code and choose a suggestion",
+                Left = 16, Top = 158, Width = 292, DropDownStyle = ComboBoxStyle.DropDown,
+                AutoCompleteMode = AutoCompleteMode.None, MaxDropDownItems = 12, IntegralHeight = false };
+            var add = new Button { Text = "Add", AccessibleName = "Add language",
+                Left = 316, Top = 157, Width = 88, Height = 30 };
+            form.Controls.AddRange(new Control[] { picker, add });
+
+            form.Controls.Add(new Label { Text = "Your bonus languages", Left = 16, Top = 198, Width = ContentWidth, Height = 24 });
+            var selected = new ListBox { AccessibleName = "Selected bonus languages", Left = 16, Top = 222,
                 Width = 292, Height = 92, IntegralHeight = false };
             // Codes saved by older versions show as their language; a code the
             // catalogue does not know is kept (and removable), not dropped.
-            foreach (string code in current.Codes) selected.Items.Add(LanguageCatalog.ForCode(code));
+            foreach (string code in current.Codes)
+                selected.Items.Add(new LanguageRow(LanguageCatalog.ForCode(code), current.Limit(code), period));
             var remove = new Button { Text = "Remove", AccessibleName = "Remove selected language",
-                Left = 316, Top = 160, Width = 88, Height = 34 };
+                Left = 316, Top = 222, Width = 88, Height = 34 };
             form.Controls.AddRange(new Control[] { selected, remove });
 
-            form.Controls.Add(new Label { Text = "Add a language", Left = 16, Top = 262, Width = ContentWidth, Height = 24 });
-            var picker = new ComboBox { AccessibleName = "Add a language: type a language name or code and choose a suggestion",
-                Left = 16, Top = 286, Width = 292, DropDownStyle = ComboBoxStyle.DropDown,
-                AutoCompleteMode = AutoCompleteMode.None, MaxDropDownItems = 12, IntegralHeight = false };
-            var add = new Button { Text = "Add", AccessibleName = "Add language",
-                Left = 316, Top = 285, Width = 88, Height = 30 };
-            form.Controls.AddRange(new Control[] { picker, add });
+            var timeLabel = new Label { Left = 16, Top = 324, Width = ContentWidth, Height = 24 };
+            var unlimited = new RadioButton { Text = "Unlimited", Left = 16, Top = 350, Width = 110, Height = 28 };
+            var limited = new RadioButton { Text = "Limited to", Left = 130, Top = 350, Width = 104, Height = 28 };
+            var minutes = new NumericUpDown { AccessibleName = "Minutes " + period, Left = 236, Top = 351, Width = 66,
+                Minimum = 1, Maximum = TimerDefaults.MaxMinutes, Value = FreeLanguages.DefaultMinutes };
+            var unit = new Label { Text = "minutes " + period, Left = 306, Top = 354, Width = 110, Height = 24 };
+            form.Controls.AddRange(new Control[] { timeLabel, unlimited, limited, minutes, unit });
 
-            var note = new Label { Left = 16, Top = 324, Width = ContentWidth, Height = 58,
-                Text = "Applies to Chrome videos where the language can be detected. "
-                    + "If the language is unknown, the video counts as usual." };
+            var note = new Label { Left = 16, Top = 390, Width = ContentWidth, Height = 78,
+                Text = (perTurn ? "A new turn or a five-minute break gives the time back, until the daily limit is used up. "
+                        : "The time comes back at midnight. ")
+                    + "Works for Chrome videos. A video whose language can\u2019t be detected counts as premium." };
             form.Controls.Add(note);
+
+            bool showingRow = false;
+            Action showRow = delegate {
+                var row = selected.SelectedItem as LanguageRow;
+                bool usable = enabled.Checked && row != null;
+                showingRow = true;
+                timeLabel.Text = row != null ? "Time for " + row.Name
+                    : selected.Items.Count == 0 ? "Time for each language" : "Choose a language above to set its time";
+                unlimited.Checked = row != null && row.Minutes == 0;
+                limited.Checked = row != null && row.Minutes > 0;
+                minutes.Value = row != null && row.Minutes > 0 ? row.Minutes : FreeLanguages.DefaultMinutes;
+                unlimited.Enabled = limited.Enabled = usable;
+                minutes.Enabled = usable && row.Minutes > 0;
+                remove.Enabled = usable;
+                showingRow = false;
+            };
+            Action saveRow = delegate {
+                var row = selected.SelectedItem as LanguageRow;
+                if (showingRow || row == null) return;
+                row.Minutes = limited.Checked ? (int)minutes.Value : 0;
+                minutes.Enabled = limited.Checked;
+                // Putting the item back is what makes the list show its new text.
+                int index = selected.SelectedIndex;
+                showingRow = true;
+                selected.Items[index] = row;
+                selected.SelectedIndex = index;
+                showingRow = false;
+            };
+            limited.CheckedChanged += delegate { saveRow(); };
+            minutes.ValueChanged += delegate { saveRow(); };
+            selected.SelectedIndexChanged += delegate { if (!showingRow) showRow(); };
 
             Func<List<string>> selectedCodes = delegate {
                 var codes = new List<string>();
-                foreach (LanguageOption option in selected.Items) codes.Add(option.Code);
+                foreach (LanguageRow row in selected.Items) codes.Add(row.Option.Code);
                 return codes;
             };
             bool updatingPicker = false;
@@ -319,7 +386,10 @@ internal static class TimerSettingsDialog
             };
             Action<LanguageOption> addLanguage = delegate(LanguageOption option) {
                 if (option == null) return;
-                if (!selectedCodes().Contains(option.Code)) selected.Items.Add(option);
+                int existing = selectedCodes().IndexOf(option.Code);
+                if (existing < 0) existing = selected.Items.Add(
+                    new LanguageRow(option, 0, period));
+                selected.SelectedIndex = existing;
                 updatingPicker = true;
                 picker.SelectedItem = null;
                 picker.Text = "";
@@ -381,24 +451,26 @@ internal static class TimerSettingsDialog
                 selected.Items.RemoveAt(index);
                 if (selected.Items.Count > 0)
                     selected.SelectedIndex = Math.Min(index, selected.Items.Count - 1);
+                showRow();
                 refreshSuggestions();
             };
             remove.Click += delegate { removeSelected(); };
             selected.KeyDown += delegate(object sender, KeyEventArgs e) {
                 if (e.KeyCode == Keys.Delete) { e.Handled = true; removeSelected(); }
             };
-            selected.SelectedIndexChanged += delegate { remove.Enabled = enabled.Checked && selected.SelectedIndex >= 0; };
 
             Action syncEnabled = delegate {
                 picker.Enabled = add.Enabled = selected.Enabled = enabled.Checked;
-                remove.Enabled = enabled.Checked && selected.SelectedIndex >= 0;
+                showRow();
             };
             enabled.CheckedChanged += delegate { syncEnabled(); };
+            if (selected.Items.Count > 0) selected.SelectedIndex = 0;
             syncEnabled();
             refreshSuggestions();
 
             FreeLanguages result = null;
             AddButtons(form, delegate {
+                saveRow(); // Minutes still being typed.
                 if (enabled.Checked && !addTyped()) return;
                 var codes = selectedCodes();
                 if (enabled.Checked && codes.Count == 0)
@@ -407,9 +479,11 @@ internal static class TimerSettingsDialog
                     picker.Focus();
                     return;
                 }
-                result = new FreeLanguages(enabled.Checked, codes);
+                var limits = new Dictionary<string, int>();
+                foreach (LanguageRow row in selected.Items) limits[row.Option.Code] = row.Minutes;
+                result = new FreeLanguages(enabled.Checked, codes, limits);
                 form.DialogResult = DialogResult.OK;
-            }, top: 390);
+            }, top: 482);
             form.ShowDialog();
             return result;
         }
@@ -788,7 +862,7 @@ internal sealed class LanguageOption
     }
 }
 
-// The languages a parent can pick as free, from the platform's own culture
+// The languages a parent can pick, from the platform's own culture
 // data so the repo carries no hand-maintained language table.
 internal static class LanguageCatalog
 {
@@ -892,15 +966,37 @@ internal static class LanguageCatalog
     }
 }
 
+// The parent's bonus languages: each has its own time, or no limit, apart from
+// the premium time (the session and daily limits) that every other language and
+// all games share. Called free languages before they could have a limit; the
+// saved file and the class keep that name.
 internal sealed class FreeLanguages
 {
+    // Where the minutes start once a parent chooses to limit a language. Until
+    // then every bonus language is unlimited.
+    public const int DefaultMinutes = 30;
     public readonly bool Enabled;
     public readonly List<string> Codes;
+    // Minutes by code. A language that is not here is unlimited, which is what
+    // every language chosen before limits existed was, and stays.
+    private readonly Dictionary<string, int> limits;
 
-    public FreeLanguages(bool enabled, List<string> codes)
+    public FreeLanguages(bool enabled, List<string> codes, IDictionary<string, int> limits = null)
     {
         Enabled = enabled;
         Codes = codes ?? new List<string>();
+        this.limits = new Dictionary<string, int>();
+        if (limits == null) return;
+        foreach (var limit in limits)
+            if (Codes.Contains(limit.Key) && limit.Value > 0)
+                this.limits[limit.Key] = Math.Min(TimerDefaults.MaxMinutes, limit.Value);
+    }
+
+    // Minutes, or 0 for no limit.
+    public int Limit(string code)
+    {
+        int minutes;
+        return limits.TryGetValue(code, out minutes) ? minutes : 0;
     }
 
     // The set the playback reader checks; empty while the feature is off.
@@ -909,36 +1005,45 @@ internal sealed class FreeLanguages
         return Enabled ? new HashSet<string>(Codes) : new HashSet<string>();
     }
 
-    // The ending for a warning that time is running out: free videos do not
-    // use the session or daily limit, so switching keeps the PC awake. Empty
-    // while the feature is off. Bedtime and a parent's stop apply to free
-    // videos too, so their warnings never carry it.
-    public string SwitchHint()
+    // The ending for a warning that premium time is running out. The caller
+    // passes the languages that still have time left. Bedtime and a parent's
+    // stop apply to every video, so their warnings never carry it.
+    public static string SwitchHint(ICollection<string> codes)
     {
-        string names = Names();
-        return names == "" ? "" : "To keep watching, switch to a video in " + names + ".";
+        return codes.Count == 0 ? "" : "To keep watching, switch to a video in " + Either(codes) + ".";
     }
 
     // The same, for a warning that comes too late to switch before the PC sleeps.
-    public string AfterSleepHint()
+    public static string AfterSleepHint(ICollection<string> codes)
     {
-        string names = Names();
-        return names == "" ? "" : "After that, you can still watch videos in " + names + ".";
+        return codes.Count == 0 ? "" : "After that, you can still watch videos in " + Either(codes) + ".";
     }
 
-    // "Hebrew", "Hebrew or Spanish", "Hebrew, Spanish or French".
-    private string Names()
+    public static string Name(string code)
     {
-        if (!Enabled || Codes.Count == 0) return "";
+        string name = LanguageCatalog.ForCode(code).EnglishName;
+        return name == "" ? code : name;
+    }
+
+    // "Hebrew", "Hebrew or Spanish", "Hebrew, Spanish or any premium language".
+    public static string Either(ICollection<string> codes, bool premium = false)
+    {
         var names = new List<string>();
-        foreach (string code in Codes)
-        {
-            string name = LanguageCatalog.ForCode(code).EnglishName;
-            names.Add(name == "" ? code : name);
-        }
+        foreach (string code in codes) names.Add(Name(code));
+        if (premium) names.Add("any premium language");
+        if (names.Count == 0) return "";
         string last = names[names.Count - 1];
         names.RemoveAt(names.Count - 1);
         return names.Count == 0 ? last : String.Join(", ", names.ToArray()) + " or " + last;
+    }
+
+    // "Hebrew 30 min, Spanish unlimited", for the panel and the usage log.
+    public string Describe()
+    {
+        var parts = new List<string>();
+        foreach (string code in Codes)
+            parts.Add(Name(code) + (Limit(code) == 0 ? " unlimited" : " " + Limit(code) + " min"));
+        return String.Join(", ", parts.ToArray());
     }
 
     // A hint as the next sentence of a spoken warning.
@@ -965,6 +1070,19 @@ internal sealed class FreeLanguages
         return codes;
     }
 
+    private static Dictionary<string, int> ParseLimits(string text)
+    {
+        var minutes = new Dictionary<string, int>();
+        foreach (string part in text.Split(','))
+        {
+            string[] fields = part.Split('=');
+            int value;
+            if (fields.Length == 2 && Int32.TryParse(fields[1], out value) && value > 0)
+                minutes[ChromePlayback.NormalizeLanguage(fields[0])] = value;
+        }
+        return minutes;
+    }
+
     public static FreeLanguages Load(string path)
     {
         try
@@ -974,18 +1092,22 @@ internal sealed class FreeLanguages
                 string[] lines = File.ReadAllLines(path);
                 bool enabled;
                 if (lines.Length >= 1 && Boolean.TryParse(lines[0], out enabled))
-                    return new FreeLanguages(enabled, Parse(lines.Length > 1 ? lines[1] : ""));
-                SettingsProblems.Report(path, "free languages are off");
+                    return new FreeLanguages(enabled, Parse(lines.Length > 1 ? lines[1] : ""),
+                        ParseLimits(lines.Length > 2 ? lines[2] : ""));
+                SettingsProblems.Report(path, "bonus languages are off");
             }
         }
-        catch (IOException) { SettingsProblems.Report(path, "free languages are off"); }
-        catch (UnauthorizedAccessException) { SettingsProblems.Report(path, "free languages are off"); }
+        catch (IOException) { SettingsProblems.Report(path, "bonus languages are off"); }
+        catch (UnauthorizedAccessException) { SettingsProblems.Report(path, "bonus languages are off"); }
         return new FreeLanguages(false, new List<string>());
     }
 
     public void Save(string path)
     {
+        // The limits have their own line, so an older version still reads the rest.
+        var minutes = new List<string>();
+        foreach (var limit in limits) minutes.Add(limit.Key + "=" + limit.Value.ToString(CultureInfo.InvariantCulture));
         if (path != null) DailyUsage.Write(path, new[] {
-            Enabled.ToString(), String.Join(",", Codes.ToArray()) });
+            Enabled.ToString(), String.Join(",", Codes.ToArray()), String.Join(",", minutes.ToArray()) });
     }
 }

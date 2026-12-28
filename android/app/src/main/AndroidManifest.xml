@@ -49,8 +49,8 @@
             <meta-data android:name="android.accessibilityservice" android:resource="@xml/timer_service" />
         </service>
 
-        <!-- Opt-in free-language reader: only enabled by a parent who turns
-             free languages on. Reads visible captions/titles in chosen apps
+        <!-- Opt-in bonus-language reader: only enabled by a parent who turns
+             bonus languages on. Reads visible captions/titles in chosen apps
              only; see FreeLanguageAccessibilityService. -->
         <service android:name=".FreeLanguageAccessibilityService" android:exported="true"
             android:label="@string/free_language_service_label"
@@ -62,7 +62,7 @@
                 android:resource="@xml/free_language_service" />
         </service>
 
-        <!-- Grants media-session (playing title) access for free languages.
+        <!-- Grants media-session (playing title) access for bonus languages.
              Never reads notifications; see MediaNotificationListener. -->
         <service android:name=".MediaNotificationListener" android:exported="true"
             android:label="@string/free_language_service_label"

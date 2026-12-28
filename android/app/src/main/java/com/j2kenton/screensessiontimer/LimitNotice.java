@@ -1,7 +1,7 @@
 package com.j2kenton.screensessiontimer;
 
 final class LimitNotice {
-    enum Kind { SESSION, BEDTIME, DAILY }
+    enum Kind { SESSION, BEDTIME, DAILY, LANGUAGE }
 
     final Kind kind;
     final long window;

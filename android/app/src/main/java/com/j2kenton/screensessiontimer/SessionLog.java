@@ -11,6 +11,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * Turns the raw usage-log transitions into the parent-facing Sessions view:
@@ -25,7 +28,9 @@ final class SessionLog {
         LocalDateTime start;
         LocalDateTime end;      // null while ongoing, or when end is missing
         boolean endMissing;     // timer stopped/crashed before an end was logged
-        boolean free;           // free-language playback, not counting
+        // The bonus language it was in, which has its own time; null for
+        // premium (games and every other video).
+        String language;
         LocalDateTime bufferFrom;
         boolean ongoing() { return end == null && !endMissing; }
     }
@@ -53,32 +58,35 @@ final class SessionLog {
             if (message.equals("Windows locked")) locked = true;
             else if (message.equals("Windows unlocked") || message.startsWith("Timer started")) locked = false;
             else if (locked && (message.equals("Roblox state: Playing") || message.startsWith("Chrome playback: ")
-                    || message.startsWith("Free-language playback not counting: "))) continue;
-            if (message.equals("Roblox state: Playing")) start(open, "Roblox", when, false);
+                    || message.startsWith(BONUS_STARTED) || message.startsWith(FREE_STARTED))) continue;
+            if (message.equals("Roblox state: Playing")) start(open, "Roblox", when, null);
             else if (message.startsWith("Roblox state:")) end(open, done, "Roblox", when);
             else if (message.startsWith("Chrome playback: ")) {
                 String app = message.substring("Chrome playback: ".length()).trim();
                 endCountedChrome(open, done, when);
-                start(open, app, when, false);
+                start(open, app, when, null);
             }
             else if (message.equals("Chrome playback stopped")) endCountedChrome(open, done, when);
-            else if (message.startsWith("Free-language playback not counting: ")) {
-                String rest = message.substring("Free-language playback not counting: ".length());
+            else if (message.startsWith(BONUS_STARTED) || message.startsWith(FREE_STARTED)) {
+                String rest = message.substring((message.startsWith(BONUS_STARTED)
+                        ? BONUS_STARTED : FREE_STARTED).length());
                 int bracket = rest.lastIndexOf(" (");
                 String app = (bracket > 0 ? rest.substring(0, bracket) : rest).trim();
-                endFree(open, done, when);
-                start(open, app, when, true);
+                endBonus(open, done, when);
+                start(open, app, when, languageName(bracket > 0
+                        ? rest.substring(bracket + 2).replaceAll("\\)$", "") : ""));
             }
-            else if (message.equals("Free-language playback stopped")) endFree(open, done, when);
+            else if (message.equals("Bonus-language playback stopped")
+                    || message.equals("Free-language playback stopped")) endBonus(open, done, when);
             else if (message.startsWith("Tracked app started: "))
-                start(open, message.substring("Tracked app started: ".length()).trim(), when, false);
+                start(open, message.substring("Tracked app started: ".length()).trim(), when, null);
             else if (message.startsWith("Tracked app already open: "))
-                start(open, message.substring("Tracked app already open: ".length()).trim(), when, false);
+                start(open, message.substring("Tracked app already open: ".length()).trim(), when, null);
             else if (message.startsWith("Tracked app stopped: "))
                 end(open, done, message.substring("Tracked app stopped: ".length()).trim(), when);
             else if (message.startsWith("Session buffer started")) {
                 for (Entry entry : open.values())
-                    if (!entry.free && entry.bufferFrom == null) entry.bufferFrom = when;
+                    if (entry.language == null && entry.bufferFrom == null) entry.bufferFrom = when;
             }
             else if (message.equals("Windows locked") || message.equals("Screen off")
                     || message.equals("Session sleep cutoff reached")
@@ -108,17 +116,30 @@ final class SessionLog {
         catch (RuntimeException ignored) { return null; }
     }
 
-    private static String key(String app, boolean free) { return (free ? "free:" : "counted:") + app; }
+    private static final String BONUS_STARTED = "Bonus-language playback: ";
+    /** Written by earlier versions, when these videos had no limit. */
+    private static final String FREE_STARTED = "Free-language playback not counting: ";
 
-    private static void start(Map<String, Entry> open, String app, LocalDateTime when, boolean free) {
-        if (app.isEmpty() || open.containsKey(key(app, free))) return;
+    /** "Hebrew" from "Hebrew captions detected" or, on Windows, "Hebrew" or "he". */
+    private static String languageName(String reason) {
+        for (String ending : new String[] {" captions detected", " on-screen text detected", " title detected"})
+            if (reason.endsWith(ending)) return reason.substring(0, reason.length() - ending.length());
+        return reason.length() > 3 ? reason : reason.isEmpty() ? "Bonus language" : FreeLanguage.languageName(reason);
+    }
+
+    private static String key(String app, String language) {
+        return (language == null ? "premium" : language) + ":" + app;
+    }
+
+    private static void start(Map<String, Entry> open, String app, LocalDateTime when, String language) {
+        if (app.isEmpty() || open.containsKey(key(app, language))) return;
         Entry entry = new Entry();
-        entry.app = app; entry.start = when; entry.free = free;
-        open.put(key(app, free), entry);
+        entry.app = app; entry.start = when; entry.language = language;
+        open.put(key(app, language), entry);
     }
 
     private static void end(Map<String, Entry> open, List<Entry> done, String app, LocalDateTime when) {
-        Entry entry = open.remove(key(app, false));
+        Entry entry = open.remove(key(app, null));
         if (entry == null) return;
         entry.end = when.isBefore(entry.start) ? entry.start : when; // clock moved back
         done.add(entry);
@@ -127,7 +148,7 @@ final class SessionLog {
     private static void endCountedChrome(Map<String, Entry> open, List<Entry> done, LocalDateTime when) {
         List<String> keys = new ArrayList<>();
         for (Map.Entry<String, Entry> pair : open.entrySet())
-            if (!pair.getValue().free && !pair.getValue().app.equals("Roblox")) keys.add(pair.getKey());
+            if (pair.getValue().language == null && !pair.getValue().app.equals("Roblox")) keys.add(pair.getKey());
         for (String key : keys) {
             Entry entry = open.remove(key);
             entry.end = when.isBefore(entry.start) ? entry.start : when;
@@ -135,10 +156,10 @@ final class SessionLog {
         }
     }
 
-    private static void endFree(Map<String, Entry> open, List<Entry> done, LocalDateTime when) {
+    private static void endBonus(Map<String, Entry> open, List<Entry> done, LocalDateTime when) {
         List<String> keys = new ArrayList<>();
         for (Map.Entry<String, Entry> pair : open.entrySet())
-            if (pair.getValue().free) keys.add(pair.getKey());
+            if (pair.getValue().language != null) keys.add(pair.getKey());
         for (String key : keys) {
             Entry entry = open.remove(key);
             entry.end = when.isBefore(entry.start) ? entry.start : when;
@@ -162,7 +183,7 @@ final class SessionLog {
         for (Entry entry : sorted) {
             Entry last = null;
             for (int i = merged.size() - 1; i >= 0; i--)
-                if (merged.get(i).app.equals(entry.app) && merged.get(i).free == entry.free) {
+                if (merged.get(i).app.equals(entry.app) && Objects.equals(merged.get(i).language, entry.language)) {
                     last = merged.get(i); break;
                 }
             if (last != null && last.end != null && !last.endMissing
@@ -244,14 +265,14 @@ final class SessionLog {
     }
 
     private static String daySummary(List<Segment> segments, LocalDate day) {
-        Duration counted = union(segments, day, false);
-        Duration free = union(segments, day, true);
+        Duration counted = union(segments, day, null);
+        Set<String> languages = new TreeSet<>();
         Map<String, Duration> perApp = new HashMap<>();
         boolean missing = false;
         for (Segment segment : segments) {
             if (segment.start.toLocalDate().equals(day) && segment.entry.endMissing) missing = true;
-            if (!segment.start.toLocalDate().equals(day) || segment.entry.free
-                    || segment.entry.endMissing) continue;
+            if (!segment.start.toLocalDate().equals(day) || segment.entry.endMissing) continue;
+            if (segment.entry.language != null) { languages.add(segment.entry.language); continue; }
             perApp.merge(segment.entry.app, Duration.between(segment.start, segment.end),
                     Duration::plus);
         }
@@ -259,7 +280,8 @@ final class SessionLog {
         apps.sort((a, b) -> b.getValue().compareTo(a.getValue()));
         StringBuilder summary = new StringBuilder("Counted ")
                 .append(counted.isZero() ? "0 min" : duration(counted));
-        if (!free.isZero()) summary.append(" · free language ").append(duration(free));
+        for (String language : languages)
+            summary.append(" · ").append(language).append(' ').append(duration(union(segments, day, language)));
         if (missing) summary.append(" · plus time with no recorded end");
         if (!apps.isEmpty()) {
             summary.append("  (");
@@ -274,10 +296,10 @@ final class SessionLog {
     }
 
     /** Overlapping counted activity counts once in the day total. */
-    private static Duration union(List<Segment> segments, LocalDate day, boolean free) {
+    private static Duration union(List<Segment> segments, LocalDate day, String language) {
         List<Segment> spans = new ArrayList<>();
         for (Segment segment : segments)
-            if (segment.start.toLocalDate().equals(day) && segment.entry.free == free
+            if (segment.start.toLocalDate().equals(day) && Objects.equals(segment.entry.language, language)
                     && !segment.entry.endMissing)
                 spans.add(segment);
         spans.sort(Comparator.comparing(span -> span.start));
@@ -307,7 +329,7 @@ final class SessionLog {
         if (segment.continued)
             line.append(segment.start.toLocalDate().equals(now.toLocalDate())
                     ? "  ·  continued from yesterday" : "  ·  continued from the day before");
-        if (entry.free) line.append("  ·  free language, not counting");
+        if (entry.language != null) line.append("  ·  ").append(entry.language);
         if (entry.bufferFrom != null && entry.bufferFrom.toLocalDate().equals(segment.start.toLocalDate())
                 && !entry.bufferFrom.isBefore(segment.start)
                 && !entry.bufferFrom.isAfter(segment.end))

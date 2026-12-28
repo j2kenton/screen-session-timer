@@ -6,10 +6,9 @@ internal sealed class ChromePlaybackState
 {
     // A playing site that counts against the timer ("" when none).
     public string Counted = "";
-    // A playing site in a parent-chosen free language ("" when none).
-    // Only set when nothing counted is playing.
-    public string Free = "";
-    public string FreeLanguage = "";
+    // The playing sites in each of the parent's bonus languages, by language.
+    // Only filled when nothing counted is playing.
+    public readonly Dictionary<string, string> Bonus = new Dictionary<string, string>();
 }
 
 internal static class ChromePlayback
@@ -46,10 +45,10 @@ internal static class ChromePlayback
         return primary == "iw" ? "he" : primary;
     }
 
-    public static bool IsFreeLanguage(string language, ICollection<string> freeLanguages)
+    public static bool IsBonusLanguage(string language, ICollection<string> bonusLanguages)
     {
         string normalized = NormalizeLanguage(language);
-        return normalized != "" && freeLanguages != null && freeLanguages.Contains(normalized);
+        return normalized != "" && bonusLanguages != null && bonusLanguages.Contains(normalized);
     }
 
     public static string Read(string directory, DateTime utcNow)
@@ -58,9 +57,9 @@ internal static class ChromePlayback
     }
 
     // State files hold one "site" or "site|language" line per playing frame.
-    // Playback in a free language is reported separately and does not count;
-    // unknown language always counts. Any counted playback wins over free.
-    public static ChromePlaybackState Read(string directory, DateTime utcNow, ICollection<string> freeLanguages)
+    // Playback in a bonus language is reported separately, because it has its
+    // own time; an unknown language always counts. Any counted playback wins.
+    public static ChromePlaybackState Read(string directory, DateTime utcNow, ICollection<string> bonusLanguages)
     {
         var state = new ChromePlaybackState();
         if (!Directory.Exists(directory)) return state;
@@ -78,9 +77,9 @@ internal static class ChromePlayback
                         string site = fields[0];
                         if (!IsSupported(site)) continue;
                         string language = fields.Length > 1 ? NormalizeLanguage(fields[1]) : "";
-                        if (IsFreeLanguage(language, freeLanguages))
+                        if (IsBonusLanguage(language, bonusLanguages))
                         {
-                            if (state.Free == "") { state.Free = site; state.FreeLanguage = language; }
+                            if (!state.Bonus.ContainsKey(language)) state.Bonus[language] = site;
                         }
                         else return new ChromePlaybackState { Counted = site };
                     }
