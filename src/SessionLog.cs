@@ -16,7 +16,9 @@ internal static class SessionLog
         public DateTime Start;
         public DateTime? End;      // null while ongoing, or when end is missing
         public bool EndMissing;    // timer stopped/crashed before an end was logged
-        public bool Free;          // free-language playback, not counting
+        // The bonus language it was in, which has its own time; null for
+        // premium (games and every other video).
+        public string Language;
         public DateTime? BufferFrom;
         public bool Ongoing { get { return End == null && !EndMissing; } }
     }
@@ -38,36 +40,37 @@ internal static class SessionLog
             if (message == "Windows locked") locked = true;
             else if (message == "Windows unlocked" || message.StartsWith("Timer started")) locked = false;
             else if (locked && (message == "Roblox state: Playing" || message.StartsWith("Chrome playback: ")
-                    || message.StartsWith("Free-language playback not counting: "))) continue;
-            if (message == "Roblox state: Playing") Start(open, "Roblox", when, false);
+                    || message.StartsWith(BonusStarted) || message.StartsWith(FreeStarted))) continue;
+            if (message == "Roblox state: Playing") Start(open, "Roblox", when, null);
             else if (message.StartsWith("Roblox state:")) End(open, done, "Roblox", when);
             else if (message.StartsWith("Chrome playback: "))
             {
                 string app = message.Substring("Chrome playback: ".Length).Trim();
                 // One counted Chrome service at a time: a switch ends the last.
                 EndCountedChrome(open, done, when);
-                Start(open, app, when, false);
+                Start(open, app, when, null);
             }
             else if (message == "Chrome playback stopped") EndCountedChrome(open, done, when);
-            else if (message.StartsWith("Free-language playback not counting: "))
+            else if (message.StartsWith(BonusStarted) || message.StartsWith(FreeStarted))
             {
-                string rest = message.Substring("Free-language playback not counting: ".Length);
+                string rest = message.Substring((message.StartsWith(BonusStarted) ? BonusStarted : FreeStarted).Length);
                 int bracket = rest.LastIndexOf(" (");
                 string app = (bracket > 0 ? rest.Substring(0, bracket) : rest).Trim();
-                EndFree(open, done, when);
-                Start(open, app, when, true);
+                EndBonus(open, done, when);
+                Start(open, app, when, LanguageName(bracket > 0 ? rest.Substring(bracket + 2).TrimEnd(')') : ""));
             }
-            else if (message == "Free-language playback stopped") EndFree(open, done, when);
+            else if (message == "Bonus-language playback stopped" || message == "Free-language playback stopped")
+                EndBonus(open, done, when);
             else if (message.StartsWith("Tracked app started: "))
-                Start(open, message.Substring("Tracked app started: ".Length).Trim(), when, false);
+                Start(open, message.Substring("Tracked app started: ".Length).Trim(), when, null);
             else if (message.StartsWith("Tracked app already open: "))
-                Start(open, message.Substring("Tracked app already open: ".Length).Trim(), when, false);
+                Start(open, message.Substring("Tracked app already open: ".Length).Trim(), when, null);
             else if (message.StartsWith("Tracked app stopped: "))
                 End(open, done, message.Substring("Tracked app stopped: ".Length).Trim(), when);
             else if (message.StartsWith("Session buffer started"))
             {
                 foreach (Entry entry in open.Values)
-                    if (!entry.Free && entry.BufferFrom == null) entry.BufferFrom = when;
+                    if (entry.Language == null && entry.BufferFrom == null) entry.BufferFrom = when;
             }
             else if (message == "Windows locked" || message == "Screen off"
                     || message == "Session sleep cutoff reached"
@@ -91,19 +94,31 @@ internal static class SessionLog
         return Merge(done);
     }
 
-    private static string Key(string app, bool free) { return (free ? "free:" : "counted:") + app; }
+    private const string BonusStarted = "Bonus-language playback: ";
+    // Written by earlier versions, when these videos had no limit.
+    private const string FreeStarted = "Free-language playback not counting: ";
 
-    private static void Start(Dictionary<string, Entry> open, string app, DateTime when, bool free)
+    // "Hebrew" or, from Android and older versions, "Hebrew captions detected" or "he".
+    private static string LanguageName(string reason)
     {
-        if (app.Length == 0 || open.ContainsKey(Key(app, free))) return;
-        open[Key(app, free)] = new Entry { App = app, Start = when, Free = free };
+        foreach (string ending in new[] { " captions detected", " on-screen text detected", " title detected" })
+            if (reason.EndsWith(ending)) return reason.Substring(0, reason.Length - ending.Length);
+        return reason.Length > 3 ? reason : reason.Length > 0 ? FreeLanguages.Name(reason) : "Bonus language";
+    }
+
+    private static string Key(string app, string language) { return (language ?? "premium") + ":" + app; }
+
+    private static void Start(Dictionary<string, Entry> open, string app, DateTime when, string language)
+    {
+        if (app.Length == 0 || open.ContainsKey(Key(app, language))) return;
+        open[Key(app, language)] = new Entry { App = app, Start = when, Language = language };
     }
 
     private static void End(Dictionary<string, Entry> open, List<Entry> done, string app, DateTime when)
     {
         Entry entry;
-        if (!open.TryGetValue(Key(app, false), out entry)) return;
-        open.Remove(Key(app, false));
+        if (!open.TryGetValue(Key(app, null), out entry)) return;
+        open.Remove(Key(app, null));
         entry.End = when < entry.Start ? entry.Start : when; // clock moved back
         done.Add(entry);
     }
@@ -112,7 +127,7 @@ internal static class SessionLog
     {
         var keys = new List<string>();
         foreach (KeyValuePair<string, Entry> pair in open)
-            if (!pair.Value.Free && pair.Value.App != "Roblox") keys.Add(pair.Key);
+            if (pair.Value.Language == null && pair.Value.App != "Roblox") keys.Add(pair.Key);
         foreach (string key in keys)
         {
             Entry entry = open[key]; open.Remove(key);
@@ -121,11 +136,11 @@ internal static class SessionLog
         }
     }
 
-    private static void EndFree(Dictionary<string, Entry> open, List<Entry> done, DateTime when)
+    private static void EndBonus(Dictionary<string, Entry> open, List<Entry> done, DateTime when)
     {
         var keys = new List<string>();
         foreach (KeyValuePair<string, Entry> pair in open)
-            if (pair.Value.Free) keys.Add(pair.Key);
+            if (pair.Value.Language != null) keys.Add(pair.Key);
         foreach (string key in keys)
         {
             Entry entry = open[key]; open.Remove(key);
@@ -154,7 +169,7 @@ internal static class SessionLog
         {
             Entry last = null;
             for (int i = merged.Count - 1; i >= 0; i--)
-                if (merged[i].App == entry.App && merged[i].Free == entry.Free) { last = merged[i]; break; }
+                if (merged[i].App == entry.App && merged[i].Language == entry.Language) { last = merged[i]; break; }
             if (last != null && last.End.HasValue && !last.EndMissing
                     && entry.Start >= last.End.Value
                     && (entry.Start - last.End.Value).TotalSeconds <= MergeGapSeconds)
@@ -255,14 +270,15 @@ internal static class SessionLog
 
     private static string DaySummary(List<Segment> segments, DateTime day)
     {
-        TimeSpan counted = Union(segments, day, false);
-        TimeSpan free = Union(segments, day, true);
+        TimeSpan counted = Union(segments, day, null);
+        var languages = new SortedSet<string>();
         var perApp = new Dictionary<string, TimeSpan>();
         bool missing = false;
         foreach (Segment segment in segments)
         {
             if (segment.Start.Date == day && segment.Entry.EndMissing) missing = true;
-            if (segment.Start.Date != day || segment.Entry.Free || segment.Entry.EndMissing) continue;
+            if (segment.Start.Date != day || segment.Entry.EndMissing) continue;
+            if (segment.Entry.Language != null) { languages.Add(segment.Entry.Language); continue; }
             TimeSpan soFar;
             perApp.TryGetValue(segment.Entry.App, out soFar);
             perApp[segment.Entry.App] = soFar + (segment.End - segment.Start);
@@ -272,7 +288,7 @@ internal static class SessionLog
             { return b.Value.CompareTo(a.Value); });
         var parts = new List<string>();
         parts.Add("Counted " + (counted == TimeSpan.Zero ? "0 min" : Duration(counted)));
-        if (free > TimeSpan.Zero) parts.Add("free language " + Duration(free));
+        foreach (string language in languages) parts.Add(language + " " + Duration(Union(segments, day, language)));
         if (missing) parts.Add("plus time with no recorded end");
         var names = new List<string>();
         foreach (KeyValuePair<string, TimeSpan> app in apps) names.Add(app.Key + " " + Duration(app.Value));
@@ -282,11 +298,11 @@ internal static class SessionLog
 
     // Overlapping counted activity (Roblox and a video at once) counts once
     // in the day total, matching how the timer counts it.
-    private static TimeSpan Union(List<Segment> segments, DateTime day, bool free)
+    private static TimeSpan Union(List<Segment> segments, DateTime day, string language)
     {
         var spans = new List<Segment>();
         foreach (Segment segment in segments)
-            if (segment.Start.Date == day && segment.Entry.Free == free && !segment.Entry.EndMissing)
+            if (segment.Start.Date == day && segment.Entry.Language == language && !segment.Entry.EndMissing)
                 spans.Add(segment);
         spans.Sort(delegate(Segment a, Segment b) { return a.Start.CompareTo(b.Start); });
         TimeSpan total = TimeSpan.Zero;
@@ -316,7 +332,7 @@ internal static class SessionLog
         if (segment.Continued)
             line.Append(segment.Start.Date == now.Date ? "  ·  continued from yesterday"
                 : "  ·  continued from the day before");
-        if (entry.Free) line.Append("  ·  free language, not counting");
+        if (entry.Language != null) line.Append("  ·  ").Append(entry.Language);
         if (entry.BufferFrom.HasValue && entry.BufferFrom.Value.Date == segment.Start.Date
                 && entry.BufferFrom.Value >= segment.Start && entry.BufferFrom.Value <= segment.End)
             line.Append("  ·  buffer from ")

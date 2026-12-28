@@ -14,10 +14,10 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * The opt-in free-language reader, separate from the timer's own
+ * The opt-in bonus-language reader, separate from the timer's own
  * accessibility service (which never reads window content). A parent turns
- * this on only if they enable free languages. Even then it reads visible
- * text only inside the apps the parent chose for free languages, skips
+ * this on only if they enable bonus languages. Even then it reads visible
+ * text only inside the apps the parent chose for bonus languages, skips
  * password fields, and keeps nothing but the language verdict: the text is
  * examined in memory and discarded, never stored, logged or sent anywhere.
  */

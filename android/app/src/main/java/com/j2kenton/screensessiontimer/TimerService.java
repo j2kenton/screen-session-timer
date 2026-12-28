@@ -63,7 +63,7 @@ public final class TimerService extends AccessibilityService {
     private static TimerService connected;
     private static final ExecutorService FAMILY_WORKER = Executors.newSingleThreadExecutor();
 
-    private enum Countdown { WATCH_LIMIT, SESSION_CUTOFF, BEDTIME_START, BEDTIME_LOCK, DAILY_REMAINING, DAILY_LOCK }
+    private enum Countdown { WATCH_LIMIT, SESSION_CUTOFF, BEDTIME_START, BEDTIME_LOCK, DAILY_REMAINING, DAILY_LOCK, LANGUAGE_REMAINING, LANGUAGE_LOCK }
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable updateTimer = this::refresh;
@@ -120,7 +120,9 @@ public final class TimerService extends AccessibilityService {
     private boolean loggedDisabled;
     private boolean loggedUsageAccessLost;
     private boolean trackedAppsSeeded;
-    // Current free-language verdict (null when everything counts) and the
+    private LanguageTime languageTime;
+    private long languageLockRetryAt;
+    // Current bonus-language verdict (null when only premium plays) and the
     // log transition key for it, so start/stop log once each.
     private FreeLanguage.Verdict freeVerdict;
     private String loggedFreeKey = "";
@@ -138,6 +140,7 @@ public final class TimerService extends AccessibilityService {
         tracked = new TrackedApps(this);
         preferences = new TimerPreferences(this);
         dailyUsage = preferences.dailyUsage();
+        languageTime = preferences.languageTime();
         overlay = new CountdownOverlay(this, preferences);
         spoken = new SpokenReminders(this);
         foreground = new ForegroundApp(this);
@@ -262,6 +265,7 @@ public final class TimerService extends AccessibilityService {
         configureFamily(null);
         handler.removeCallbacks(updateTimer);
         if (dailyUsage.isDirty()) preferences.saveDailyUsage(dailyUsage);
+        if (languageTime.isDirty()) preferences.saveLanguageTime(languageTime, SystemClock.elapsedRealtime());
         // Persist, do not clear: toggling Accessibility or force-stopping the app
         // must not hand out a fresh turn when the service comes back.
         persistSession(true);
@@ -296,6 +300,7 @@ public final class TimerService extends AccessibilityService {
         long now = SystemClock.elapsedRealtime();
         if (saved.freshAfterInterruption(System.currentTimeMillis(), now, bootCount())) {
             preferences.clearSession();
+            if (!dailyLimitUsedUp()) languageTime.renew();
             log("The timer was off for more than half an hour during a turn. Starting a fresh turn.");
             return;
         }
@@ -337,7 +342,7 @@ public final class TimerService extends AccessibilityService {
     }
 
     /**
-     * Media-session titles for free-language detection, polled while free
+     * Media-session titles for bonus-language detection, polled while bonus
      * languages are on. Needs the parent-granted notification access;
      * without it this quietly does nothing and videos count as usual. Only
      * a playing session counts as evidence, and only the verdict is kept:
@@ -379,6 +384,7 @@ public final class TimerService extends AccessibilityService {
 
     void settingsChanged() {
         limitWarnings.remove(LimitNotice.Kind.BEDTIME);
+        limitWarnings.remove(LimitNotice.Kind.LANGUAGE);
         if (!preferences.spoken()) spoken.stop();
         else if (session.isArmed()) spoken.prepare();
         refresh();
@@ -531,11 +537,15 @@ public final class TimerService extends AccessibilityService {
 
     private void resetForNextApp() {
         foreground.reset(0);
+        languageTime.renew();
         clearSession();
     }
 
     /** A legitimate turn end or parent reset: the persisted turn goes too. */
     private void clearSession() {
+        // The languages' time belongs to the turn. Once today's daily limit is
+        // used up it stays used until tomorrow, unless a parent starts a turn.
+        if (!dailyLimitUsedUp()) languageTime.renew();
         session.stop();
         sessionCutoff.clear();
         remoteStop = false;
@@ -558,15 +568,45 @@ public final class TimerService extends AccessibilityService {
 
     boolean isArmed() { return session.isArmed(); }
     boolean sessionExpired() { return sessionCutoff.pending(); }
+    boolean bonusLanguagePlaying() { return freeVerdict != null; }
 
     String status() {
         if (freeVerdict != null)
-            return "Free language — not counting (" + freeVerdict.reason() + ")";
+            return bonusStatus() + " (" + freeVerdict.reason() + ")";
         if (sessionExpired()) return "Time’s up. Use Parent controls to start a new turn.";
         if (!session.isArmed()) return "Starts automatically in tracked apps";
         if (session.isRunning() && remaining() == 0) return "Buffer time. Time to stop.";
         if (session.isRunning()) return "Counting tracked app time";
         return "Paused. Open a tracked app to count down.";
+    }
+
+    /** "Hebrew · 24:10 left" or "Hebrew · unlimited". */
+    private String bonusStatus() {
+        long left = languageTime.remaining(freeVerdict.language, preferences.bonusLanguages());
+        return FreeLanguage.languageName(freeVerdict.language)
+                + (left < 0 ? " · unlimited" : " · " + TimerSession.format(left) + " left");
+    }
+
+    /** One line for each bonus language with a limit, for Parent controls. */
+    String languageLines() {
+        StringBuilder lines = new StringBuilder();
+        Map<String, Integer> languages = preferences.bonusLanguages();
+        for (String code : languages.keySet()) {
+            long left = languageTime.remaining(code, languages);
+            if (left < 0) continue;
+            if (lines.length() > 0) lines.append('\n');
+            lines.append(FreeLanguage.languageName(code))
+                    .append(left == 0 ? " time used up" : " " + TimerSession.format(left) + " left");
+        }
+        return lines.toString();
+    }
+
+    private boolean dailyLimitUsedUp() {
+        return preferences.dailyEnabled() && dailyUsage.used >= preferences.dailyMinutes() * TimerSession.MINUTE_MS;
+    }
+
+    private boolean premiumUsedUp(long now) {
+        return dailyLimitUsedUp() || (preferences.watchLimit() && session.isArmed() && session.remaining(now) == 0);
     }
 
     long remaining() {
@@ -622,12 +662,15 @@ public final class TimerService extends AccessibilityService {
         if (disabled != loggedDisabled) {
             loggedDisabled = disabled;
             log(disabled ? "Timer disabled by parent" : "Timer enabled");
+            // Disabling ends the turn; the next enable starts fresh.
+            if (disabled && !dailyLimitUsedUp()) languageTime.renew();
         }
         if (disabled) {
             freeVerdict = null;
             loggedFreeKey = "";
             previousActive = false;
             updateDaily(false, localNow, wallTime, now);
+            languageTime.suspend(now);
             if (session.isArmed() || showingOtherLimit) clearSession();
             cutoffRetryAt = 0;
             if (disabledUntil != TimerPreferences.UNTIL_ENABLED) {
@@ -649,6 +692,7 @@ public final class TimerService extends AccessibilityService {
             // Revoking Usage Access suspends the turn; it must not clear it, or
             // toggling the permission would hand out a fresh turn.
             if (session.isArmed()) session.suspend(now);
+            languageTime.suspend(now);
             if (sessionExpired() || session.isArmed() || showingOtherLimit) clearCountdown();
             cutoffRetryAt = 0;
             schedulePoll(interactive, -1);
@@ -670,32 +714,38 @@ public final class TimerService extends AccessibilityService {
         Set<String> apps = visible ? foreground.read() : Collections.emptySet();
         Set<String> trackedNow = new HashSet<>();
         if (visible) for (String app : apps) if (tracked.contains(app)) trackedNow.add(app);
-        // Free language: a tracked app with a current free verdict does not
-        // count against the session or daily limit, but bedtime still
-        // applies, and any other tracked app counts as usual.
+        // Bonus language: a tracked app with a current verdict uses that
+        // language's own time instead of the session and daily limits. Bedtime
+        // still applies, and any other tracked app counts as usual.
         freeVerdict = null;
-        if (preferences.freeLanguagesEnabled() && !trackedNow.isEmpty()) {
+        Map<String, Integer> languages = preferences.bonusLanguages();
+        Map<String, FreeLanguage.Verdict> verdicts = new HashMap<>();
+        Set<String> bonusApps = new HashSet<>();
+        if (!languages.isEmpty() && !trackedNow.isEmpty()) {
             pollMediaSessions(now);
             FreeLanguageAccessibilityService reader = FreeLanguageAccessibilityService.connected();
             if (reader != null) reader.scanNow();
             List<FreeLanguage.Signal> signals = FreeLanguageSignals.snapshot();
             for (String app : trackedNow) {
                 FreeLanguage.Verdict verdict = FreeLanguage.verdict(app, signals, now, true,
-                        preferences.freeLanguageCodes(), preferences.freeLanguageApps());
-                if (verdict != null) { freeVerdict = verdict; break; }
+                        languages.keySet(), preferences.freeLanguageApps());
+                if (verdict == null) continue;
+                verdicts.put(verdict.language, verdict);
+                bonusApps.add(app);
             }
+            freeVerdict = verdicts.get(languageTime.charged(verdicts.keySet(), languages));
         }
         boolean freeActive = freeVerdict != null;
         String freeKey = freeActive ? freeVerdict.app + ":" + freeVerdict.reason() : "";
         if (!freeKey.equals(loggedFreeKey)) {
-            if (freeActive) log("Free-language playback not counting: " + tracked.label(freeVerdict.app)
+            if (freeActive) log("Bonus-language playback: " + tracked.label(freeVerdict.app)
                     + " (" + freeVerdict.reason() + ")");
-            else if (!loggedFreeKey.isEmpty()) log("Free-language playback stopped");
+            else if (!loggedFreeKey.isEmpty()) log("Bonus-language playback stopped");
             loggedFreeKey = freeKey;
         }
         // From here on only what counts: the log would otherwise show the same
-        // minutes both as counted and as free-language time.
-        if (freeActive) trackedNow.remove(freeVerdict.app);
+        // minutes both as counted and as bonus-language time.
+        trackedNow.removeAll(bonusApps);
         boolean active = !trackedNow.isEmpty();
         // On the first refresh the usage-event lookback reports whatever is
         // already open, so say that rather than calling it just started.
@@ -712,6 +762,12 @@ public final class TimerService extends AccessibilityService {
         loggedTrackedApps.addAll(trackedNow);
         LimitNotice daily = updateDaily(active, localNow, wallTime, now);
         LimitNotice bedtime = active || freeActive ? bedtimeNotice(localNow, wallTime) : null;
+        LimitNotice language = updateLanguageTime(active ? LanguageTime.PREMIUM : freeActive ? freeVerdict.language : "",
+                languages, watchLimit, localNow, now);
+        // Back on premium after switching away because its time ran out: the
+        // short notice to switch again replaces what was left of the buffer.
+        boolean premiumOver = active && language != null;
+        if (premiumOver) daily = null;
         if (!active && !freeActive) {
             if (visible && !apps.isEmpty()) cutoffRetryAt = 0;
             else if (!visible && cutoffRetryAt > 0) cutoffRetryAt = -1;
@@ -722,10 +778,9 @@ public final class TimerService extends AccessibilityService {
                 clearSession();
             }
             if (watchLimit && !session.isArmed() && active) beginSession(false);
-            // Free playback pauses the turn without completing a break:
-            // watching in a free language neither uses the turn nor
-            // refreshes it.
-            if (freeActive && !active) session.suspend(now);
+            // A bonus language pauses the turn without completing a break:
+            // watching in one neither uses the turn nor refreshes it.
+            if (premiumOver || (freeActive && !active)) session.suspend(now);
             else session.update(active, now);
         }
         if (session.isArmed() && session.isRunning() != loggedRunning) {
@@ -746,12 +801,27 @@ public final class TimerService extends AccessibilityService {
                         session.buffer()) : null;
         if (watch == null && daily == null && bedtime != null && !bedtime.grace
                 && bedtime.remaining > 10 * TimerSession.MINUTE_MS) bedtime = null;
-        LimitNotice selected = LimitNotice.earlier(LimitNotice.earlier(watch, bedtime), daily);
+        LimitNotice selected = LimitNotice.earlier(LimitNotice.earlier(
+                LimitNotice.earlier(watch, language), bedtime), daily);
+        // Premium time is out too, so the turn is over, as at the end of its
+        // buffer: unlocking the phone starts the next one.
+        boolean languageOver = language != null && language.grace && language.remaining == 0;
+        if (languageOver && selected.kind == LimitNotice.Kind.LANGUAGE
+                && watchLimit && session.isArmed() && session.remaining(now) == 0) {
+            if (!sessionExpired()) {
+                session.expire(now);
+                cutoffWarningShown = false;
+                sessionCutoff.start(now);
+                log("Session cutoff reached");
+            }
+            selected = null;
+        }
         boolean reentered = (active || freeActive) && !previousActive;
         previousActive = active || freeActive;
         if (selected != null && selected.kind != LimitNotice.Kind.SESSION) {
             session.takeReminder(now);
-            showOtherLimit(now, interactive, selected, reentered);
+            if (selected.kind == LimitNotice.Kind.LANGUAGE) showLanguageLimit(now, interactive, selected, active);
+            else showOtherLimit(now, interactive, selected, reentered);
             return;
         }
         if (showingOtherLimit) {
@@ -761,11 +831,11 @@ public final class TimerService extends AccessibilityService {
             notifiedDeadline = notifiedRemaining = -1;
             showingOtherLimit = false;
         }
-        if (freeActive && !active) {
-            // Nothing counts right now. Say so on the overlay, keep any
+        if (freeActive && !active && !(languageOver && sessionExpired())) {
+            // Nothing is running out right now. Say so on the overlay, keep any
             // paused turn's remaining time in the notification, and keep
             // polling so a language/title change counts again promptly.
-            if (preferences.overlay()) overlay.show("Free language — not counting", "", false, false, false);
+            if (preferences.overlay()) overlay.show(bonusStatus(), "", false, false, false);
             else overlay.hide();
             notifications.cancel(WARNING_NOTIFICATION);
             if (session.isArmed())
@@ -785,7 +855,7 @@ public final class TimerService extends AccessibilityService {
             log("Session cutoff reached");
         }
         if (sessionExpired()) {
-            showSessionCutoff(now, interactive, active);
+            showSessionCutoff(now, interactive, active || languageOver);
             return;
         }
 
@@ -847,7 +917,7 @@ public final class TimerService extends AccessibilityService {
         showCountdown(now, remaining, true, Countdown.SESSION_CUTOFF);
         if (effective && remaining == 0) {
             log(remoteStop ? "Locking the phone (stopped by a parent)" : "Locking the phone (session cutoff)");
-            sessionCutoff.lockRequested(now, performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN));
+            sessionCutoff.lockRequested(now, lockPhone());
             cutoffWarningShown = false;
         }
         schedulePoll(interactive, remaining > 0 ? remaining : -1);
@@ -874,6 +944,7 @@ public final class TimerService extends AccessibilityService {
                         .toLocalDate().toEpochDay();
                 log("System clock changed by " + Math.round(delta / 1000.0) + " seconds; deadlines adjusted");
                 dailyUsage.adjustClockChange(delta, dayDelta);
+                languageTime.adjustClockChange(dayDelta);
                 preferences.adjustClockChange(delta);
                 foreground.resetAfterClockChange();
             }
@@ -890,6 +961,65 @@ public final class TimerService extends AccessibilityService {
             dailyUsage.saved(now);
         }
         return notice;
+    }
+
+    private LimitNotice updateLanguageTime(String playing, Map<String, Integer> languages, boolean watchLimit,
+            LocalDateTime local, long now) {
+        LimitNotice notice = languageTime.update(playing, languages, premiumUsedUp(now),
+                watchLimit && !dailyLimitUsedUp(), local.toLocalDate().toEpochDay(), now);
+        if (languageTime.renewed()) log("Bonus languages have their full time again");
+        if (languageTime.shouldSave()) preferences.saveLanguageTime(languageTime, now);
+        // A turn already waiting for its lock has its own notice.
+        return sessionExpired() && playing.equals(LanguageTime.PREMIUM) ? null : notice;
+    }
+
+    private void showLanguageLimit(long now, boolean interactive, LimitNotice limit, boolean premium) {
+        Countdown kind = limit.grace ? Countdown.LANGUAGE_LOCK : Countdown.LANGUAGE_REMAINING;
+        if (!showingOtherLimit || notifiedCountdown != kind) notifications.cancel(WARNING_NOTIFICATION);
+        showingOtherLimit = true;
+        Set<String> others = freeLanguagesNow();
+        if (!premium) others.remove(freeVerdict.language);
+        LanguageMessage message = LanguageMessage.of(limit,
+                premium ? premiumName() : FreeLanguage.languageName(freeVerdict.language),
+                premium, others, !premium && !premiumUsedUp(now));
+        LimitNotice previous = limitWarnings.get(limit.kind);
+        boolean newWarning = limit.warningLevel() > 0 && (previous == null || previous.window != limit.window
+                || previous.warningLevel() < limit.warningLevel());
+        if (newWarning) {
+            limitWarnings.put(limit.kind, limit);
+            if (preferences.spoken()) spoken.prepare();
+            postReminder(message.spoken, limit.grace && limit.remaining > TimerSession.MINUTE_MS ? ReminderKind.TIME_UP
+                    : ReminderKind.forLimit(limit.grace, limit.remaining, limit.warningStage()), "");
+        }
+        if (preferences.overlay()) {
+            overlay.show(message.title + " · " + (limit.remaining == 0 ? "locking"
+                            : TimerSession.format(limit.remaining) + (limit.grace ? " to lock" : " left")),
+                    overlayHint(now, limit.grace, message.hint), limit.grace, newWarning,
+                    limit.grace && limit.remaining <= TimerSession.WARNING_MS);
+        } else overlay.hide();
+        showCountdown(now, limit.remaining, limit.grace, kind);
+        if (limit.grace && limit.remaining == 0 && now >= languageLockRetryAt) {
+            languageLockRetryAt = now + TimerSession.WARNING_MS;
+            log("Locking the phone (no time left for " + (premium ? premiumName()
+                    : FreeLanguage.languageName(freeVerdict.language)) + ")");
+            lockPhone();
+        }
+        schedulePoll(interactive, limit.remaining > 0 ? limit.remaining : -1);
+    }
+
+    private boolean lockPhone() {
+        languageTime.locked();
+        return performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN);
+    }
+
+    /** What premium is right now: videos, or the game or app on screen. */
+    private String premiumName() {
+        String name = LanguageMessage.PREMIUM;
+        for (String app : loggedTrackedApps) {
+            if (preferences.freeLanguageApps().contains(app)) return LanguageMessage.PREMIUM;
+            name = tracked.label(app);
+        }
+        return name;
     }
 
     private LimitNotice bedtimeNotice(LocalDateTime local, long wall) {
@@ -934,7 +1064,7 @@ public final class TimerService extends AccessibilityService {
         }
         boolean newWarning = reentryGrace || (limit.warningLevel() > 0 && (previous == null || previous.window != limit.window
                 || previous.warningLevel() < limit.warningLevel()));
-        // Free videos keep going past the daily limit, but not past bedtime.
+        // Bonus languages keep going past the daily limit, but not past bedtime.
         boolean locksNow = limit.grace && limit.remaining == 0 && !reentryGrace;
         String hint = bedtime ? "" : switchHint();
         if (newWarning) {
@@ -969,15 +1099,16 @@ public final class TimerService extends AccessibilityService {
         if (limit.grace && displayed == 0) {
             cutoffRetryAt = now + TimerSession.WARNING_MS;
             log("Locking the phone (" + (bedtime ? "bedtime" : "daily limit") + ")");
-            performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN);
+            lockPhone();
         }
         schedulePoll(interactive, displayed > 0 ? displayed : -1);
     }
 
-    /** The free languages a video would be recognised in right now; empty while the feature is off. */
+    /** The bonus languages with time left that a video would be recognised in right now. */
     private Set<String> freeLanguagesNow() {
-        if (!preferences.freeLanguagesEnabled() || preferences.freeLanguageApps().isEmpty()) return Collections.emptySet();
-        return FreeLanguage.detectable(preferences.freeLanguageCodes(),
+        Set<String> left = languageTime.withTimeLeft(preferences.bonusLanguages());
+        if (preferences.freeLanguageApps().isEmpty()) left.clear();
+        return FreeLanguage.detectable(left,
                 FreeLanguageAccessibilityService.connected() != null, MediaNotificationListener.hasAccess(this));
     }
 
@@ -1046,6 +1177,8 @@ public final class TimerService extends AccessibilityService {
                 case BEDTIME_LOCK: title = preferences.bedtime().bufferMinutes > 0 ? "Bedtime buffer · time until lock" : "Bedtime · locking"; break;
                 case DAILY_REMAINING: title = "Daily screen time remaining"; break;
                 case DAILY_LOCK: title = preferences.dailyBuffer() > 0 ? "Daily limit buffer · time until lock" : "Daily limit · locking"; break;
+                case LANGUAGE_REMAINING: title = "Bonus language time remaining"; break;
+                case LANGUAGE_LOCK: title = "No time left for this video · time until lock"; break;
                 default: title = overdue ? "Buffer time · time until lock" : "Screen time remaining";
             }
             String description = kind == Countdown.SESSION_CUTOFF ? "Use Parent controls to start a new turn."
@@ -1055,6 +1188,8 @@ public final class TimerService extends AccessibilityService {
                     : kind == Countdown.DAILY_REMAINING ? (preferences.dailyBuffer() > 0
                         ? "Shared game and video time left today, then a " + preferences.dailyBuffer() + " minute buffer."
                         : "Shared game and video time left today. No buffer — the phone locks at zero.")
+                    : kind == Countdown.LANGUAGE_REMAINING ? "This language has its own time, apart from other videos and games."
+                    : kind == Countdown.LANGUAGE_LOCK ? "Switch to something that still has time. Your phone locks at zero."
                     : overdue ? "Buffer time. Your phone locks at zero." : session.buffer() > 0
                         ? "Time until it’s time to stop, then buffer time." : "No buffer — your phone locks at zero.";
             notification.setContentTitle(title).setContentText(description)

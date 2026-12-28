@@ -8,7 +8,7 @@ import android.service.notification.NotificationListenerService;
 /**
  * Exists only so a parent can grant notification access, which Android
  * requires before the timer may read active media sessions (the playing
- * video's title) for free-language detection. It deliberately never reads
+ * video's title) for bonus-language detection. It deliberately never reads
  * a notification: both callbacks are empty.
  */
 public final class MediaNotificationListener extends NotificationListenerService {

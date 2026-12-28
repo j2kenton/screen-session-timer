@@ -10,10 +10,16 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 
 /**
- * Optional Android free-language detection: pure logic, no Android types, so
+ * Bonus languages have their own time, or no limit, apart from the premium
+ * time that games and every other language share (see LanguageTime). They were
+ * called free languages before they could have a limit; the classes, the saved
+ * keys and the permissions a parent has granted keep that name.
+ *
+ * Optional Android bonus-language detection: pure logic, no Android types, so
  * it can be unit-tested. Signals come from two opt-in sources (visible
  * captions/on-screen text via a dedicated accessibility service, and media
  * session titles via notification access). The text itself is only ever
@@ -47,7 +53,7 @@ final class FreeLanguage {
         }
     }
 
-    /** A free verdict for one app, with the reason a parent can audit. */
+    /** A bonus-language verdict for one app, with the reason a parent can audit. */
     static final class Verdict {
         final String app;
         final String language;
@@ -75,7 +81,7 @@ final class FreeLanguage {
     static final long TEXT_SIGNAL_MS = 45_000;
     static final long MEDIA_SIGNAL_MS = 15_000;
 
-    /** Video apps free language can apply to by default. Games never do. */
+    /** Video apps bonus languages can apply to by default. Games never do. */
     static final List<String> DEFAULT_APPS = Collections.unmodifiableList(Arrays.asList(
             "com.google.android.youtube", "com.google.android.apps.youtube.kids",
             "com.netflix.mediaclient", "com.disney.disneyplus"));
@@ -223,11 +229,11 @@ final class FreeLanguage {
     /**
      * Combines the latest signal per source into one verdict for an app.
      * A source's newest signal replaces its older one. Expired signals and
-     * languages/apps the parent did not choose never count as free.
+     * languages/apps the parent did not choose are premium.
      * Captions are the strongest evidence, then the playing title. Text
      * elsewhere on screen is used only while something plays without a title:
      * suggestions, comments and the app's own Hebrew interface sit around an
-     * English video too, and must not make it free. When the app reports that
+     * English video too, and must not relabel it. When the app reports that
      * nothing is playing (browsing, paused), it counts.
      */
     static Verdict verdict(String app, List<Signal> signals, long now,
@@ -253,7 +259,7 @@ final class FreeLanguage {
         return null;
     }
 
-    private static String languageName(String code) {
+    static String languageName(String code) {
         String name = new Locale(code).getDisplayLanguage(Locale.ENGLISH);
         return name == null || name.isEmpty() ? code : name;
     }
@@ -271,36 +277,64 @@ final class FreeLanguage {
     }
 
     /**
-     * The ending for a warning that time is running out: free videos do not
-     * use the session or daily limit, so switching keeps the phone unlocked.
-     * Bedtime and a parent's stop apply to free videos too, so their
-     * warnings never carry it.
+     * The ending for a warning that premium time is running out. The caller
+     * passes the languages that still have time left. Bedtime and a parent's
+     * stop apply to every video, so their warnings never carry it.
      */
     static String switchHint(Set<String> codes) {
-        return codes.isEmpty() ? "" : "To keep watching, switch to a video in " + either(codes) + ".";
+        return codes.isEmpty() ? "" : "To keep watching, switch to a video in " + either(codes, false) + ".";
     }
 
     /** The same, for a warning that comes too late to switch before the phone locks. */
     static String afterLockHint(Set<String> codes) {
-        return codes.isEmpty() ? "" : "After that, you can still watch videos in " + either(codes) + ".";
+        return codes.isEmpty() ? "" : "After that, you can still watch videos in " + either(codes, false) + ".";
     }
 
-    /** "Hebrew", "Hebrew or Spanish", "Spanish, French or Hebrew". */
-    private static String either(Set<String> codes) {
+    /** "Hebrew", "Hebrew or Spanish", "Hebrew, Spanish or any premium language". */
+    static String either(Set<String> codes, boolean premium) {
         List<String> names = new ArrayList<>();
         for (String code : new TreeSet<>(codes)) names.add(languageName(code));
+        if (premium) names.add("any premium language");
+        if (names.isEmpty()) return "";
         String last = names.remove(names.size() - 1);
         return names.isEmpty() ? last : String.join(", ", names) + " or " + last;
     }
 
-    /** Display names for codes, in code order: "Hebrew (he), Spanish (es)". */
-    static String describeCodes(Set<String> codes) {
-        List<String> names = new ArrayList<>();
-        for (String code : new TreeSet<>(codes)) {
-            String name = new Locale(code).getDisplayLanguage(Locale.ENGLISH);
-            names.add(name == null || name.isEmpty() || name.equals(code) ? code : name + " (" + code + ")");
+    static final int DEFAULT_MINUTES = 30;
+
+    /** "Hebrew 30 min, Spanish unlimited", for the panel and the usage log. */
+    static String describe(Map<String, Integer> languages) {
+        List<String> parts = new ArrayList<>();
+        for (Map.Entry<String, Integer> language : new TreeMap<>(languages).entrySet())
+            parts.add(languageName(language.getKey())
+                    + (language.getValue() == 0 ? " unlimited" : " " + language.getValue() + " min"));
+        return String.join(", ", parts);
+    }
+
+    /**
+     * Minutes for each chosen language, 0 for no limit. A language with no
+     * saved limit is unlimited, which is what every language chosen before
+     * limits existed was, and stays.
+     */
+    static Map<String, Integer> parseLimits(Set<String> codes, String stored) {
+        Map<String, Integer> limits = new TreeMap<>();
+        for (String code : codes) limits.put(code, 0);
+        if (stored == null) return limits;
+        for (String part : stored.split(",")) {
+            String[] fields = part.split("=");
+            if (fields.length != 2 || !limits.containsKey(fields[0])) continue;
+            try {
+                limits.put(fields[0], Math.max(0, Math.min(TimerSession.MAX_MINUTES, Integer.parseInt(fields[1]))));
+            } catch (NumberFormatException ignored) { }
         }
-        return String.join(", ", names);
+        return limits;
+    }
+
+    static String formatLimits(Map<String, Integer> limits) {
+        List<String> parts = new ArrayList<>();
+        for (Map.Entry<String, Integer> limit : new TreeMap<>(limits).entrySet())
+            if (limit.getValue() > 0) parts.add(limit.getKey() + "=" + limit.getValue());
+        return String.join(",", parts);
     }
 
     static Set<String> defaultApps() {

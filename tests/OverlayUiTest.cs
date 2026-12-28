@@ -79,10 +79,10 @@ internal static class OverlayUiTest
                       && buttons["Move overlay left"].Height == overlay.ClientSize.Height,
                     "A longer warning must make the countdown taller, with its arrows still around it.");
                 Check(detail.Height >= detail.GetPreferredSize(new Size(detail.Width, 0)).Height,
-                    "The names of the free languages must not be cut off.");
+                    "The names of the bonus languages must not be cut off.");
                 Check(overlay.Location == OverlayPosition.Anchor(OverlayCorner.BottomLeft, area, overlay.Size),
                     "A taller countdown must stay in its corner.");
-                Save(overlay, Path.Combine(args[2], "overlay-free-language.png"));
+                Save(overlay, Path.Combine(args[2], "overlay-bonus-language.png"));
                 overlay.Display(IntPtr.Zero, "Roblox  36:52", "In experience", false);
                 Check(overlay.Size == usual
                       && overlay.Location == OverlayPosition.Anchor(OverlayCorner.BottomLeft, area, usual),
@@ -194,7 +194,7 @@ internal static class OverlayUiTest
             Check(daily != null && daily.Enabled && daily.Minutes == 90 && daily.BufferMinutes == 0,
                 "The daily limit should accept fractional hours and a zero buffer.");
             steps.Enqueue(form => {
-                Check(form.Text == "Free languages", "Expected the free languages dialog.");
+                Check(form.Text == "Bonus languages", "Expected the bonus languages dialog.");
                 foreach (var label in form.Controls.OfType<Label>())
                     Check(TextRenderer.MeasureText(label.Text, label.Font, new Size(label.Width, Int32.MaxValue),
                         TextFormatFlags.WordBreak).Height <= label.Height, "Dialog text is cut off: " + label.Text);
@@ -208,19 +208,46 @@ internal static class OverlayUiTest
                 picker.Text = "Spanish";
                 form.Controls.OfType<Button>().Single(button => button.AccessibleName == "Add language").PerformClick();
                 var selected = form.Controls.OfType<ListBox>().Single();
-                Check(selected.Items.Cast<LanguageOption>().Select(option => option.Code)
-                        .SequenceEqual(new[] { "he", "es" }),
-                    "Chosen suggestions should become the selected languages.");
+                var unlimited = form.Controls.OfType<RadioButton>().Single(button => button.Text == "Unlimited");
+                var limited = form.Controls.OfType<RadioButton>().Single(button => button.Text == "Limited to");
+                var minutes = form.Controls.OfType<NumericUpDown>().Single();
+                Check(selected.Items.Cast<object>().Select(row => row.ToString())
+                        .SequenceEqual(new[] { "Hebrew: 30 minutes a turn", "Spanish: 30 minutes a turn" })
+                    && selected.SelectedIndex == 1 && limited.Checked && minutes.Enabled,
+                    "Chosen suggestions should become the selected languages, each limited to half an hour at first.");
+                unlimited.Checked = true;
+                Check(selected.Items[1].ToString() == "Spanish: unlimited" && !minutes.Enabled,
+                    "A language can be unlimited.");
+                selected.SelectedIndex = 0;
+                Check(limited.Checked && minutes.Value == 30, "Each language shows its own time.");
+                minutes.Value = 45;
+                Check(selected.Items[0].ToString() == "Hebrew: 45 minutes a turn" && selected.Items[1].ToString() == "Spanish: unlimited",
+                    "Changing one language's time leaves the others alone.");
+                Save(form, Path.Combine(previewDirectory, "bonus-languages.png"));
                 selected.SelectedIndex = 1;
                 form.Controls.OfType<Button>().Single(button => button.AccessibleName == "Remove selected language").PerformClick();
+                Check(selected.SelectedIndex == 0 && minutes.Value == 45, "Removing a language selects the next one.");
                 picker.Text = "es-MX";
-                Save(form, Path.Combine(previewDirectory, "free-languages.png"));
             });
             automation.Start();
             var languages = TimerSettingsDialog.FreeLanguagesDialog(new FreeLanguages(false, null));
             if (failure != null) throw failure;
-            Check(languages != null && languages.Enabled && String.Join(",", languages.Codes.ToArray()) == "he,es",
-                "Free languages picker adds by code and name, removes, and resolves a regional code on Apply.");
+            Check(languages != null && languages.Enabled && String.Join(",", languages.Codes.ToArray()) == "he,es"
+                && languages.Limit("he") == 45 && languages.Limit("es") == 30,
+                "The languages picker adds by code and name, removes, and resolves a regional code on Apply.");
+            steps.Enqueue(form => {
+                Check(form.Controls.OfType<ListBox>().Single().Items[0].ToString() == "Hebrew: unlimited"
+                    && form.Controls.OfType<RadioButton>().Single(button => button.Text == "Unlimited").Checked,
+                    "A language chosen before limits existed stays unlimited.");
+                form.Controls.OfType<RadioButton>().Single(button => button.Text == "Limited to").Checked = true;
+                Check(form.Controls.OfType<ListBox>().Single().Items[0].ToString() == "Hebrew: 30 minutes a day",
+                    "With the session limit off, the time is for the day.");
+            });
+            automation.Start();
+            languages = TimerSettingsDialog.FreeLanguagesDialog(
+                new FreeLanguages(true, new System.Collections.Generic.List<string> { "he" }), false);
+            if (failure != null) throw failure;
+            Check(languages.Limit("he") == 30, "An unlimited language can be given a limit.");
             steps.Enqueue(form => {
                 Check(form.Text == "Bedtime schedule", "Expected the bedtime dialog.");
                 var originalFont = form.Font;

@@ -2,7 +2,7 @@ using System;
 using System.Globalization;
 using System.IO;
 
-internal enum LimitKind { Session, Bedtime, Daily }
+internal enum LimitKind { Session, Bedtime, Daily, Language }
 
 internal sealed class LimitNotice
 {

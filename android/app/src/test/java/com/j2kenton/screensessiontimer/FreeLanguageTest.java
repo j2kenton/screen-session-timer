@@ -149,7 +149,17 @@ public final class FreeLanguageTest {
                 FreeLanguage.TEXT_SIGNAL_MS + 1, true, HEBREW, APPS));
     }
 
-    @Test public void warningsNameTheFreeLanguagesToSwitchTo() {
+    @Test public void languagesChosenBeforeLimitsExistedStayUnlimited() {
+        Set<String> codes = FreeLanguage.parseCodes("he,es");
+        assertEquals("Spanish unlimited, Hebrew unlimited",
+                FreeLanguage.describe(FreeLanguage.parseLimits(codes, null)));
+        java.util.Map<String, Integer> limits = FreeLanguage.parseLimits(codes, "he=30,fr=10,es=x");
+        assertEquals("Spanish unlimited, Hebrew 30 min", FreeLanguage.describe(limits));
+        assertEquals("he=30", FreeLanguage.formatLimits(limits));
+        assertEquals(limits, FreeLanguage.parseLimits(codes, FreeLanguage.formatLimits(limits)));
+    }
+
+    @Test public void warningsNameTheLanguagesToSwitchTo() {
         assertEquals("To keep watching, switch to a video in Hebrew.", FreeLanguage.switchHint(HEBREW));
         assertEquals("To keep watching, switch to a video in Spanish, French or Hebrew.",
                 FreeLanguage.switchHint(FreeLanguage.parseCodes("fr,he,es")));

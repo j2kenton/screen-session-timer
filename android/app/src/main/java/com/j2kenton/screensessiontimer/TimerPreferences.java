@@ -3,7 +3,9 @@ package com.j2kenton.screensessiontimer;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 
 final class TimerPreferences {
@@ -208,7 +210,7 @@ final class TimerPreferences {
                 .remove("session_saved_elapsed").remove("session_boot_count");
     }
 
-    // Free languages on Android: off until a parent enables them and picks
+    // Bonus languages, saved under their old name: off until a parent enables them and picks
     // at least one language. Older installs have no keys, which reads as
     // off with the default video apps preselected in the picker.
     boolean freeLanguagesEnabled() { return preferences.getBoolean("free_languages_enabled", false); }
@@ -222,9 +224,28 @@ final class TimerPreferences {
         return stored == null ? FreeLanguage.defaultApps() : new HashSet<>(stored);
     }
 
-    void saveFreeLanguages(boolean enabled, Set<String> codes, Set<String> apps) {
+    /** Minutes for each chosen language, 0 for no limit; empty while the feature is off. */
+    Map<String, Integer> bonusLanguages() {
+        return freeLanguagesEnabled() ? languageLimits() : Collections.emptyMap();
+    }
+
+    Map<String, Integer> languageLimits() {
+        return FreeLanguage.parseLimits(freeLanguageCodes(), preferences.getString("language_limits", ""));
+    }
+
+    LanguageTime languageTime() {
+        return LanguageTime.restore(preferences.getString("language_time", null), System.currentTimeMillis());
+    }
+
+    void saveLanguageTime(LanguageTime time, long now) {
+        // commit(), as in saveDailyUsage: a force-stop must not lose the time used.
+        preferences.edit().putString("language_time", time.save(now, System.currentTimeMillis())).commit();
+    }
+
+    void saveFreeLanguages(boolean enabled, Map<String, Integer> languages, Set<String> apps) {
         preferences.edit().putBoolean("free_languages_enabled", enabled)
-                .putString("free_language_codes", FreeLanguage.formatCodes(codes))
+                .putString("free_language_codes", FreeLanguage.formatCodes(languages.keySet()))
+                .putString("language_limits", FreeLanguage.formatLimits(languages))
                 .putStringSet("free_language_apps", new HashSet<>(apps)).apply();
     }
 

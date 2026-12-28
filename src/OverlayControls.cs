@@ -271,7 +271,7 @@ internal sealed class TimerOverlay : Form
     }
 
     // The countdown has room for two lines. A longer message, such as a
-    // warning that also names the free languages, makes it taller while it shows.
+    // warning that also names the bonus languages, makes it taller while it shows.
     private bool FitText()
     {
         int needed = detail.GetPreferredSize(new Size(detail.Width, 0)).Height;
