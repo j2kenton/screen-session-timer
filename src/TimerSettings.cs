@@ -325,7 +325,7 @@ internal static class TimerSettingsDialog
                     : selected.Items.Count == 0 ? "Time for each language" : "Choose a language above to set its time";
                 unlimited.Checked = row != null && row.Minutes == 0;
                 limited.Checked = row != null && row.Minutes > 0;
-                if (row != null && row.Minutes > 0) minutes.Value = row.Minutes;
+                minutes.Value = row != null && row.Minutes > 0 ? row.Minutes : FreeLanguages.DefaultMinutes;
                 unlimited.Enabled = limited.Enabled = usable;
                 minutes.Enabled = usable && row.Minutes > 0;
                 remove.Enabled = usable;
@@ -388,7 +388,7 @@ internal static class TimerSettingsDialog
                 if (option == null) return;
                 int existing = selectedCodes().IndexOf(option.Code);
                 if (existing < 0) existing = selected.Items.Add(
-                    new LanguageRow(option, FreeLanguages.DefaultMinutes, period));
+                    new LanguageRow(option, 0, period));
                 selected.SelectedIndex = existing;
                 updatingPicker = true;
                 picker.SelectedItem = null;
@@ -972,6 +972,8 @@ internal static class LanguageCatalog
 // saved file and the class keep that name.
 internal sealed class FreeLanguages
 {
+    // Where the minutes start once a parent chooses to limit a language. Until
+    // then every bonus language is unlimited.
     public const int DefaultMinutes = 30;
     public readonly bool Enabled;
     public readonly List<string> Codes;

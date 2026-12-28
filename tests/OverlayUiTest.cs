@@ -212,14 +212,18 @@ internal static class OverlayUiTest
                 var limited = form.Controls.OfType<RadioButton>().Single(button => button.Text == "Limited to");
                 var minutes = form.Controls.OfType<NumericUpDown>().Single();
                 Check(selected.Items.Cast<object>().Select(row => row.ToString())
-                        .SequenceEqual(new[] { "Hebrew: 30 minutes a turn", "Spanish: 30 minutes a turn" })
-                    && selected.SelectedIndex == 1 && limited.Checked && minutes.Enabled,
-                    "Chosen suggestions should become the selected languages, each limited to half an hour at first.");
+                        .SequenceEqual(new[] { "Hebrew: unlimited", "Spanish: unlimited" })
+                    && selected.SelectedIndex == 1 && unlimited.Checked && !minutes.Enabled,
+                    "Chosen suggestions should become the selected languages, each unlimited until a parent limits it.");
+                limited.Checked = true;
+                Check(selected.Items[1].ToString() == "Spanish: 30 minutes a turn" && minutes.Enabled,
+                    "A language can be limited.");
                 unlimited.Checked = true;
                 Check(selected.Items[1].ToString() == "Spanish: unlimited" && !minutes.Enabled,
-                    "A language can be unlimited.");
+                    "A language can go back to unlimited.");
                 selected.SelectedIndex = 0;
-                Check(limited.Checked && minutes.Value == 30, "Each language shows its own time.");
+                Check(unlimited.Checked, "Each language shows its own time.");
+                limited.Checked = true;
                 minutes.Value = 45;
                 Check(selected.Items[0].ToString() == "Hebrew: 45 minutes a turn" && selected.Items[1].ToString() == "Spanish: unlimited",
                     "Changing one language's time leaves the others alone.");
@@ -233,7 +237,7 @@ internal static class OverlayUiTest
             var languages = TimerSettingsDialog.FreeLanguagesDialog(new FreeLanguages(false, null));
             if (failure != null) throw failure;
             Check(languages != null && languages.Enabled && String.Join(",", languages.Codes.ToArray()) == "he,es"
-                && languages.Limit("he") == 45 && languages.Limit("es") == 30,
+                && languages.Limit("he") == 45 && languages.Limit("es") == 0,
                 "The languages picker adds by code and name, removes, and resolves a regional code on Apply.");
             steps.Enqueue(form => {
                 Check(form.Controls.OfType<ListBox>().Single().Items[0].ToString() == "Hebrew: unlimited"

@@ -57,6 +57,31 @@ public final class LanguageTimeTest {
         assertEquals("", time.charged(Collections.emptyList(), languages));
     }
 
+    @Test public void everyLanguageIsPremiumUntilChosenAndThenWorksTheSame() {
+        String app = "com.google.android.youtube";
+        for (String code : FreeLanguage.OFFERED_CODES) {
+            FreeLanguage.Signal playing = new FreeLanguage.Signal(app, code, FreeLanguage.Source.CAPTIONS, 0);
+            java.util.List<FreeLanguage.Signal> signals = Collections.singletonList(playing);
+            java.util.Set<String> others = new java.util.TreeSet<>(FreeLanguage.OFFERED_CODES);
+            others.remove(code);
+            assertNull(code, FreeLanguage.verdict(app, signals, 0, true, others, FreeLanguage.defaultApps()));
+            assertEquals(code, FreeLanguage.verdict(app, signals, 0, true,
+                    Collections.singleton(code), FreeLanguage.defaultApps()).language);
+            time = new LanguageTime();
+            languages.clear();
+            languages.put(code, 0);
+            assertNull(code + " starts with no limit", play(code, 7_200));
+            languages.put(code, 30);
+            time = new LanguageTime();
+            play(PREMIUM, 600);
+            assertEquals(code, 30 * MINUTE, left(code));
+            play(code, 601);
+            assertEquals(code, 20 * MINUTE, left(code));
+            play(code, 1_202);
+            assertTrue(code, notice.grace);
+        }
+    }
+
     @Test public void aLanguageRunsOutWithShortNotice() {
         play("he", 1_802);
         assertTrue(notice.grace);

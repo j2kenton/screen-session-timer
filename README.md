@@ -38,7 +38,7 @@ Open **Bedtime schedule** or **Daily limit** from the Windows **Parent control p
 
 By default every video and game shares the session and daily limits. A parent can add **bonus languages**, each with its own time on top. Turn them on in **Limits → Bonus languages** in the Windows control panel or Android **Parent controls**. They are off until a parent adds at least one.
 
-- **Bonus languages** are the ones you add. Each is set separately to **Unlimited** or to its own number of minutes (30 to begin with).
+- **Bonus languages** are the ones you add. Each starts as **Unlimited**, and can be limited to its own number of minutes instead.
 - **Premium** is everything else: games, and videos in every language you did not add. It all shares one budget, which is the session and daily limits.
 
 Time comes out of whatever is playing. An hour of English uses the premium hour and leaves Hebrew alone; starting in Hebrew uses Hebrew's half hour and leaves the premium hour alone; switching between them charges each for its own part. If premium and bonus videos play at once, only premium is used. Of several bonus languages at once, the one with the least time left is used.

@@ -1559,7 +1559,7 @@ public class MainActivity extends Activity {
         Set<String> codes = new HashSet<>(languages.keySet());
         chooseSeveral("Choose languages", FreeLanguage.OFFERED_CODES, labels, codes, () -> {
             languages.keySet().retainAll(codes);
-            for (String code : codes) languages.putIfAbsent(code, FreeLanguage.DEFAULT_MINUTES);
+            for (String code : codes) languages.putIfAbsent(code, 0);
             refresh.run();
         });
     }

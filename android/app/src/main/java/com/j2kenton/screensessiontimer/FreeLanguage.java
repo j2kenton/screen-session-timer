@@ -300,6 +300,10 @@ final class FreeLanguage {
         return names.isEmpty() ? last : String.join(", ", names) + " or " + last;
     }
 
+    /**
+     * Where the minutes start once a parent chooses to limit a language. Until
+     * then every bonus language is unlimited.
+     */
     static final int DEFAULT_MINUTES = 30;
 
     /** "Hebrew 30 min, Spanish unlimited", for the panel and the usage log. */

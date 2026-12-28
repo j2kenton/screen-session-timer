@@ -3745,6 +3745,21 @@ internal static class Program
         run.Play("", 301);
         Assert(run.Left("he") == 1800 && run.Left("fr") == 600, "A five-minute break gives every language its time back");
 
+        // No language is special: unlimited until limited, then its own time.
+        foreach (string code in new[] { "en", "he", "ar", "ru", "fr", "ja" })
+        {
+            var codes = new List<string> { code };
+            run = new LanguageRun(new LanguageTime(null), new FreeLanguages(true, codes));
+            Assert(run.Play(code, 7200) == null, code + " starts with no limit");
+            run = new LanguageRun(new LanguageTime(null),
+                new FreeLanguages(true, codes, new Dictionary<string, int> { { code, 30 } }));
+            run.Play(LanguageTime.Premium, 600);
+            Assert(run.Left(code) == 1800, code + " time is not used by premium");
+            run.Play(code, 601);
+            Assert(run.Left(code) == 1200, code + " uses its own time");
+            Assert(run.Play(code, 1202).Grace, code + " runs out");
+        }
+
         // Premium runs out, the child switches, then lands on a premium video.
         run = new LanguageRun(new LanguageTime(null), languages) { PremiumOut = true };
         run.Play(LanguageTime.Premium, 60);
