@@ -48,14 +48,25 @@ final class TrackedApps {
         preferences.edit().putStringSet("extra_apps", new HashSet<>(extras)).apply();
     }
 
+    /** Installed apps that count without being ticked: known video apps and games. */
+    List<ApplicationInfo> automaticApps() {
+        return launcherApps(true);
+    }
+
+    /** Every other installed app; it counts only if a parent ticks it. */
     List<ApplicationInfo> selectableApps() {
+        return launcherApps(false);
+    }
+
+    private List<ApplicationInfo> launcherApps(boolean automatic) {
         Intent launcher = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
         List<ApplicationInfo> options = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         for (ResolveInfo result : packages.queryIntentActivities(launcher, 0)) {
             ApplicationInfo app = result.activityInfo.applicationInfo;
-            if (app.packageName.equals(context.getPackageName()) || ALWAYS_TRACKED.contains(app.packageName)
-                    || isGame(app) || !seen.add(app.packageName)) continue;
+            if (app.packageName.equals(context.getPackageName())
+                    || (ALWAYS_TRACKED.contains(app.packageName) || isGame(app)) != automatic
+                    || !seen.add(app.packageName)) continue;
             options.add(app);
         }
         options.sort(Comparator.comparing(this::label, String.CASE_INSENSITIVE_ORDER));

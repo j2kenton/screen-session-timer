@@ -1754,31 +1754,36 @@ public class MainActivity extends Activity {
                 + "\n\nOlder entries stay on this device.";
     }
 
+    /** What already counts comes first, so an unticked list does not read as nothing counted. */
     private void chooseApps() {
         TrackedApps tracked = new TrackedApps(this);
-        List<ApplicationInfo> available = tracked.selectableApps();
         Set<String> selected = new HashSet<>(tracked.extras());
-        String[] labels = new String[available.size()];
-        boolean[] checked = new boolean[available.size()];
-        for (int i = 0; i < available.size(); i++) {
-            ApplicationInfo app = available.get(i);
-            labels[i] = tracked.label(app);
-            checked[i] = selected.contains(app.packageName);
+        LinearLayout form = settingsForm();
+        sectionHeading(form, "Counted automatically");
+        addNote(form, ParentPanelText.AUTOMATIC_APPS_NOTE);
+        List<String> automatic = new ArrayList<>();
+        for (ApplicationInfo app : tracked.automaticApps()) automatic.add(tracked.label(app));
+        addText(form, ParentPanelText.automaticApps(automatic), 15, ink, true);
+        sectionHeading(form, "Also count (optional)");
+        addNote(form, ParentPanelText.EXTRA_APPS_NOTE);
+        for (ApplicationInfo app : tracked.selectableApps()) {
+            CheckBox box = new CheckBox(this);
+            box.setText(tracked.label(app));
+            box.setTextSize(16);
+            box.setMinHeight(dp(48));
+            box.setChecked(selected.contains(app.packageName));
+            box.setOnCheckedChangeListener((view, checked) -> {
+                if (checked) selected.add(app.packageName);
+                else selected.remove(app.packageName);
+            });
+            add(form, box, 0);
         }
-        new AlertDialog.Builder(this)
-                .setTitle("Tracked apps")
-                .setMultiChoiceItems(labels, checked, (dialog, which, isChecked) -> {
-                    String app = available.get(which).packageName;
-                    if (isChecked) selected.add(app);
-                    else selected.remove(app);
-                })
-                .setPositiveButton("Save", (dialog, which) -> {
-                    tracked.saveExtras(selected);
-                    UsageLog.append(this, "Parent changed additional tracked apps (" + selected.size() + " chosen)");
-                })
-                .setNegativeButton("Cancel", null)
-                .setOnDismissListener(dismissed -> { if (parentSession) showParentControls(); })
-                .show();
+        AlertDialog dialog = settingsDialog("Tracked apps", form, "Save");
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            tracked.saveExtras(selected);
+            UsageLog.append(this, "Parent changed additional tracked apps (" + selected.size() + " chosen)");
+            dialog.dismiss();
+        });
     }
 
     private TextView addText(LinearLayout parent, String text, int size, int color, boolean bold) {
