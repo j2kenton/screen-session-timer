@@ -109,7 +109,7 @@ Chrome's `ExtensionInstallForcelist` policy can force-install an extension and s
 
 #### Update on Windows
 
-To opt in, click the tray icon, open **Parent control panel**, enter the parent PIN once, and choose **This device → Automatic updates**. The updater checks after at least five minutes between turns and rechecks activity before restarting. ZIP installations use versioned GitHub releases and verify the download. Git clones automatically fast-forward a clean `master` checkout from the official `origin`. If the Chrome extension changes, reload it from `chrome://extensions` after updating.
+To opt in, click the tray icon, open **Parent control panel**, enter the parent PIN once, and choose **This device → Automatic updates**. The updater checks after at least five minutes between turns and rechecks activity before restarting. ZIP installations use versioned GitHub releases and verify the download. Git clones automatically fast-forward a clean `master` checkout from the official `origin`. An update installs while Chrome is open unless it changes the Chrome bridge; then it waits for Chrome to be closed, and the timer keeps running meanwhile. If the Chrome extension changes, the last update result asks you to reload it from `chrome://extensions`.
 
 1. Click the stopwatch in the Windows tray and choose **Parent control panel → This device → Check for updates now…**. If the timer is closed or its tray menu is from an older version, open **Update Screen Session Timer.exe** from the timer folder.
 2. If the timer needs to restart and the control panel is closed, enter your parent PIN when it prompts you. With the panel already open, no second prompt appears.

@@ -124,6 +124,9 @@ if ($Test) {
         "/out:$bridgeTest", $bridgeSource, $chromeSource, $bridgeTestSource)
     & $bridgeTest $output
     if ($LASTEXITCODE -ne 0) { throw 'The Chrome native bridge test failed.' }
+    # In Windows PowerShell, which is what the updater runs in.
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'tests\updater.test.ps1') -Bridge $bridge
+    if ($LASTEXITCODE -ne 0) { throw 'The updater test failed.' }
     & node (Join-Path $PSScriptRoot 'tests\chrome-playback.test.cjs')
     if ($LASTEXITCODE -ne 0) { throw 'The Chrome extension tests failed.' }
 }
