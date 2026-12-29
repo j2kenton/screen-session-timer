@@ -4,7 +4,9 @@ $ErrorActionPreference = 'Stop'
 $appName = 'Screen Session Timer.exe'
 $updaterName = 'Update Screen Session Timer.exe'
 $assetName = 'Screen-Session-Timer-Windows-x64.zip'
+$bridgeName = 'bin/ChromeTimerBridge.exe'
 $repository = 'j2kenton/screen-session-timer'
+$closeChrome = 'Exit Chrome so the updater can replace its bridge, then try again.'
 $scratch = if ($BuildFromSource) {
     Join-Path ([IO.Path]::GetTempPath()) ('ScreenSessionTimer-' + [Guid]::NewGuid().ToString('N'))
 } else { $PSScriptRoot }
@@ -135,7 +137,7 @@ function Get-PublishedFiles([string]$Application) {
     Write-UpdateStatus "Downloaded release $($release.tag_name)."
 
     $files = @($appName, $updaterName, 'Set Up Chrome.exe', 'Start here.txt', 'LICENSE',
-        'bin/ChromeTimerBridge.exe', 'chrome/manifest.json', 'chrome/content.js', 'chrome/playback.js', 'chrome/worker.js')
+        $bridgeName, 'chrome/manifest.json', 'chrome/content.js', 'chrome/playback.js', 'chrome/worker.js')
     $stage = Join-Path $scratch 'release'
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $archive = [IO.Compression.ZipFile]::OpenRead($zip)
@@ -151,14 +153,63 @@ function Get-PublishedFiles([string]$Application) {
     return $files
 }
 
+# Every release rebuilds the Chrome bridge, and the compiler gives each build
+# its own time stamp and id, so identical code still differs in a few bytes.
+# Leave those out: otherwise every release would replace a file that Chrome
+# keeps open, and none could install until Chrome was closed.
+function Get-BridgeHash([string]$Path) {
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    $latin = [Text.Encoding]::GetEncoding(28591).GetString($bytes)
+    $metadata = $latin.IndexOf('BSJB', [StringComparison]::Ordinal)
+    $guids = if ($metadata -ge 0) { $latin.IndexOf("#GUID`0", $metadata, [StringComparison]::Ordinal) } else { -1 }
+    if ($guids -ge 8) {
+        $id = $metadata + [BitConverter]::ToInt32($bytes, $guids - 8)
+        $stamp = [BitConverter]::ToInt32($bytes, 0x3c) + 8
+        if ($id -gt 0 -and $id + 16 -le $bytes.Length -and $stamp -gt 0 -and $stamp + 4 -le $bytes.Length) {
+            [Array]::Clear($bytes, $id, 16)
+            [Array]::Clear($bytes, $stamp, 4)
+        }
+    }
+    $algorithm = [Security.Cryptography.SHA256]::Create()
+    try { return [BitConverter]::ToString($algorithm.ComputeHash($bytes)) }
+    finally { $algorithm.Dispose() }
+}
+
+# The files this release really changes. A release that leaves the Chrome
+# extension and its bridge alone must not touch them, even though it carries a
+# new build of one and a new version number in the other.
+function Select-ChangedFiles([string]$Stage, [string]$Folder, [string[]]$Files) {
+    $changed = @($Files | Where-Object {
+        $source = Join-Path $Stage $_
+        $target = Join-Path $Folder $_
+        if ($_ -eq $bridgeName -and [IO.File]::Exists($target)) { (Get-BridgeHash $source) -ne (Get-BridgeHash $target) }
+        else { Test-Changed $source $target }
+    })
+    $extension = @($changed | Where-Object { $_ -like 'chrome/*' })
+    if ($extension.Count -eq 1 -and $extension[0] -eq 'chrome/manifest.json') {
+        $target = Join-Path $Folder $extension[0]
+        if ([IO.File]::Exists($target)) {
+            $version = '"version"\s*:\s*"[^"]*"'
+            $new = [IO.File]::ReadAllText((Join-Path $Stage $extension[0])) -replace $version
+            $old = [IO.File]::ReadAllText($target) -replace $version
+            if ($new -ceq $old) { $changed = @($changed | Where-Object { $_ -ne $extension[0] }) }
+        }
+    }
+    return $changed
+}
+
+function Test-InUse([string]$Path) {
+    if (![IO.File]::Exists($Path)) { return $false }
+    try { [IO.File]::Open($Path, 'Open', 'ReadWrite', 'None').Dispose(); return $false }
+    catch [IO.IOException] { return $true }
+}
+
 function Install-PublishedFiles([string]$Folder, [string[]]$Files) {
     $stage = Join-Path $scratch 'release'
     foreach ($file in $Files) {
         $target = Join-Path $Folder $file
-        if (![IO.File]::Exists($target)) { continue }
-        try { [IO.File]::Open($target, 'Open', 'ReadWrite', 'None').Dispose() }
-        catch [IO.IOException] {
-            if ($file -eq 'bin/ChromeTimerBridge.exe') { throw 'Exit Chrome so the updater can replace its bridge, then try again.' }
+        if (Test-InUse $target) {
+            if ($file -eq $bridgeName) { throw $closeChrome }
             throw "Could not replace $file. Close the app using it, then try again."
         }
     }
@@ -269,12 +320,22 @@ function Invoke-Update {
         }
     } else {
         $stage = Join-Path $scratch 'release'
-        $files = @(Get-PublishedFiles $application | Where-Object { Test-Changed (Join-Path $stage $_) (Join-Path $folder $_) })
+        $published = @(Get-PublishedFiles $application)
+        if (!$published.Count) { return }
+        $files = @(Select-ChangedFiles $stage $folder $published)
         if (!$files.Count) {
             Write-Host 'Screen Session Timer is already up to date.'
             Write-UpdateStatus 'Up to date: the latest release matches the installed files.'
             return
         }
+    }
+
+    # Find out before the timer closes. Closing it first meant that, with Chrome
+    # open, it was stopped and reopened again and again without ever updating.
+    if (!$clone -and $files -contains $bridgeName -and (Test-InUse (Join-Path $folder $bridgeName))) {
+        if (!$AutomaticToken) { throw $closeChrome }
+        Write-UpdateStatus 'An update is waiting for Chrome to be closed.'
+        return
     }
 
     $running = @(Get-RunningTimer $application)
@@ -304,6 +365,11 @@ function Invoke-Update {
     Write-Host 'Screen Session Timer has been updated and restarted.'
     Write-UpdateStatus "Update installed and the timer restarted (version $([Reflection.AssemblyName]::GetAssemblyName($application).Version.ToString(3)))."
     if ($extensionChanged) {
+        # Chrome keeps running the old extension, and an automatic update has no
+        # window to say so in. The log and control panel are where a parent looks.
+        if ($AutomaticToken) {
+            Write-UpdateStatus 'Updated, and the Chrome extension changed: reload it at chrome://extensions, then refresh open videos.'
+        }
         if (!$clone) { Write-Host 'If you use Chrome playback, reload Screen Session Timer at chrome://extensions and refresh your open video tabs.' }
         if (!$AutomaticToken -and ![Console]::IsInputRedirected) { $null = Read-Host 'Press Enter to close' }
     }
