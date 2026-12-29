@@ -10,7 +10,8 @@ import java.util.List;
 final class ParentPanelText {
     // Keep these two in step with TrackedApps, which decides what counts.
     static final String AUTOMATIC_APPS_NOTE = "The timer tries to identify games and videos by itself. "
-            + "It counts any app Android marks as a game, plus YouTube, YouTube Kids, Netflix and Disney+.";
+            + "It counts any app Android marks as a game or video app, "
+            + "plus YouTube, YouTube Kids, Netflix and Disney+.";
     static final String EXTRA_APPS_NOTE = "You don\u2019t need to tick anything here. To make sure another app "
             + "counts too, such as a game or video app missing from the list above, tick it.";
 

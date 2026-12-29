@@ -1568,7 +1568,10 @@ public class MainActivity extends Activity {
         TrackedApps tracked = new TrackedApps(this);
         List<String> available = new ArrayList<>();
         for (String app : FreeLanguage.DEFAULT_APPS) if (installed(app)) available.add(app);
-        for (String app : tracked.extras())
+        // An app that counts by itself has no tick, so it must be offered here too.
+        List<String> others = tracked.videoApps();
+        others.addAll(tracked.extras());
+        for (String app : others)
             if (!available.contains(app) && installed(app)) available.add(app);
         List<String> labels = new ArrayList<>();
         for (String app : available) labels.add(tracked.label(app));

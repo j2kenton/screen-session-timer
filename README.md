@@ -3,7 +3,7 @@
 A screen-time timer with a shared countdown for games and video, optional spoken reminders, and a configurable cutoff.
 
 - [Windows](#windows) tracks Roblox and supported video playback in Chrome. It can put the PC to sleep.
-- [Android](#android) tracks games and supported video apps in the foreground. It can lock the phone.
+- [Android](#android) tracks games and video apps in the foreground. It can lock the phone.
 
 ![Windows countdown showing 36:52 remaining over a fictional game](docs/screenshot-windows.jpg)
 
@@ -192,7 +192,7 @@ The Android preview runs on Android 9 or newer.
 2. Tap **Allow usage access**, select **Screen Session Timer**, then enable **Permit usage access** and go back.
 3. If **Enable screen lock** is visible, tap it, select **Screen Session Timer** in Android's Accessibility settings, and turn on the service. The Accessibility shortcut is optional.
 4. For countdown and warning notifications, tap **Allow timer notifications**. Tracking and screen lock use Usage Access and the Accessibility service.
-5. Open a game, YouTube, YouTube Kids, Netflix, or Disney+. The countdown starts automatically once the permissions are enabled. The defaults are 60 minutes to stop plus a 10-minute buffer before screen lock. To check the cutoff quickly, select **Parent controls → Run one-minute test**.
+5. Open a game or a video app, such as YouTube, YouTube Kids, Netflix, or Disney+. The countdown starts automatically once the permissions are enabled. The defaults are 60 minutes to stop plus a 10-minute buffer before screen lock. To check the cutoff quickly, select **Parent controls → Run one-minute test**.
 6. Switch to Home or another untracked app, then return. The shared countdown should pause and resume within about a second. A five-minute break clears the time used. The current turn is saved on the phone, so force-stopping the app, toggling Accessibility, rebooting or updating does not start a fresh turn; time while the service was off counts against a turn that was running, and a paused turn still needs its five-minute break after the service returns. A turn that was running when the phone rebooted or the service stopped starts fresh if the timer is off for half an hour or more.
 7. Expect a warning with about ten seconds left until lock. After the session limit locks the phone, a verified device unlock starts a fresh turn automatically. If the app cannot verify the unlock, use **Parent controls → Start new turn**. The phone tries to lock again after a one-minute reminder if tracked activity continues.
 
@@ -220,7 +220,7 @@ Open **App info for restricted settings** from the timer. You can also go to **S
 
 ### Bonus languages on Android
 
-[Bonus languages](#bonus-languages) work the same way on Android. Turn them on in **Parent controls → Limits → Bonus languages**, choose the languages, tap each one to set its time, and choose which video apps they apply to (YouTube, YouTube Kids, Netflix and Disney+ by default; games are always premium). The overlay shows the time left in the language that is playing, or says it is unlimited, and the usage log records how the language was told (for example **Hebrew captions detected**). On Android an open video app counts even while browsing or paused, and that time is premium. Warnings name only the languages that can be detected with the access below; without either permission, no language is suggested.
+[Bonus languages](#bonus-languages) work the same way on Android. Turn them on in **Parent controls → Limits → Bonus languages**, choose the languages, tap each one to set its time, and choose which video apps they apply to (YouTube, YouTube Kids, Netflix and Disney+ by default, and you can add any other video app that counts; games are always premium). The overlay shows the time left in the language that is playing, or says it is unlimited, and the usage log records how the language was told (for example **Hebrew captions detected**). On Android an open video app counts even while browsing or paused, and that time is premium. Warnings name only the languages that can be detected with the access below; without either permission, no language is suggested.
 
 Android has no way to ask an app which audio or caption track is playing, so this is inference from what is visible: captions on screen first, then the playing video's title from its media session. Other title-like text on screen is used only when an app plays something without giving a title, so Hebrew suggestions, comments or a Hebrew-language phone do not make an English video count as Hebrew. Languages with a distinctive script (such as Hebrew) can be recognised from any of those; the listed Latin-script languages are recognised only from caption wording. If the language cannot be told, the video is premium, and so are browsing and paused videos. A Hebrew title on an English video would be read as Hebrew, and captions in another language than the audio would label the video by the captions. A new title is checked within a couple of seconds; without notification access, a verdict from captions can last up to 45 seconds after they end.
 
@@ -231,7 +231,7 @@ Two one-time Android settings, both linked from the Bonus languages screen, make
 
 ### What the timer counts
 
-The timer tries to identify games and videos by itself: it counts any app Android marks as a game, plus YouTube, YouTube Kids, Netflix and Disney+. Nothing needs to be ticked for these. **Parent controls → Limits → Tracked apps** shows which of them are on the device. The tick list below them is optional and only adds apps, such as a game Android does not mark as one or another video app. It cannot remove an app that counts automatically.
+The timer tries to identify games and videos by itself: it counts any app Android marks as a game or video app, plus YouTube, YouTube Kids, Netflix and Disney+. Nothing needs to be ticked for these. **Parent controls → Limits → Tracked apps** shows which of them are on the device. The tick list below them is optional and only adds apps, such as a game or video app that Android does not mark as one. The mark comes from the app or the store that installed it, so an app for making videos can carry it too. An app that counts automatically cannot be excluded.
 
 Game menus, video browsing, and paused videos count while a tracked app is in the foreground. Chrome and other browsers are outside the default list. A tracked app in split screen or picture-in-picture counts while its window is on screen, even if another app has focus.
 
