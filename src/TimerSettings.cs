@@ -271,48 +271,50 @@ internal static class TimerSettingsDialog
 
     // perTurn is false while the session limit is off: there are no turns then,
     // so a language's time is for the day.
-    public static FreeLanguages FreeLanguagesDialog(FreeLanguages current, bool perTurn = true)
+    public static FreeLanguages FreeLanguagesDialog(FreeLanguages current, bool perTurn = true, bool premiumLimited = true)
     {
         using (var form = Create("Bonus languages",
             "Each language you add has its own time, or no limit. Games and videos in every other language "
-            + "are premium: they share the session and daily limits. Bedtime applies to everything.", 80))
+            + "are premium: they share the session and daily limits. When a language\u2019s own time runs out, its "
+            + "videos keep playing and use premium time. Bedtime applies to everything.", 120))
         {
             string period = perTurn ? "a turn" : "a day";
-            form.ClientSize = new Size(DialogWidth, 536);
+            form.ClientSize = new Size(DialogWidth, 576);
             var enabled = new CheckBox { Text = "Enable bonus languages", Checked = current.Enabled,
-                Left = 16, Top = 98, Width = ContentWidth, Height = 30 };
+                Left = 16, Top = 138, Width = ContentWidth, Height = 30 };
             form.Controls.Add(enabled);
 
-            form.Controls.Add(new Label { Text = "Add a language: type its name or code", Left = 16, Top = 134, Width = ContentWidth, Height = 24 });
+            form.Controls.Add(new Label { Text = "Add a language: type its name or code", Left = 16, Top = 174, Width = ContentWidth, Height = 24 });
             var picker = new ComboBox { AccessibleName = "Add a language: type a language name or code and choose a suggestion",
-                Left = 16, Top = 158, Width = 292, DropDownStyle = ComboBoxStyle.DropDown,
+                Left = 16, Top = 198, Width = 292, DropDownStyle = ComboBoxStyle.DropDown,
                 AutoCompleteMode = AutoCompleteMode.None, MaxDropDownItems = 12, IntegralHeight = false };
             var add = new Button { Text = "Add", AccessibleName = "Add language",
-                Left = 316, Top = 157, Width = 88, Height = 30 };
+                Left = 316, Top = 197, Width = 88, Height = 30 };
             form.Controls.AddRange(new Control[] { picker, add });
 
-            form.Controls.Add(new Label { Text = "Your bonus languages", Left = 16, Top = 198, Width = ContentWidth, Height = 24 });
-            var selected = new ListBox { AccessibleName = "Selected bonus languages", Left = 16, Top = 222,
+            form.Controls.Add(new Label { Text = "Your bonus languages", Left = 16, Top = 238, Width = ContentWidth, Height = 24 });
+            var selected = new ListBox { AccessibleName = "Selected bonus languages", Left = 16, Top = 262,
                 Width = 292, Height = 92, IntegralHeight = false };
             // Codes saved by older versions show as their language; a code the
             // catalogue does not know is kept (and removable), not dropped.
             foreach (string code in current.Codes)
                 selected.Items.Add(new LanguageRow(LanguageCatalog.ForCode(code), current.Limit(code), period));
             var remove = new Button { Text = "Remove", AccessibleName = "Remove selected language",
-                Left = 316, Top = 222, Width = 88, Height = 34 };
+                Left = 316, Top = 262, Width = 88, Height = 34 };
             form.Controls.AddRange(new Control[] { selected, remove });
 
-            var timeLabel = new Label { Left = 16, Top = 324, Width = ContentWidth, Height = 24 };
-            var unlimited = new RadioButton { Text = "Unlimited", Left = 16, Top = 350, Width = 110, Height = 28 };
-            var limited = new RadioButton { Text = "Limited to", Left = 130, Top = 350, Width = 104, Height = 28 };
-            var minutes = new NumericUpDown { AccessibleName = "Minutes " + period, Left = 236, Top = 351, Width = 66,
+            var timeLabel = new Label { Left = 16, Top = 364, Width = ContentWidth, Height = 24 };
+            var unlimited = new RadioButton { Text = "Unlimited", Left = 16, Top = 390, Width = 110, Height = 28 };
+            var limited = new RadioButton { Text = "Limited to", Left = 130, Top = 390, Width = 104, Height = 28 };
+            var minutes = new NumericUpDown { AccessibleName = "Minutes " + period, Left = 236, Top = 391, Width = 66,
                 Minimum = 1, Maximum = TimerDefaults.MaxMinutes, Value = FreeLanguages.DefaultMinutes };
-            var unit = new Label { Text = "minutes " + period, Left = 306, Top = 354, Width = 110, Height = 24 };
+            var unit = new Label { Text = "minutes " + period, Left = 306, Top = 394, Width = 110, Height = 24 };
             form.Controls.AddRange(new Control[] { timeLabel, unlimited, limited, minutes, unit });
 
-            var note = new Label { Left = 16, Top = 390, Width = ContentWidth, Height = 78,
+            var note = new Label { Left = 16, Top = 430, Width = ContentWidth, Height = 78,
                 Text = (perTurn ? "A new turn or a five-minute break gives the time back, until the daily limit is used up. "
                         : "The time comes back at midnight. ")
+                    + (premiumLimited ? "" : "The session and daily limits are both off, so videos do not stop when it runs out. ")
                     + "Works for Chrome videos. A video whose language can\u2019t be detected counts as premium." };
             form.Controls.Add(note);
 
@@ -1025,12 +1027,11 @@ internal sealed class FreeLanguages
         return name == "" ? code : name;
     }
 
-    // "Hebrew", "Hebrew or Spanish", "Hebrew, Spanish or any premium language".
-    public static string Either(ICollection<string> codes, bool premium = false)
+    // "Hebrew", "Hebrew or Spanish", "Hebrew, Spanish or Russian".
+    public static string Either(ICollection<string> codes)
     {
         var names = new List<string>();
         foreach (string code in codes) names.Add(Name(code));
-        if (premium) names.Add("any premium language");
         if (names.Count == 0) return "";
         string last = names[names.Count - 1];
         names.RemoveAt(names.Count - 1);

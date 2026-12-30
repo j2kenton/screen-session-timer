@@ -40,6 +40,13 @@ public final class LanguageTimeTest {
         return notice;
     }
 
+    /** As the timer does: a language whose time is used up counts as premium. */
+    private LimitNotice playOn(String code, int seconds) {
+        for (int second = 0; second < seconds; second++)
+            play(time.usedUp(code, languages) ? PREMIUM : code, 1);
+        return notice;
+    }
+
     private long left(String code) { return time.remaining(code, languages); }
 
     @Test public void eachLanguageHasItsOwnTime() {
@@ -77,29 +84,45 @@ public final class LanguageTimeTest {
             assertEquals(code, 30 * MINUTE, left(code));
             play(code, 601);
             assertEquals(code, 20 * MINUTE, left(code));
-            play(code, 1_202);
-            assertTrue(code, notice.grace);
+            assertNull(code + " runs out and carries on", playOn(code, 1_202));
+            assertTrue(code, time.usedUp(code, languages));
         }
     }
 
-    @Test public void aLanguageRunsOutWithShortNotice() {
-        play("he", 1_802);
-        assertTrue(notice.grace);
-        assertEquals(LanguageTime.NOTICE_MS - 1_000, notice.remaining);
+    @Test public void aLanguageThatRunsOutCarriesOnAsPremium() {
+        playOn("he", 1_801);
+        assertFalse("Nothing locks", notice.grace);
+        assertTrue(time.usedUp("he", languages));
+        assertFalse(time.usedUp("fr", languages));
+        assertFalse("Unlimited never runs out", time.usedUp("es", languages));
         assertEquals(FreeLanguage.parseCodes("es,fr"), time.withTimeLeft(languages));
-        play("he", 120);
-        assertEquals(0, notice.remaining);
-        // Still open after the lock: time enough to switch, but no more Hebrew.
-        time.locked();
-        play("", 20);
-        play("he", 1);
-        assertTrue(notice.grace);
-        assertEquals(30_000, notice.remaining);
+        assertNull("There is premium time left", playOn("he", 3_600));
+        assertEquals("Premium, so not sheltered by an unlimited one", "he",
+                time.charged(Arrays.asList("es", "he"), languages));
+        premiumOut = true;
+        assertNull("The end of premium time has its own buffer", playOn("he", 60));
+        premiumOut = false;
         play("", 290);
-        play("he", 2);
-        assertTrue("A short pause does not give the time back", notice.grace);
+        playOn("he", 2);
+        assertEquals("A short pause does not give the time back", 0, left("he"));
         play("", 301);
         assertEquals(30 * MINUTE, left("he"));
+    }
+
+    @Test public void withPremiumOutTooThereAreTwoMinutesToStop() {
+        premiumOut = true;
+        playOn("he", 1_801);
+        assertFalse("Hebrew keeps going past the end of premium time", notice.grace);
+        playOn("he", 1);
+        assertTrue(notice.grace);
+        assertEquals(LanguageTime.NOTICE_MS, notice.remaining);
+        playOn("he", 120);
+        assertEquals(0, notice.remaining);
+        // Still open after the lock: time enough to switch.
+        time.locked();
+        play("", 20);
+        playOn("he", 1);
+        assertEquals(30_000, notice.remaining);
     }
 
     @Test public void landingOnPremiumAfterItRanOutGivesTwoMinutesToSwitchBack() {
@@ -127,19 +150,19 @@ public final class LanguageTimeTest {
 
     @Test public void usedUpDailyLimitHoldsTheTimeUntilTomorrow() {
         mayRenew = false;
-        play("he", 1_900);
+        playOn("he", 1_900);
         play("", 400);
-        play("he", 1);
+        playOn("he", 1);
         mayRenew = true;
-        play("he", 5);
+        playOn("he", 5);
         assertEquals(0, left("he"));
         mayRenew = false;
         today--;
-        play("he", 1);
+        playOn("he", 1);
         assertEquals("Setting the clock back earns nothing", 0, left("he"));
         today += 2;
-        play("he", 1);
-        assertFalse(notice.grace);
+        playOn("he", 2);
+        assertTrue(left("he") > 29 * MINUTE);
     }
 
     @Test public void restartKeepsTheTimeUsed() {
@@ -164,6 +187,21 @@ public final class LanguageTimeTest {
         assertEquals(30 * MINUTE, LanguageTime.restore("nonsense", 0).remaining("he", languages));
     }
 
+    @Test public void premiumTimeAfterALanguageIsNotTimeAway() {
+        play("he", 601);
+        long wall = 1_000_000;
+        String saved = "";
+        for (int second = 0; second < 2_400; second++) {
+            play(PREMIUM, 1);
+            wall += 1_000;
+            if (time.shouldSave()) saved = time.save(now, wall);
+        }
+        time = LanguageTime.restore(saved, wall + MINUTE);
+        now = 0;
+        play(PREMIUM, 1);
+        assertEquals(20 * MINUTE, left("he"));
+    }
+
     @Test public void turningOffAppDetectionIsNotABreak() {
         play("he", 601);
         for (int second = 0; second < 600; second++) time.suspend(now += 1_000);
@@ -173,18 +211,29 @@ public final class LanguageTimeTest {
 
     @Test public void messagesSayWhereThereIsTimeLeft() {
         LanguageMessage message = LanguageMessage.of(new LimitNotice(LimitNotice.Kind.LANGUAGE, 1, 0, 2 * MINUTE, 2 * MINUTE),
-                LanguageMessage.PREMIUM, true, FreeLanguage.parseCodes("he,es"), false);
+                LanguageMessage.PREMIUM, "", FreeLanguage.parseCodes("he,es"), false);
         assertEquals("You don’t have any time left for premium languages. Switch back to a video in Spanish or Hebrew, "
                 + "or the phone will lock in 2 minutes.", message.spoken);
         assertEquals("No premium time left", message.title);
         message = LanguageMessage.of(new LimitNotice(LimitNotice.Kind.LANGUAGE, 1, 0, 45_000, 2 * MINUTE),
-                "Hebrew", false, Collections.emptySet(), true);
-        assertEquals("Switch to a video in any premium language.", message.hint);
+                LanguageMessage.PREMIUM, "Hebrew", FreeLanguage.parseCodes("es"), false);
+        assertEquals("No Hebrew or premium time left", message.title);
+        assertEquals("Switch to a video in Spanish.", message.hint);
         message = LanguageMessage.of(new LimitNotice(LimitNotice.Kind.LANGUAGE, 1, 0, 45_000, 2 * MINUTE),
-                "Hebrew", false, Collections.emptySet(), false);
-        assertEquals("You don’t have any time left for Hebrew. The phone will lock in 45 seconds.", message.spoken);
+                LanguageMessage.PREMIUM, "Hebrew", Collections.emptySet(), false);
+        assertEquals("You don’t have any time left for Hebrew or premium languages. The phone will lock in 45 seconds.",
+                message.spoken);
         message = LanguageMessage.of(new LimitNotice(LimitNotice.Kind.LANGUAGE, 1, 5 * MINUTE, 0, 2 * MINUTE),
-                "Hebrew", false, Collections.emptySet(), false);
+                "Hebrew", "", FreeLanguage.parseCodes("es"), true);
+        assertEquals("Hebrew time will be up in 5 minutes. After that, it will use premium time.", message.spoken);
+        message = LanguageMessage.continues("Hebrew", 24 * MINUTE + 1_000);
+        assertEquals("Hebrew time is used up. You can keep watching, but it now uses your premium time. "
+                + "You have 25 minutes of premium time left.", message.spoken);
+        assertEquals("Hebrew time is used up. Now using premium time.", message.hint);
+        message = LanguageMessage.continues("Hebrew", -1);
+        assertEquals("Hebrew time is used up. You can keep watching. It counts as premium time now.", message.spoken);
+        message = LanguageMessage.of(new LimitNotice(LimitNotice.Kind.LANGUAGE, 1, 5 * MINUTE, 0, 2 * MINUTE),
+                "Hebrew", "", Collections.emptySet(), false);
         assertEquals("Hebrew time will be up in 5 minutes. After that, it’s time to stop.", message.spoken);
     }
 }

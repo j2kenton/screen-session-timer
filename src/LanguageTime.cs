@@ -4,10 +4,12 @@ using System.Globalization;
 using System.IO;
 
 // How much of its own time each bonus language has used, and the short notice
-// a child gets on a video whose time is used up. Everything else (games, and
-// videos in a language the parent did not add) is premium and shares the
-// session and daily limits, which are kept elsewhere; this class only needs to
-// know whether that time is out. Android mirrors this in LanguageTime.java.
+// a child gets on coming back to premium once that time is out. Everything else
+// (games, and videos in a language the parent did not add) is premium and
+// shares the session and daily limits, which are kept elsewhere; this class only
+// needs to know whether that time is out. A bonus language whose time is used up
+// does not stop the video: it is premium from then on, and the caller passes it
+// as Premium. Android mirrors this in LanguageTime.java.
 //
 // A language's time belongs to the turn, like the session limit: it comes back
 // after a five-minute break or with a new turn. The caller stops it coming back
@@ -16,7 +18,7 @@ using System.IO;
 internal sealed class LanguageTime
 {
     public const string Premium = "premium";
-    // Playing something with no time left: this long to switch before sleep.
+    // Back on premium with no time left: this long to switch before sleep.
     public const double NoticeSeconds = 120;
     // The notice is shared by the whole turn, so switching back and forth does
     // not earn a new one each time. It comes back one second for every five
@@ -86,21 +88,26 @@ internal sealed class LanguageTime
         return Math.Max(0, minutes * 60 - spent);
     }
 
+    // It had a limit and that is spent, so its videos use premium time.
+    public bool UsedUp(string code, FreeLanguages languages)
+    {
+        double? remaining = Remaining(code, languages);
+        return remaining.HasValue && remaining.Value <= 0;
+    }
+
     // The languages worth switching to, in the parent's order.
     public List<string> WithTimeLeft(FreeLanguages languages)
     {
         var left = new List<string>();
         if (!languages.Enabled) return left;
         foreach (string code in languages.Codes)
-        {
-            double? remaining = Remaining(code, languages);
-            if (!remaining.HasValue || remaining.Value > 0) left.Add(code);
-        }
+            if (!UsedUp(code, languages)) left.Add(code);
         return left;
     }
 
     // Of several bonus videos playing at once, the one to charge: the one with
-    // the least time left, so an unlimited one cannot shelter a limited one.
+    // the least time left, so an unlimited one cannot shelter a limited one, or
+    // one that is used up and so premium.
     public string Charged(ICollection<string> codes, FreeLanguages languages)
     {
         string charged = "";
@@ -116,7 +123,8 @@ internal sealed class LanguageTime
     // now: "" (nothing), Premium, or a bonus language code. premiumOut: the
     // session or daily limit has been reached. mayRenew: a break gives the time
     // back. Returns the limit that applies to this video, or null when it is
-    // unlimited or premium time is still being counted elsewhere.
+    // unlimited or premium time is still being counted elsewhere. A language's
+    // last moment is still its own; UsedUp is true from then on.
     public LimitNotice Update(string now, FreeLanguages languages, bool premiumOut, bool mayRenew,
         DateTime today, double monotonic, DateTime? utcNow = null)
     {
@@ -156,11 +164,10 @@ internal sealed class LanguageTime
         else if (bonus) switchedFor += elapsed;
 
         double? left = bonus ? Remaining(now, languages) : null;
-        bool isOut = bonus ? left.HasValue && left.Value <= 0
-            : now == Premium && premiumOut && switchedFor >= SwitchedSeconds;
+        bool isOut = now == Premium && premiumOut && switchedFor >= SwitchedSeconds;
         if (isOut)
         {
-            if (!wasOut || missed || now != playing)
+            if (!wasOut || missed)
             {
                 arrivals++;
                 if (sleptSinceNotice) { notice = Math.Max(notice, NoticeAfterSleep); sleptSinceNotice = false; }
@@ -174,8 +181,10 @@ internal sealed class LanguageTime
             dirty |= elapsed > 0;
         }
 
-        // Saved as playing or idle, which decides what a restart means.
-        dirty |= used.Count > 0 && (now == "") != (playing == "");
+        // Saved as playing or idle, and when, which decides what a restart
+        // means. Premium counts too: a restart after half an hour of it is not
+        // half an hour away.
+        dirty |= used.Count > 0 && ((now == "") != (playing == "") || (now != "" && elapsed > 0));
         bool changed = now != playing || isOut != wasOut || !started;
         started = true;
         previous = monotonic;
@@ -183,11 +192,11 @@ internal sealed class LanguageTime
         wasOut = isOut;
         if (dirty && (changed || Renewed || monotonic - lastSave >= 5)) Save(monotonic, utcNow);
 
-        // One warning sequence per arrival on a video without time, and one per
+        // One warning sequence per arrival on premium without time, and one per
         // language while it still has some.
         if (isOut) return new LimitNotice(LimitKind.Language, arrivals, 0, notice, NoticeSeconds);
         return left.HasValue ? new LimitNotice(LimitKind.Language,
-            -(turns * 1000 + languages.Codes.IndexOf(now) + 1), left.Value, 0, NoticeSeconds) : null;
+            -(turns * 1000 + languages.Codes.IndexOf(now) + 1), Math.Max(0.001, left.Value), 0, NoticeSeconds) : null;
     }
 
     // The PC was sent to sleep because the notice ran out.
@@ -239,35 +248,53 @@ internal static class TimerRules
 }
 
 // What the countdown and the spoken reminder say about a language's own time,
-// or about premium time that has run out after switching away from it.
+// about carrying on with premium time after it, or about premium time that has
+// run out after switching away from it.
 internal sealed class LanguageMessage
 {
     public string Heading, Message, Hint = "", Spoken;
 
-    // name: the language, or for premium what is playing ("premium languages"
-    // or "Roblox"). others: the languages that still have time.
-    public static LanguageMessage For(LimitNotice limit, string name, bool premium,
+    // name: the bonus language playing, or for premium what is playing ("premium
+    // languages" or "Roblox"). usedUp: the bonus language that is premium because
+    // its own time ran out, or "". others: the languages that still have time.
+    public static LanguageMessage For(LimitNotice limit, string name, string usedUp,
         ICollection<string> others, bool premiumLeft)
     {
         int seconds = (int)Math.Ceiling(limit.Remaining);
         string clock = String.Format("{0:00}:{1:00}", seconds / 60, seconds % 60);
-        string elsewhere = FreeLanguages.Either(others, premiumLeft);
+        string elsewhere = FreeLanguages.Either(others);
         if (!limit.Grace)
         {
-            string hint = elsewhere == "" ? "After that, it’s time to stop."
+            string hint = premiumLeft ? "After that, it will use premium time."
+                : elsewhere == "" ? "After that, it’s time to stop."
                 : "After that, switch to a video in " + elsewhere + ".";
             return new LanguageMessage { Heading = name + "  " + clock, Message = name + " time left", Hint = hint,
                 Spoken = name + " time will be up in " + Words(seconds) + ". " + hint };
         }
         string action = elsewhere == "" ? "The computer will sleep"
-            : (premium ? "Switch back" : "Switch") + " to a video in " + elsewhere + ", or the computer will sleep";
+            : (usedUp == "" ? "Switch back" : "Switch") + " to a video in " + elsewhere + ", or the computer will sleep";
         return new LanguageMessage {
-            Heading = premium && name != "premium languages" ? "No time left for " + name
-                : "No " + (premium ? "premium" : name) + " time left",
+            Heading = usedUp != "" ? "No time left"
+                : name == "premium languages" ? "No premium time left" : "No time left for " + name,
             Message = seconds == 0 ? "Computer is going to sleep" : action + " in " + clock,
-            Spoken = "You don’t have any time left for " + name + ". "
+            Spoken = "You don’t have any time left for " + (usedUp == "" ? "" : usedUp + " or ") + name + ". "
                 + (seconds == 0 ? "The computer will go to sleep now." : action + " in " + Words(seconds) + ".")
         };
+    }
+
+    // A bonus language's own time ran out and the video carries on. premium: the
+    // seconds left of the session or daily limit, whichever ends first, or null
+    // when neither is on.
+    public static LanguageMessage Continues(string name, double? premium)
+    {
+        // The countdown is narrow, so it says it in fewer words.
+        string heading = name + " used up", usedUp = name + " time is used up";
+        if (!premium.HasValue)
+            return new LanguageMessage { Heading = heading, Message = "You can keep watching",
+                Spoken = usedUp + ". You can keep watching. It counts as premium time now." };
+        return new LanguageMessage { Heading = heading, Message = heading + ". Now on premium time",
+            Spoken = usedUp + ". You can keep watching, but it now uses your premium time. You have "
+                + Words((int)Math.Ceiling(premium.Value / 60) * 60) + " of premium time left." };
     }
 
     private static string Words(int seconds)
