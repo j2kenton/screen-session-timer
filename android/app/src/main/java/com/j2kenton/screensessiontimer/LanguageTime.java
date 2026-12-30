@@ -10,10 +10,12 @@ import java.util.TreeSet;
 
 /**
  * How much of its own time each bonus language has used, and the short notice a
- * child gets on a video whose time is used up. Everything else (games, and
- * videos in a language the parent did not add) is premium and shares the
- * session and daily limits, which are kept elsewhere; this class only needs to
- * know whether that time is out. Windows mirrors this in LanguageTime.cs.
+ * child gets on coming back to premium once that time is out. Everything else
+ * (games, and videos in a language the parent did not add) is premium and shares
+ * the session and daily limits, which are kept elsewhere; this class only needs
+ * to know whether that time is out. A bonus language whose time is used up does
+ * not stop the video: it is premium from then on, and the caller passes it as
+ * PREMIUM. Windows mirrors this in LanguageTime.cs.
  *
  * A language's time belongs to the turn, like the session limit: it comes back
  * after a five-minute break or with a new turn. The caller stops it coming back
@@ -24,7 +26,7 @@ import java.util.TreeSet;
  */
 final class LanguageTime {
     static final String PREMIUM = "premium";
-    /** Playing something with no time left: this long to switch before the lock. */
+    /** Back on premium with no time left: this long to switch before the lock. */
     static final long NOTICE_MS = 2 * TimerSession.MINUTE_MS;
     /**
      * The notice is shared by the whole turn, so switching back and forth does
@@ -113,16 +115,20 @@ final class LanguageTime {
         return Math.max(0, limit - (spent == null ? 0 : spent));
     }
 
+    /** It had a limit and that is spent, so its videos use premium time. */
+    boolean usedUp(String code, Map<String, Integer> languages) { return remaining(code, languages) == 0; }
+
     /** The languages worth switching to. */
     Set<String> withTimeLeft(Map<String, Integer> languages) {
         Set<String> left = new TreeSet<>();
-        for (String code : languages.keySet()) if (remaining(code, languages) != 0) left.add(code);
+        for (String code : languages.keySet()) if (!usedUp(code, languages)) left.add(code);
         return left;
     }
 
     /**
      * Of several bonus videos playing at once, the one to charge: the one with
-     * the least time left, so an unlimited one cannot shelter a limited one.
+     * the least time left, so an unlimited one cannot shelter a limited one,
+     * or one that is used up and so premium.
      */
     String charged(Collection<String> codes, Map<String, Integer> languages) {
         String charged = "";
@@ -139,7 +145,8 @@ final class LanguageTime {
      * what: "" (nothing), PREMIUM, or a bonus language code. premiumOut: the
      * session or daily limit has been reached. mayRenew: a break gives the time
      * back. Returns the limit that applies to this video, or null when it is
-     * unlimited or premium time is still being counted elsewhere.
+     * unlimited or premium time is still being counted elsewhere. A language's
+     * last moment is still its own; {@link #usedUp} is true from then on.
      */
     LimitNotice update(String what, Map<String, Integer> languages, boolean premiumOut, boolean mayRenew,
             long today, long now) {
@@ -173,10 +180,9 @@ final class LanguageTime {
         else if (bonus) switchedFor += elapsed;
 
         long left = bonus ? remaining(what, languages) : -1;
-        boolean out = bonus ? left == 0
-                : what.equals(PREMIUM) && premiumOut && switchedFor >= SWITCHED_MS;
+        boolean out = what.equals(PREMIUM) && premiumOut && switchedFor >= SWITCHED_MS;
         if (out) {
-            if (!wasOut || missed || !what.equals(playing)) {
+            if (!wasOut || missed) {
                 arrivals++;
                 if (lockedSinceNotice) { notice = Math.max(notice, NOTICE_AFTER_LOCK_MS); lockedSinceNotice = false; }
             } else notice = Math.max(0, notice - elapsed);
@@ -186,8 +192,10 @@ final class LanguageTime {
             dirty |= elapsed > 0;
         }
 
-        // Saved as playing or idle, which decides what a restart means.
-        dirty |= !used.isEmpty() && what.isEmpty() != playing.isEmpty();
+        // Saved as playing or idle, and when, which decides what a restart
+        // means. Premium counts too: a restart after half an hour of it is not
+        // half an hour away.
+        dirty |= !used.isEmpty() && (what.isEmpty() != playing.isEmpty() || (!what.isEmpty() && elapsed > 0));
         boolean changed = !what.equals(playing) || out != wasOut || !started;
         started = true;
         previous = now;
@@ -195,12 +203,12 @@ final class LanguageTime {
         wasOut = out;
         saveNow = dirty && (changed || renewed || now - lastSave >= 5_000);
 
-        // One warning sequence per arrival on a video without time, and one per
+        // One warning sequence per arrival on premium without time, and one per
         // language while it still has some.
         if (out) return new LimitNotice(LimitNotice.Kind.LANGUAGE, arrivals, 0, notice, NOTICE_MS);
         List<String> order = new ArrayList<>(languages.keySet());
         return left < 0 ? null : new LimitNotice(LimitNotice.Kind.LANGUAGE,
-                -(turns * 1_000 + order.indexOf(what) + 1), left, 0, NOTICE_MS);
+                -(turns * 1_000 + order.indexOf(what) + 1), Math.max(1, left), 0, NOTICE_MS);
     }
 
     /** App detection is off, so what plays is unknown: nothing is charged and no break begins. */

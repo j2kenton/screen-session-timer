@@ -1053,6 +1053,13 @@ internal sealed class TimerApp : ApplicationContext
     private string chromeSite = "";
     // The bonus-language video being charged: its language, and how the log names it.
     private string bonusLanguage = "", bonusPlayback = "";
+    // The bonus language in Chrome whose own time ran out, so it is counted as
+    // premium ("" when none), and the ones the child has been told about.
+    private string usedUpLanguage = "";
+    private readonly HashSet<string> toldUsedUp = new HashSet<string>();
+    private LanguageMessage usedUpNote;
+    private double usedUpNoteUntil;
+    private bool usedUpNoteAlone;
     private readonly string freeLanguagesPath;
     private FreeLanguages freeLanguages;
     private readonly LanguageTime languageTime;
@@ -2411,7 +2418,8 @@ internal sealed class TimerApp : ApplicationContext
         editingTime = true;
         try
         {
-            var choice = TimerSettingsDialog.FreeLanguagesDialog(freeLanguages, defaults.Enabled);
+            var choice = TimerSettingsDialog.FreeLanguagesDialog(freeLanguages, defaults.Enabled,
+                defaults.Enabled || dailyLimit.Enabled);
             if (choice == null) return;
             choice.Save(freeLanguagesPath);
             freeLanguages = choice;
@@ -2883,7 +2891,9 @@ internal sealed class TimerApp : ApplicationContext
     {
         try
         {
+            usedUpLanguage = "";
             Tick();
+            TellUsedUp();
             lastTickError = null;
         }
         catch (Exception error)
@@ -3163,12 +3173,19 @@ internal sealed class TimerApp : ApplicationContext
         var playback = replay ? new ChromePlaybackState()
             : ChromePlayback.Read(chromeDirectory, DateTime.UtcNow, freeLanguages.ActiveCodes());
         string site = playback.Counted;
+        bonusLanguage = languageTime.Charged(playback.Bonus.Keys, freeLanguages);
+        if (bonusLanguage != "" && languageTime.UsedUp(bonusLanguage, freeLanguages))
+        {
+            // Its own time ran out: the video carries on, counted as premium.
+            usedUpLanguage = bonusLanguage;
+            site = playback.Bonus[bonusLanguage];
+            bonusLanguage = "";
+        }
         if (site != chromeSite)
         {
             chromeSite = site;
             Log(site == "" ? "Chrome playback stopped" : "Chrome playback: " + ChromePlayback.DisplayName(site));
         }
-        bonusLanguage = languageTime.Charged(playback.Bonus.Keys, freeLanguages);
         string playingBonus = bonusLanguage == "" ? ""
             : ChromePlayback.DisplayName(playback.Bonus[bonusLanguage]) + " (" + FreeLanguages.Name(bonusLanguage) + ")";
         if (playingBonus != bonusPlayback)
@@ -3218,7 +3235,7 @@ internal sealed class TimerApp : ApplicationContext
         // but still counts for bedtime and the daily limit.
         bool limitActive = CountsForDayLimits(state);
         // Bonus-language videos use their own time instead of the session and
-        // daily limits, but bedtime applies to them too.
+        // daily limits until it runs out, but bedtime applies to them too.
         bool bonusActive = !limitActive && !screenLocked && bonusLanguage != "";
         bool bedtimeActive = limitActive || bonusActive;
         var daily = UpdateDaily(limitActive, wall, now);
@@ -3265,7 +3282,7 @@ internal sealed class TimerApp : ApplicationContext
         var selected = LimitNotice.Earlier(LimitNotice.Earlier(LimitNotice.Earlier(watch, language), bedtimeNotice), daily);
         // Nothing has time left: the turn is over, as at the end of its buffer,
         // so a wake and unlock starts the next one.
-        bool languageOver = language != null && language.Grace && language.Remaining == 0;
+        bool languageOver = premiumOver && language.Remaining == 0;
         if (languageOver && selected.Kind == LimitKind.Language && defaults.Enabled && !nextTurn.Waiting && session.TimeUp)
         {
             if (!sessionCutoff.Pending)
@@ -3287,15 +3304,29 @@ internal sealed class TimerApp : ApplicationContext
         if (!trackingWatchLimit)
         {
             if (remoteStop && sessionCutoff.Pending) ShowSessionCutoff(window, now, active);
+            // No limit is on, so there is no countdown to carry the note.
+            else if (ShowingUsedUp(now) && preferences.ShowCountdown && visibility.Show(now, true, false))
+            {
+                usedUpNoteAlone = true;
+                overlay.Display(window, usedUpNote.Heading, usedUpNote.Message, true, true);
+            }
+            else if (usedUpNoteAlone)
+            {
+                usedUpNoteAlone = false;
+                overlay.Hide();
+            }
             return;
         }
+        usedUpNoteAlone = false;
         if (sessionCutoff.Pending)
         {
-            ShowSessionCutoff(window, now, active || languageOver);
+            ShowSessionCutoff(window, now, active);
             return;
         }
 
         string warning = session.Message;
+        bool note = String.IsNullOrEmpty(warning) && ShowingUsedUp(now);
+        if (note) warning = usedUpNote.Message;
         bool alert = !String.IsNullOrEmpty(warning);
         bool critical = session.Countdown > 0 || session.Finished;
         bool overdue = session.TimeUp && !session.Finished && state == PlayerState.Playing;
@@ -3316,13 +3347,14 @@ internal sealed class TimerApp : ApplicationContext
                     : session.Loading ? "Loading"
                     : session.TimeUp ? (session.Finished || session.BufferSeconds <= 0 ? "Time to stop"
                         : "Buffer time — sleep in " + FormatClock((int)Math.Ceiling(session.SecondsUntilSleep)))
-                    : chromePlaying ? "Watching in Chrome" : "In experience";
+                    : chromePlaying ? usedUpLanguage != "" ? "Premium time · " + FreeLanguages.Name(usedUpLanguage) + " used up"
+                        : "Watching in Chrome" : "In experience";
             string heading = realSleepTest ? "Sleep test"
                 : session.TimeUp && !session.Finished && state == PlayerState.Playing ? "Buffer time"
                 : session.TimeUp && (state == PlayerState.Playing || session.Finished) ? "Time’s up"
                 : (chromePlaying ? ChromePlayback.DisplayName(site)
                     : state != PlayerState.Playing && lastActivityWasChrome ? "Session" : "Roblox") + "  " + FormatClock(session.SecondsRemaining);
-            if (alert || overdue) message = FreeLanguages.Show(message, SwitchHint());
+            if ((alert && !note) || overdue) message = FreeLanguages.Show(message, SwitchHint());
             overlay.Display(window, heading, message, alert || overdue, !critical);
             if (session.Alert != Reminder.None || (overdue && now >= nextOverduePulse))
             {
@@ -3393,6 +3425,32 @@ internal sealed class TimerApp : ApplicationContext
     {
         return state == PlayerState.Playing || state == PlayerState.Unknown;
     }
+
+    // A bonus language ran out while playing: the video carries on, so say once
+    // that it now uses premium time. Said again only after its time has come
+    // back. With premium time out as well, the ordinary warnings say so. Waits
+    // for another warning to finish, since only one can show or be read at once.
+    private void TellUsedUp()
+    {
+        toldUsedUp.RemoveWhere(code => !languageTime.UsedUp(code, freeLanguages));
+        double now = clock.Elapsed.TotalSeconds;
+        if (usedUpLanguage == "" || toldUsedUp.Contains(usedUpLanguage) || now < limitHintUntil || screenLocked
+            || sessionCutoff.Pending || PremiumUsedUp()
+            || (defaults.Enabled && session.Message != "")) return;
+        toldUsedUp.Add(usedUpLanguage);
+        double left = Math.Min(defaults.Enabled ? session.UntilTimeUp : Double.MaxValue,
+            dailyLimit.Enabled ? dailyLimit.Minutes * 60 - dailyUsage.SecondsUsed : Double.MaxValue);
+        usedUpNote = LanguageMessage.Continues(FreeLanguages.Name(usedUpLanguage),
+            left == Double.MaxValue ? (double?)null : left);
+        usedUpNoteUntil = now + 10;
+        // As after any new warning, a countdown hidden until the next one comes back.
+        visibility.Show(now, true, true);
+        overlay.Pulse();
+        if (!preferences.SpeakReminders || !SpeakReminder(usedUpNote.Spoken)) sounds.Alert(preferences.Sounds, Reminder.TimeUp);
+        Log(usedUpNote.Spoken);
+    }
+
+    private bool ShowingUsedUp(double now) { return now < usedUpNoteUntil && usedUpLanguage != ""; }
 
     // Bonus languages with time left, for the end of a premium warning.
     private string SwitchHint() { return FreeLanguages.SwitchHint(languageTime.WithTimeLeft(freeLanguages)); }
@@ -3467,7 +3525,8 @@ internal sealed class TimerApp : ApplicationContext
             var others = languageTime.WithTimeLeft(freeLanguages);
             others.Remove(bonusLanguage);
             own = LanguageMessage.For(limit, premium ? chromeSite != "" ? "premium languages" : "Roblox"
-                : FreeLanguages.Name(bonusLanguage), premium, others, !premium && !PremiumUsedUp());
+                : FreeLanguages.Name(bonusLanguage), usedUpLanguage == "" ? "" : FreeLanguages.Name(usedUpLanguage),
+                others, !PremiumUsedUp());
             heading = own.Heading;
             message = own.Message;
         }
@@ -3480,11 +3539,13 @@ internal sealed class TimerApp : ApplicationContext
             : limit.Grace && limit.Remaining == 0
                 ? FreeLanguages.AfterSleepHint(languageTime.WithTimeLeft(freeLanguages)) : SwitchHint();
         if (warn) limitHintUntil = now + 10;
-        if (preferences.ShowCountdown && visibility.Show(now, warn || critical, warn || critical))
+        bool note = !limit.Grace && !warn && ShowingUsedUp(now);
+        if (preferences.ShowCountdown && visibility.Show(now, warn || critical || note, warn || critical))
         {
             if (limit.Grace || now < limitHintUntil)
                 message = languageLimit ? FreeLanguages.Show(message, own.Hint) : FreeLanguages.Show(message, hint);
-            overlay.Display(window, heading, message, warn || limit.Grace, !critical);
+            if (note) message = usedUpNote.Message;
+            overlay.Display(window, heading, message, warn || note || limit.Grace, !critical);
             if (warn || (limit.Grace && now >= nextOverduePulse))
             {
                 overlay.Pulse();
@@ -3705,6 +3766,14 @@ internal static class Program
             return Notice;
         }
 
+        // As the timer does: a language whose time is used up counts as premium.
+        public LimitNotice PlayOn(string code, int seconds)
+        {
+            for (int second = 0; second < seconds; second++)
+                Play(Time.UsedUp(code, Languages) ? LanguageTime.Premium : code, 1);
+            return Notice;
+        }
+
         public int Left(string code) { return (int)Math.Round(Time.Remaining(code, Languages).Value); }
     }
 
@@ -3726,22 +3795,23 @@ internal static class Program
         Assert(run.Time.Charged(new[] { "es", "he", "fr" }, languages) == "fr"
             && run.Time.Charged(new[] { "es" }, languages) == "es" && run.Time.Charged(new string[0], languages) == "",
             "Of videos playing together, the one with the least time left is charged");
-        // Hebrew runs out: two minutes to switch, then sleep.
-        run.Play("he", 1202);
-        Assert(run.Notice.Grace && Math.Round(run.Notice.Remaining) >= 118
+        // Hebrew runs out: nothing stops, and it is premium from then on.
+        run.PlayOn("he", 1201);
+        Assert(run.Notice != null && !run.Notice.Grace && run.Time.UsedUp("he", languages)
+            && !run.Time.UsedUp("fr", languages) && !run.Time.UsedUp("es", languages)
             && String.Join(",", run.Time.WithTimeLeft(languages).ToArray()) == "fr,es",
-            "At the end there is short notice, and only languages with time left are suggested");
-        run.Play("he", 125);
-        Assert(run.Notice.Grace && run.Notice.Remaining == 0, "The notice runs out");
-        // Still open after the PC slept: time enough to switch, but no more Hebrew.
-        run.Time.Slept();
-        run.Now += 90;
-        run.Play("he", 1);
-        Assert(run.Notice.Grace && run.Notice.Remaining == 30, "After a sleep there is half a minute to switch");
+            "At the end nothing locks, and only languages with time left are suggested");
+        Assert(run.PlayOn("he", 3600) == null, "With premium time left there is no notice to stop");
+        Assert(run.Time.Charged(new[] { "es", "he" }, languages) == "he",
+            "A used-up language is premium, so it is not sheltered by an unlimited one");
+        // Premium time runs out in the same video: the ordinary buffer applies.
+        run.PremiumOut = true;
+        Assert(run.PlayOn("he", 60) == null, "The end of premium time has its own buffer");
+        run.PremiumOut = false;
         // A break gives everything back; less than a break does not.
         run.Play("", 290);
-        run.Play("he", 2);
-        Assert(run.Notice.Grace, "A short pause does not give the time back");
+        run.PlayOn("he", 2);
+        Assert(run.Left("he") == 0, "A short pause does not give the time back");
         run.Play("", 301);
         Assert(run.Left("he") == 1800 && run.Left("fr") == 600, "A five-minute break gives every language its time back");
 
@@ -3757,7 +3827,8 @@ internal static class Program
             Assert(run.Left(code) == 1800, code + " time is not used by premium");
             run.Play(code, 601);
             Assert(run.Left(code) == 1200, code + " uses its own time");
-            Assert(run.Play(code, 1202).Grace, code + " runs out");
+            run.PlayOn(code, 1202);
+            Assert(run.Time.UsedUp(code, run.Languages) && run.Notice == null, code + " runs out and carries on");
         }
 
         // Premium runs out, the child switches, then lands on a premium video.
@@ -3779,24 +3850,37 @@ internal static class Program
         run.Play("es", 300);
         run.Play(LanguageTime.Premium, 1);
         Assert(run.Notice.Remaining == 120, "The notice comes back with time on a language that has some");
+        // Still open after the PC slept: time enough to switch.
+        run.Play(LanguageTime.Premium, 125);
+        Assert(run.Notice.Grace && run.Notice.Remaining == 0, "The notice runs out");
+        run.Time.Slept();
+        run.Now += 90;
+        run.Play(LanguageTime.Premium, 1);
+        Assert(run.Notice.Grace && run.Notice.Remaining == 30, "After a sleep there is half a minute to switch");
         run.PremiumOut = false; // The parent added time.
         run.Play(LanguageTime.Premium, 1);
         Assert(run.Notice == null, "No notice once there is premium time again");
+        // Premium was already out when Hebrew ran out: nothing is left to use.
+        run = new LanguageRun(new LanguageTime(null), languages) { PremiumOut = true };
+        run.PlayOn("he", 1801);
+        Assert(!run.Notice.Grace, "Hebrew keeps going past the end of premium time");
+        run.PlayOn("he", 1);
+        Assert(run.Notice.Grace && run.Notice.Remaining == 120, "With both out there are two minutes to stop or switch");
 
         // Once the daily limit is used up a break gives nothing back; the next day does.
         run = new LanguageRun(new LanguageTime(null), languages) { MayRenew = false };
-        run.Play("he", 1900);
+        run.PlayOn("he", 1900);
         run.Play("", 400);
-        run.Play("he", 1);
+        run.PlayOn("he", 1);
         run.MayRenew = true;
-        run.Play("he", 5);
+        run.PlayOn("he", 5);
         Assert(run.Left("he") == 0, "A break after the daily limit does not give the time back");
         run.MayRenew = false;
         run.Today = run.Today.AddDays(-1);
-        run.Play("he", 1);
+        run.PlayOn("he", 1);
         Assert(run.Left("he") == 0, "Setting the clock back does not give the time back");
         run.Today = run.Today.AddDays(2);
-        run.Play("he", 1);
+        run.PlayOn("he", 2);
         Assert(run.Left("he") >= 1799 && !run.Notice.Grace, "The next day does");
 
         string path = Path.Combine(Path.GetTempPath(), "sst-language-" + Guid.NewGuid().ToString("N"));
@@ -3825,6 +3909,16 @@ internal static class Program
             time = new LanguageTime(path, utc.AddMinutes(1));
             time.Update("he", languages, false, true, run.Today.AddDays(1), 1, utc);
             Assert(time.Remaining("he", languages) == 1800, "A new day after a restart starts fresh");
+            // Forty minutes of premium after Hebrew, then a crash: the restart
+            // a minute later is not half an hour away.
+            File.WriteAllLines(path, saved);
+            time = new LanguageTime(path, utc);
+            for (int second = 0; second <= 2400; second++)
+                time.Update(LanguageTime.Premium, languages, false, true, run.Today, second, utc.AddSeconds(second));
+            time = new LanguageTime(path, utc.AddMinutes(41));
+            time.Update(LanguageTime.Premium, languages, false, true, run.Today, 1, utc);
+            Assert(Math.Round(time.Remaining("he", languages).Value) == 1200,
+                "Premium time after a language is not time away from it");
 
             File.WriteAllLines(settings, new[] { "True", "he,es" });
             var old = FreeLanguages.Load(settings);
@@ -3837,14 +3931,23 @@ internal static class Program
         finally { File.Delete(path); File.Delete(settings); }
 
         var others = new List<string> { "he", "es" };
-        var text = LanguageMessage.For(new LimitNotice(LimitKind.Language, 1, 0, 120, 120), "premium languages", true, others, false);
+        var text = LanguageMessage.For(new LimitNotice(LimitKind.Language, 1, 0, 120, 120), "premium languages", "", others, false);
         Assert(text.Spoken == "You don’t have any time left for premium languages. Switch back to a video in "
             + "Hebrew or Spanish, or the computer will sleep in 2 minutes." && text.Heading == "No premium time left", text.Spoken);
-        text = LanguageMessage.For(new LimitNotice(LimitKind.Language, 1, 0, 45, 120), "Hebrew", false, new string[0], true);
-        Assert(text.Message == "Switch to a video in any premium language, or the computer will sleep in 00:45", text.Message);
-        text = LanguageMessage.For(new LimitNotice(LimitKind.Language, 1, 300, 0, 120), "Hebrew", false, new string[0], false);
+        text = LanguageMessage.For(new LimitNotice(LimitKind.Language, 1, 0, 45, 120), "premium languages", "Hebrew", new[] { "es" }, false);
+        Assert(text.Heading == "No time left" && text.Message == "Switch to a video in Spanish, or the computer will sleep in 00:45"
+            && text.Spoken.StartsWith("You don’t have any time left for Hebrew or premium languages. "), text.Spoken);
+        text = LanguageMessage.For(new LimitNotice(LimitKind.Language, 1, 300, 0, 120), "Hebrew", "", others, true);
+        Assert(text.Spoken == "Hebrew time will be up in 5 minutes. After that, it will use premium time.", text.Spoken);
+        text = LanguageMessage.Continues("Hebrew", 1441);
+        Assert(text.Spoken == "Hebrew time is used up. You can keep watching, but it now uses your premium time. "
+            + "You have 25 minutes of premium time left."
+            && text.Message == "Hebrew used up. Now on premium time", text.Spoken);
+        text = LanguageMessage.Continues("Hebrew", null);
+        Assert(text.Spoken == "Hebrew time is used up. You can keep watching. It counts as premium time now.", text.Spoken);
+        text = LanguageMessage.For(new LimitNotice(LimitKind.Language, 1, 300, 0, 120), "Hebrew", "", new string[0], false);
         Assert(text.Spoken == "Hebrew time will be up in 5 minutes. After that, it’s time to stop.", text.Spoken);
-        text = LanguageMessage.For(new LimitNotice(LimitKind.Language, 1, 0, 0, 120), "Roblox", true, others, false);
+        text = LanguageMessage.For(new LimitNotice(LimitKind.Language, 1, 0, 0, 120), "Roblox", "", others, false);
         Assert(text.Heading == "No time left for Roblox" && text.Spoken.EndsWith("The computer will go to sleep now."), text.Spoken);
 
         // While a bonus language plays, the turn is paused but no break begins.

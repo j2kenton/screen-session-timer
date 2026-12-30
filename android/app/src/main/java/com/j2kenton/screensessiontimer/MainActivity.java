@@ -1430,6 +1430,7 @@ public class MainActivity extends Activity {
         add(form, toggle, 4);
         addNote(form, "Each language you add has its own time, or no limit. Games and videos in "
                 + "every other language are premium: they share the session and daily limits. "
+                + "When a language\u2019s own time runs out, its videos keep playing and use premium time. "
                 + "Bedtime applies to everything, and a video whose language cannot be told is premium.");
         sectionHeading(form, "Your bonus languages");
         TextView languagesSummary = addText(form, "", 15, muted, false);
@@ -1441,7 +1442,9 @@ public class MainActivity extends Activity {
             rows.removeAllViews();
             languagesSummary.setText(languages.isEmpty() ? "None chosen yet." : "Tap a language to set its time. "
                     + (preferences.watchLimit() ? "A new turn or a five-minute break gives the time back, "
-                            + "until the daily limit is used up." : "The time comes back at midnight."));
+                            + "until the daily limit is used up." : "The time comes back at midnight.")
+                    + (preferences.watchLimit() || preferences.dailyEnabled() ? "" : " The session and daily "
+                            + "limits are both off, so videos do not stop when it runs out."));
             for (Map.Entry<String, Integer> language : languages.entrySet()) {
                 String name = FreeLanguage.languageName(language.getKey());
                 String time = languageTimeLabel(language.getValue());

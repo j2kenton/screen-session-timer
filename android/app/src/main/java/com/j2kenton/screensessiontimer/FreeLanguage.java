@@ -282,19 +282,18 @@ final class FreeLanguage {
      * stop apply to every video, so their warnings never carry it.
      */
     static String switchHint(Set<String> codes) {
-        return codes.isEmpty() ? "" : "To keep watching, switch to a video in " + either(codes, false) + ".";
+        return codes.isEmpty() ? "" : "To keep watching, switch to a video in " + either(codes) + ".";
     }
 
     /** The same, for a warning that comes too late to switch before the phone locks. */
     static String afterLockHint(Set<String> codes) {
-        return codes.isEmpty() ? "" : "After that, you can still watch videos in " + either(codes, false) + ".";
+        return codes.isEmpty() ? "" : "After that, you can still watch videos in " + either(codes) + ".";
     }
 
-    /** "Hebrew", "Hebrew or Spanish", "Hebrew, Spanish or any premium language". */
-    static String either(Set<String> codes, boolean premium) {
+    /** "Hebrew", "Hebrew or Spanish", "Hebrew, Russian or Spanish". */
+    static String either(Set<String> codes) {
         List<String> names = new ArrayList<>();
         for (String code : new TreeSet<>(codes)) names.add(languageName(code));
-        if (premium) names.add("any premium language");
         if (names.isEmpty()) return "";
         String last = names.remove(names.size() - 1);
         return names.isEmpty() ? last : String.join(", ", names) + " or " + last;
