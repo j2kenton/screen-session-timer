@@ -1085,7 +1085,9 @@ internal sealed class TimerApp : ApplicationContext
     private ListBox panelSections;
     private PanelRowButton[] panelCategoryRows;
     private string[] panelSummaries = new string[PanelSectionNames.Length];
-    private CheckBox panelCountdown;
+    // The alerts window, open to anyone from the tray, and its one button.
+    private Form alertsWindow;
+    private Button alertsHide;
     private Button panelTest;
     // The parent's one-minute test: the turn it replaced, kept so it can be
     // restored exactly afterwards. Null while no test is running. While a
@@ -1204,16 +1206,12 @@ internal sealed class TimerApp : ApplicationContext
             if (click.Button == MouseButtons.Left) ShowTrayMenu();
         };
         menu.ShowCheckMargin = true;
-        var hideOverlay = new ToolStripMenuItem("Hide overlay for 5 minutes", null, delegate {
-            visibility.HideForFiveMinutes(clock.Elapsed.TotalSeconds);
-            if (String.IsNullOrEmpty(session.Message) && !sessionCutoff.Pending) overlay.Hide();
-            if (preferences.Sounds != AlertSounds.Off) sounds.Click();
-            if (preview) Log("Overlay hidden for 5 minutes");
-        });
-        var showOverlay = new ToolStripMenuItem("Show overlay now", null, delegate {
-            visibility.ShowNow();
-            if (preview) Log("Overlay shown early");
-        });
+        var hideOverlay = new ToolStripMenuItem(HideOverlayText, null, delegate { HideOverlayForFiveMinutes(); });
+        var showOverlay = new ToolStripMenuItem(ShowOverlayText, null, delegate { ShowOverlayNow(); });
+        // Sounds, speech and the countdown change no limit, so their window
+        // needs no PIN and has no padlock.
+        var alertsItem = new ToolStripMenuItem(AlertsWindowName.Replace("&", "&&") + "…", null,
+            delegate { OpenAlertsWindow(); });
         var disabledStatus = new ToolStripMenuItem { Enabled = false };
         var controlPanelItem = new ToolStripMenuItem("Parent control panel…", null,
             delegate { OpenControlPanel(); });
@@ -1221,10 +1219,7 @@ internal sealed class TimerApp : ApplicationContext
         controlPanelItem.AccessibleDescription = "Parent PIN required";
         menu.Opening += delegate {
             bool disabled = trackingDisable.IsDisabled(DateTime.UtcNow);
-            bool limitActive = !disabled && defaults.Enabled;
-            bool active = limitActive && !nextTurn.Waiting;
-            bool overlayActive = preferences.ShowCountdown
-                && (active || (!disabled && (bedtime.Enabled || dailyLimit.Enabled)));
+            bool overlayActive = OverlayActive();
             hideOverlay.Enabled = overlayActive;
             showOverlay.Enabled = overlayActive && visibility.Hidden(clock.Elapsed.TotalSeconds);
             disabledStatus.Visible = disabled;
@@ -1233,8 +1228,7 @@ internal sealed class TimerApp : ApplicationContext
         menu.Items.Add(disabledStatus);
         menu.Items.Add(hideOverlay);
         menu.Items.Add(showOverlay);
-        // Alert sounds and spoken reminders are parent settings, in the
-        // control panel's Alerts & countdown section behind the PIN.
+        menu.Items.Add(alertsItem);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(controlPanelItem);
         if (familyPath != null)
@@ -1279,7 +1273,7 @@ internal sealed class TimerApp : ApplicationContext
     // sideways). The arrow keys move through the list, and Ctrl+Tab or
     // Ctrl+Shift+Tab switches section from anywhere in the panel.
     internal static readonly string[] PanelSectionNames = {
-        "Today", "Limits", "Alerts & countdown", "Family", "This device"
+        "Today", "Limits", "Family", "This device"
     };
 
     private sealed class ControlPanelForm : Form
@@ -1320,7 +1314,7 @@ internal sealed class TimerApp : ApplicationContext
         // scaling widens the panel instead of clipping labels.
         int width = 382;
         foreach (string text in new[] { "Stop one-minute test (restore previous turn)…",
-                "Show countdown over tracked apps", "Set time or stop another device…" })
+                "Set time or stop another device…" })
             width = Math.Max(width, TextRenderer.MeasureText(text, font).Width + 40);
         // The list is wide enough for the longest usual summary, so the
         // values under each name can be read instead of ending in "…".
@@ -1330,7 +1324,7 @@ internal sealed class TimerApp : ApplicationContext
                 listWidth = Math.Max(listWidth, TextRenderer.MeasureText(name, bold).Width + 70);
         using (var small = new Font(font.FontFamily, font.Size - 1.5f))
             foreach (string text in new[] { LimitsSummaryText(true, 120, 10, false, false),
-                    AlertsSummaryText("Key moments", false), DeviceSummaryText(0) })
+                    DeviceSummaryText(0) })
                 listWidth = Math.Max(listWidth, TextRenderer.MeasureText(text, small).Width + 70);
         var sections = new ListBox {
             Width = listWidth, IntegralHeight = false, TabIndex = 0,
@@ -1381,7 +1375,7 @@ internal sealed class TimerApp : ApplicationContext
         form.Controls.Add(host);
         var pages = new List<FlowLayoutPanel>();
         Action<FlowLayoutPanel, int>[] builders = {
-            BuildTodaySection, BuildLimitsSection, BuildAlertsSection, BuildFamilySection, BuildDeviceSection
+            BuildTodaySection, BuildLimitsSection, BuildFamilySection, BuildDeviceSection
         };
         for (int index = 0; index < PanelSectionNames.Length; index++)
         {
@@ -1478,7 +1472,85 @@ internal sealed class TimerApp : ApplicationContext
         PanelButton(page, "Bonus languages…", delegate { EditFreeLanguages(); UpdateControlPanel(); }, width);
     }
 
-    private void BuildAlertsSection(FlowLayoutPanel page, int width)
+    internal const string AlertsWindowName = "Alerts & countdown";
+    internal const string HideOverlayText = "Hide overlay for 5 minutes", ShowOverlayText = "Show overlay now";
+
+    // True while there is a countdown that could be hidden or shown.
+    private bool OverlayActive()
+    {
+        return preferences.ShowCountdown && !trackingDisable.IsDisabled(DateTime.UtcNow)
+            && ((defaults.Enabled && !nextTurn.Waiting) || bedtime.Enabled || dailyLimit.Enabled);
+    }
+
+    private void HideOverlayForFiveMinutes()
+    {
+        visibility.HideForFiveMinutes(clock.Elapsed.TotalSeconds);
+        if (String.IsNullOrEmpty(session.Message) && !sessionCutoff.Pending) overlay.Hide();
+        if (preferences.Sounds != AlertSounds.Off) sounds.Click();
+        if (preview) Log("Overlay hidden for 5 minutes");
+    }
+
+    private void ShowOverlayNow()
+    {
+        visibility.ShowNow();
+        if (preview) Log("Overlay shown early");
+    }
+
+    // How the timer sounds and looks, in a small window of its own that
+    // anyone can open. It never asks for the PIN and never starts a parent
+    // session, so nothing that changes time or limits belongs here.
+    private void OpenAlertsWindow()
+    {
+        if (alertsWindow != null && !alertsWindow.IsDisposed)
+        {
+            alertsWindow.Activate();
+            return;
+        }
+        var font = new Font("Segoe UI", 10);
+        var form = new Form {
+            Text = AlertsWindowName,
+            FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterScreen,
+            TopMost = true, MaximizeBox = false, MinimizeBox = false, Font = font,
+            BackColor = SystemColors.Window
+        };
+        int width = Math.Max(382, TextRenderer.MeasureText("Show countdown over tracked apps", font).Width + 40);
+        var page = new FlowLayoutPanel {
+            FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true,
+            Padding = new Padding(16, 10, 16, 0), BackColor = SystemColors.Window, TabIndex = 0,
+            AccessibleName = AlertsWindowName, AccessibleRole = AccessibleRole.Grouping
+        };
+        form.Controls.Add(page);
+        BuildAlerts(page, width);
+        var close = new Button {
+            Text = "Close", AccessibleName = "Close", TabIndex = 1,
+            Width = TextRenderer.MeasureText("Close", font).Width + 60, Height = 36
+        };
+        close.Click += delegate { form.Close(); };
+        form.Controls.Add(close);
+        form.CancelButton = close;
+        FitPages(form, 0, page, new[] { page }, close, Screen.FromPoint(Control.MousePosition).WorkingArea.Size);
+        // Hiding ends after five minutes or from the tray, so the button follows.
+        var refresh = new Timer { Interval = 1000 };
+        refresh.Tick += delegate { UpdateAlertsWindow(); };
+        form.FormClosed += delegate {
+            refresh.Dispose();
+            if (alertsWindow == form) { alertsWindow = null; alertsHide = null; }
+            form.Dispose();
+        };
+        alertsWindow = form;
+        UpdateAlertsWindow();
+        refresh.Start();
+        form.Show();
+        form.Activate();
+    }
+
+    private void UpdateAlertsWindow()
+    {
+        SetPanelButton(alertsHide, visibility.Hidden(clock.Elapsed.TotalSeconds) ? ShowOverlayText : HideOverlayText,
+            OverlayActive());
+    }
+
+    private void BuildAlerts(FlowLayoutPanel page, int width)
     {
         int row = Math.Max(26, page.Font.Height + 8);
         var sounds = new GroupBox {
@@ -1519,10 +1591,16 @@ internal sealed class TimerApp : ApplicationContext
             if (!on && speech != null) speech.SpeakAsyncCancelAll();
             preferences.Save();
         });
-        panelCountdown = PanelCheckBox(page, "Show countdown over tracked apps", width, preferences.ShowCountdown,
-            delegate(bool on) { if (preferences.ShowCountdown != on) ToggleCountdown(); });
-        PanelLabel(page, "The tray menu can also hide the countdown for five minutes or show it now. "
-            + "Warnings still sound and limits still apply while it is hidden.", width);
+        PanelCheckBox(page, "Show countdown over tracked apps", width, preferences.ShowCountdown, delegate(bool on) {
+            SetCountdownShown(on);
+            UpdateAlertsWindow();
+        });
+        alertsHide = PanelChip(page, HideOverlayText, delegate {
+            if (visibility.Hidden(clock.Elapsed.TotalSeconds)) ShowOverlayNow();
+            else HideOverlayForFiveMinutes();
+            UpdateAlertsWindow();
+        }, false);
+        PanelLabel(page, "Time limits still apply, whatever you choose here.", width);
     }
 
     private void BuildFamilySection(FlowLayoutPanel page, int width)
@@ -1575,6 +1653,14 @@ internal sealed class TimerApp : ApplicationContext
     private static void FitControlPanel(Form form, ListBox sections, Panel host,
         List<FlowLayoutPanel> pages, Button close, Size workingArea)
     {
+        FitPages(form, sections.Width, host, pages, close, workingArea);
+        sections.Bounds = new Rectangle(0, 0, sections.Width, form.ClientSize.Height);
+    }
+
+    // The same sizing for a window with or without a list on the left.
+    private static void FitPages(Form form, int left, Control host,
+        IEnumerable<FlowLayoutPanel> pages, Button close, Size workingArea)
+    {
         int closeBar = close.Height + 20;
         int pageWidth = 0, content = 0;
         foreach (var page in pages)
@@ -1595,11 +1681,10 @@ internal sealed class TimerApp : ApplicationContext
         int borderHeight = form.Height - form.ClientSize.Height;
         int pageHeight = Math.Min(content, Math.Max(200, workingArea.Height - borderHeight - closeBar));
         bool scrolls = content > pageHeight;
-        int clientWidth = sections.Width + pageWidth + (scrolls ? SystemInformation.VerticalScrollBarWidth : 0);
-        clientWidth = Math.Min(clientWidth, Math.Max(sections.Width + 240, workingArea.Width - borderWidth));
+        int clientWidth = left + pageWidth + (scrolls ? SystemInformation.VerticalScrollBarWidth : 0);
+        clientWidth = Math.Min(clientWidth, Math.Max(left + 240, workingArea.Width - borderWidth));
         form.ClientSize = new Size(clientWidth, pageHeight + closeBar);
-        sections.Bounds = new Rectangle(0, 0, sections.Width, pageHeight + closeBar);
-        host.Bounds = new Rectangle(sections.Width, 0, clientWidth - sections.Width, pageHeight);
+        host.Bounds = new Rectangle(left, 0, clientWidth - left, pageHeight);
         close.Bounds = new Rectangle(clientWidth - close.Width - 16, pageHeight + 10, close.Width, close.Height);
     }
 
@@ -1759,8 +1844,6 @@ internal sealed class TimerApp : ApplicationContext
         SetPanelLabel(panelHealth, HealthStatusText());
         SetPanelButton(panelDisable, disabled ? "Enable timer now…" : "Disable timer…", true);
         SetPanelButton(panelRemaining, null, limitActive);
-        if (panelCountdown != null && !panelCountdown.IsDisposed && panelCountdown.Checked != preferences.ShowCountdown)
-            panelCountdown.Checked = preferences.ShowCountdown;
         SetPanelButton(panelNewTurn, null, limitActive);
         SetPanelButton(panelEndTurn, null, limitActive && !nextTurn.Waiting);
         SetPanelButton(panelTest, testSnapshot != null
@@ -1801,9 +1884,6 @@ internal sealed class TimerApp : ApplicationContext
             CurrentStatus().PanelLines().Split('\n')[0],
             LimitsSummaryText(defaults.Enabled, defaults.StartingMinutes, defaults.BufferMinutes,
                 dailyLimit.Enabled, bedtime.Enabled),
-            AlertsSummaryText(preferences.Sounds == AlertSounds.Off ? "Off"
-                : preferences.Sounds == AlertSounds.KeyMoments ? "Key moments" : "All reminders",
-                preferences.ShowCountdown),
             familyPath == null ? "Not available in preview" : familyLink != null ? "Linked" : "Not linked",
             DeviceSummaryText(healthIssues)
         };
@@ -1815,11 +1895,6 @@ internal sealed class TimerApp : ApplicationContext
         return (sessionOn ? "Session " + softMinutes + " + " + bufferMinutes + " min" : "Session off")
             + " \u00b7 Daily " + (dailyOn ? "on" : "off")
             + " \u00b7 Bedtime " + (bedtimeOn ? "on" : "off");
-    }
-
-    internal static string AlertsSummaryText(string soundsLabel, bool countdownShown)
-    {
-        return "Sounds: " + soundsLabel + " \u00b7 Countdown " + (countdownShown ? "shown" : "hidden");
     }
 
     internal static string DeviceSummaryText(int healthIssues)
@@ -1974,10 +2049,10 @@ internal sealed class TimerApp : ApplicationContext
 
     private string lastStatusError;
 
-    private void ToggleCountdown()
+    private void SetCountdownShown(bool shown)
     {
-        if (!Authorize("Enter the parent PIN to change the countdown.")) return;
-        preferences.ShowCountdown = !preferences.ShowCountdown;
+        if (preferences.ShowCountdown == shown) return;
+        preferences.ShowCountdown = shown;
         preferences.Save();
         if (preferences.ShowCountdown) visibility.ShowNow();
         else overlay.Hide();
@@ -2157,8 +2232,8 @@ internal sealed class TimerApp : ApplicationContext
         return path;
     }
 
-    // Simple line glyphs for the five sections, drawn rather than shipped
-    // as assets: list, clock, bell, people, device.
+    // Simple line glyphs for the four sections, drawn rather than shipped
+    // as assets: list, clock, people, device.
     private static void DrawPanelGlyph(Graphics graphics, int section, Rectangle bounds, Color color)
     {
         graphics.SmoothingMode = SmoothingMode.AntiAlias;
@@ -2183,13 +2258,6 @@ internal sealed class TimerApp : ApplicationContext
                     graphics.DrawLine(pen, x + w / 2, y + h / 2, x + w * 0.68f, y + h * 0.62f);
                     break;
                 case 2:
-                    graphics.DrawArc(pen, x + w * 0.22f, y + h * 0.12f, w * 0.56f, h * 0.62f, 180, 180);
-                    graphics.DrawLine(pen, x + w * 0.22f, y + h * 0.43f, x + w * 0.22f, y + h * 0.72f);
-                    graphics.DrawLine(pen, x + w * 0.78f, y + h * 0.43f, x + w * 0.78f, y + h * 0.72f);
-                    graphics.DrawLine(pen, x + w * 0.12f, y + h * 0.78f, x + w * 0.88f, y + h * 0.78f);
-                    graphics.DrawEllipse(pen, x + w / 2 - 2, y + h * 0.86f, 4, 4);
-                    break;
-                case 3:
                     graphics.DrawEllipse(pen, x + w * 0.16f, y + h * 0.14f, w * 0.3f, h * 0.3f);
                     graphics.DrawArc(pen, x + w * 0.02f, y + h * 0.52f, w * 0.58f, h * 0.44f, 180, 180);
                     graphics.DrawEllipse(pen, x + w * 0.58f, y + h * 0.2f, w * 0.26f, h * 0.26f);
@@ -4502,8 +4570,8 @@ internal static class Program
             "Disabled and no-limits statuses read plainly");
         Assert(status.PanelLines() == status.PanelText().Replace(" · ", "\n"),
             "The panel's Today section shows one status line per limit: " + status.PanelLines());
-        Assert(String.Join(",", TimerApp.PanelSectionNames) == "Today,Limits,Alerts & countdown,Family,This device",
-            "The parent control panel has its five sections in order, Today first");
+        Assert(String.Join(",", TimerApp.PanelSectionNames) == "Today,Limits,Family,This device",
+            "The parent control panel has its four sections in order, Today first, and leaves alerts to their own window");
         Assert(TimerApp.PanelBuffer(0) == "no buffer" && TimerApp.PanelBuffer(1) == "1 minute buffer"
                 && TimerApp.PanelBuffer(10) == "10 minutes buffer" && TimerApp.PanelMinutes(120) == "2 hours"
                 && TimerApp.PanelMinutes(90) == "90 minutes",
@@ -4512,8 +4580,6 @@ internal static class Program
                 == "Session 60 + 10 min \u00b7 Daily off \u00b7 Bedtime on"
             && TimerApp.LimitsSummaryText(false, 60, 10, true, false)
                 == "Session off \u00b7 Daily on \u00b7 Bedtime off"
-            && TimerApp.AlertsSummaryText("All reminders", true)
-                == "Sounds: All reminders \u00b7 Countdown shown"
             && TimerApp.DeviceSummaryText(0) == "Timer health OK \u00b7 Updates \u00b7 One-minute test"
             && TimerApp.DeviceSummaryText(2) == "2 to check \u00b7 Updates \u00b7 One-minute test",
             "Section summaries name the current values, matching Android's category rows");

@@ -17,11 +17,7 @@ public final class ParentPanelTextTest {
                 ParentPanelText.limitsSummary(true, 30, 0, true, true));
     }
 
-    @Test public void alertsFamilyAndDeviceSummaries() {
-        assertEquals("Sounds: All reminders \u00b7 Countdown shown",
-                ParentPanelText.alertsSummary("All reminders", true));
-        assertEquals("Sounds: Off \u00b7 Countdown hidden",
-                ParentPanelText.alertsSummary("Off", false));
+    @Test public void familyAndDeviceSummaries() {
         assertEquals("Linked", ParentPanelText.familySummary(true));
         assertEquals("Not linked", ParentPanelText.familySummary(false));
         assertEquals("Timer health OK \u00b7 Updates \u00b7 One-minute test",

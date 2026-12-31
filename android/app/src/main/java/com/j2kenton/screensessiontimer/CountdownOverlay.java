@@ -201,6 +201,13 @@ final class CountdownOverlay {
         return true;
     }
 
+    /** From the Alerts window. The final warning stays on screen, as with a swipe. */
+    void hideForFiveMinutes() {
+        if (label != null && finalWarning) return;
+        snooze.start(SystemClock.elapsedRealtime());
+        hide();
+    }
+
     private void hideForFiveMinutes(View view) {
         if (preferences.alertSounds().clickOnHide()) view.playSoundEffect(SoundEffectConstants.CLICK);
         snooze.start(SystemClock.elapsedRealtime());

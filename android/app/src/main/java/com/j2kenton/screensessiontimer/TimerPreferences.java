@@ -71,6 +71,12 @@ final class TimerPreferences {
         preferences.edit().remove("health_event").remove("health_event_at").commit();
     }
     boolean overlay() { return preferences.getBoolean("countdown_overlay", true); }
+
+    /** Apart from save(): anyone can change this, so it must not touch a limit or the turn. */
+    void setOverlay(boolean enabled) {
+        preferences.edit().putBoolean("countdown_overlay", enabled).apply();
+    }
+
     OverlayCorner overlayCorner() {
         try { return OverlayCorner.valueOf(preferences.getString("overlay_corner", OverlayCorner.TOP_RIGHT.name())); }
         catch (IllegalArgumentException invalid) { return OverlayCorner.TOP_RIGHT; }
