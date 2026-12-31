@@ -22,15 +22,16 @@ Warnings name the buffer before it starts, the overlay labels buffer time while 
 
 The overlay and reminders identify the next limit or cutoff, whichever is due first. Bedtime and daily cutoffs only sleep or lock the device during tracked activity. Switch to Home or an untracked app to stop counting on Android.
 
-Both the Windows **Parent control panel** and Android **Parent controls** are arranged in the same five sections:
+Both the Windows **Parent control panel** and Android **Parent controls** are arranged in the same four sections:
 
 - **Today:** the current status, **Set time remaining**, **Start new turn**, **End turn**, **Disable timer**, **Set time or stop another device** and **View usage log**.
 - **Limits:** **Session limit**, **Daily limit** and **Bedtime schedule**, then what counts: **Tracked apps** (Android) and **Bonus languages**.
-- **Alerts & countdown:** **Alert sounds**, **Play a click on move**, **Speak reminders** and **Show countdown over tracked apps**.
 - **Family:** whether this device is linked, **Set time or stop another device** and **Family network**.
 - **This device:** timer health, **Run one-minute test**, **Automatic updates**, **Check for updates now**, and on Windows **Start with Windows**, **Change parent PIN** and **Exit timer**.
 
 On Windows, choose a section from the list on the left, or press Ctrl+Tab to move to the next one. On Android, Parent controls opens on Today with the other sections below it; Back in a section returns to Today. On both, Today shows the status first, the everyday actions as compact chips under **Quick actions**, then the other sections as category rows under **Settings**, each with its current values underneath (for example **Limits — Session 60 + 10 min · Daily off · Bedtime on**), so you can see how things stand without opening each one.
+
+**Alerts & countdown is separate, and needs no PIN or screen lock.** It holds **Alert sounds**, **Play a click on move**, **Speak reminders**, **Show countdown over tracked apps** and **Hide overlay for 5 minutes**. Open it from the Windows tray menu, or from the main screen of the Android app. Anyone using the device can change these, so a child can turn off the sounds, the spoken reminders and the countdown. None of them changes a limit: time still counts, and the device still sleeps or locks when it runs out. With all of them off, a Windows computer sleeps without a warning; a phone still shows its warning notifications.
 
 Open **Bedtime schedule** or **Daily limit** from the Windows **Parent control panel** or Android **Parent controls**. Windows prompts for the parent PIN once when the control panel opens; everything inside it then works without another prompt until you close the panel. Android likewise confirms the device screen lock once when **Parent controls** opens, and returns there after each setting until you choose **Close**; without a secure screen lock (PIN, pattern or password) that only a parent knows, parent controls stay unavailable. The daily total is stored locally in the Windows account or Android profile running the app. Bedtime and the daily reset follow the device clock, so leave automatic date and time turned on on both Windows and Android; a changed clock moves bedtime and the midnight reset with it.
 
@@ -125,7 +126,7 @@ Your PIN, limits, daily total, overlay position, and sound preferences are saved
 
 ### Use the timer
 
-Hover the tray icon for time left this session, today, and bedtime; the same status is at the top of the parent control panel. Clicking the countdown opens the parent control panel (PIN required). Left-click or right-click the tray icon to open its menu. It groups the overlay controls above a divider. Below it, **Parent control panel** carries a padlock: enter the parent PIN once and every parent control is in that one panel, with no further PIN prompts until you close it.
+Hover the tray icon for time left this session, today, and bedtime; the same status is at the top of the parent control panel. Clicking the countdown opens the parent control panel (PIN required). Left-click or right-click the tray icon to open its menu. It groups the overlay controls and **Alerts & countdown**, which need no PIN, above a divider. Below it, **Parent control panel** carries a padlock: enter the parent PIN once and every parent control is in that one panel, with no further PIN prompts until you close it.
 
 | To do this | Use this control |
 | --- | --- |
@@ -133,10 +134,10 @@ Hover the tray icon for time left this session, today, and bedtime; the same sta
 | Change session limits | **Limits → Session limit** in the control panel. Changes apply immediately and count time already used. The starting settings are **60 minutes + 10 buffer**. Set the buffer to 0 for a strict cutoff. |
 | Set overnight hours | **Bedtime schedule** in the control panel. Enter local start and end times in 24-hour format, plus the bedtime buffer in minutes (0 for none). |
 | Set a shared daily budget | **Daily limit** in the control panel. Enter hours per day plus the daily buffer in minutes (0 for none). The total resets at local midnight. |
-| Hear warnings | **Alerts & countdown → Speak reminders** in the control panel. Windows reads each reminder aloud using the installed system voice. **Alert sounds** there chooses when reminders chime: **Off**, **Key moments** or **All reminders**. |
+| Hear warnings | **Alerts & countdown → Speak reminders** in the tray menu (no PIN). Windows reads each reminder aloud using the installed system voice. **Alert sounds** there chooses when reminders chime: **Off**, **Key moments** or **All reminders**. |
 | Disable the timer | Select **Disable timer** in the control panel. Select **Enable timer now** to turn it back on early. |
 | Give a language its own time | **Bonus languages** in the control panel. Enable it, start typing a language name or code (such as Hebrew or `he`), choose a suggestion, then set that language to **Unlimited** or **Limited to** a number of minutes. When those run out, its videos keep playing on premium time. See [Bonus languages](#bonus-languages). |
-| Move or hide the overlay | Use an edge arrow to move it. Use **−** to hide it until the next warning, or use the tray’s five-minute hide. **Show overlay now** brings it back. **Alerts & countdown → Show countdown over tracked apps** in the control panel hides the countdown permanently; warnings still sound and limits still apply. The timer keeps counting while hidden. |
+| Move or hide the overlay | Use an edge arrow to move it. Use **−** to hide it until the next warning, or **Hide overlay for 5 minutes** in the tray menu or its **Alerts & countdown** window. **Show overlay now** brings it back. Untick **Show countdown over tracked apps** in the same window to hide the countdown permanently; reminders still follow **Alert sounds** and **Speak reminders**, and limits still apply. The timer keeps counting while hidden. |
 | Check the cutoff quickly | **This device → Run one-minute test…** in the control panel starts a temporary one-minute session with no buffer (the computer really sleeps if something is still playing). The previous turn is restored afterwards — on wake and unlock, by stopping the test in the panel, or automatically after ten minutes. |
 | See how time was used | **Today → View usage log** in the control panel. Copy or clear the log there. |
 | Hand off to another child | Use **×** and enter the parent PIN, or **End turn** in the control panel. The timer waits for the next activity and starts a fresh turn. **Exit timer** in the control panel closes the program. |
@@ -202,7 +203,7 @@ The Android preview runs on Android 9 or newer.
 
 ### Parent controls
 
-**Parent controls** is below the divider. The padlock closes when Android has a device screen lock configured.
+**Alerts & countdown** and **Parent controls** are below the divider. The padlock closes when Android has a device screen lock configured.
 
 Choose **Disable timer** under **Parent controls** to suspend tracking. While disabled, use **Enable timer now** to turn it back on early.
 
@@ -212,9 +213,9 @@ Android asks for the phone’s screen-lock credential once when opening **Parent
 
 For direct APK installs, open **Parent controls → This device → Automatic updates → Turn on**. When Android opens its settings, allow installs from Screen Session Timer. The app checks GitHub in the background, verifies the APK, and attempts to install it. If Android needs approval, tap the update notification or **Approve app update** on the main screen. Android controls when scheduled checks run and when install confirmation is required. A parent can also check once at any time with **Parent controls → This device → Check for updates now**, whether or not automatic updates are on; the check waits until the current turn ends, and Android may still ask for install approval. [Android installer rules](https://developer.android.com/reference/android/content/pm/PackageInstaller.SessionParams#setRequireUserAction(int))
 
-Turn on **Parent controls → Alerts & countdown → Speak reminders** to read warnings aloud using an installed English text-to-speech voice, preferring one for the device's region (the reminders are in English, so other voices are not used). Speech is off initially. **Alert sounds** in the same section chooses when reminders chime instead: **Off**, **Key moments** (Time's up and the final ten seconds, the default on new installs, matching Windows) or **All reminders** (every reminder, as before; installs updated from an earlier version keep this); a spoken reminder replaces the chime, and chimes use the notification sound so silent mode and Do Not Disturb still apply. **Play a click on move** adds a click when the countdown moves corners. **Limits → Tracked apps** lists the installed games and video apps that already count, and lets you add others; see [What the timer counts](#what-the-timer-counts).
+On the app’s main screen, open **Alerts & countdown** (no screen lock needed) and turn on **Speak reminders** to read warnings aloud using an installed English text-to-speech voice, preferring one for the device's region (the reminders are in English, so other voices are not used). Speech is off initially. **Alert sounds** in the same window chooses when reminders chime instead: **Off**, **Key moments** (Time's up and the final ten seconds, the default on new installs, matching Windows) or **All reminders** (every reminder, as before; installs updated from an earlier version keep this); a spoken reminder replaces the chime, and chimes use the notification sound so silent mode and Do Not Disturb still apply. **Play a click on move** adds a click when the countdown moves corners. **Parent controls → Limits → Tracked apps** lists the installed games and video apps that already count, and lets you add others; see [What the timer counts](#what-the-timer-counts).
 
-Swipe the small countdown left, right, up, down, or diagonally to move it to another corner. A drag into the middle sends it to the opposite corner. The timer remembers its position. Tap the countdown for **Parent controls**, and use Back to return to the game or video. To hide the overlay, turn off **Alerts & countdown → Show countdown over tracked apps**. The timer stays available in the notification shade.
+Swipe the small countdown left, right, up, down, or diagonally to move it to another corner. A drag into the middle sends it to the opposite corner. The timer remembers its position. Tap the countdown for **Parent controls**, and use Back to return to the game or video. To hide the overlay for good, turn off **Show countdown over tracked apps** in **Alerts & countdown** on the main screen; **Hide overlay for 5 minutes** there hides it for now. The timer stays available in the notification shade.
 
 With TalkBack, focus the countdown and use its accessibility actions to move it to another corner or hide it for five minutes instead of swiping. Swipe the countdown outward toward its screen edge to hide it for five minutes or until the next warning, whichever comes first. To bring it back early, swipe down and tap **Show overlay now** on the countdown notification. Expand the notification if needed. Time keeps counting while the overlay is hidden.
 

@@ -20,7 +20,7 @@ internal sealed class OverlayPreferences
     public AlertSounds Sounds = AlertSounds.KeyMoments;
     public bool MoveSound;
     public bool SpeakReminders;
-    // The parent's permanent "Show countdown over tracked apps" choice, as
+    // The permanent "Show countdown over tracked apps" choice, as
     // on Android. Off hides the countdown entirely (warnings still sound);
     // the temporary hide/minimise is separate and only applies while on.
     public bool ShowCountdown = true;

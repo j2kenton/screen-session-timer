@@ -137,8 +137,6 @@ public class MainActivity extends Activity {
         healthWarning.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         healthWarning.setVisibility(View.GONE);
 
-        // Alert sounds, the move click and spoken reminders are parent
-        // settings, in Parent controls -> Alerts & countdown.
         usageAccess = button(page, "Allow usage access", 20,
                 view -> startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)));
         setup = button(page, "Enable screen lock", 8,
@@ -159,10 +157,14 @@ public class MainActivity extends Activity {
                 try { approval.send(); } catch (PendingIntent.CanceledException expired) { render(); }
             }
         });
-        parentControls = button(page, "Parent controls", 12, view -> authenticateParent());
-        parentControls.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        parentControls.setPaddingRelative(dp(16), 0, dp(16), 0);
-        parentControls.setCompoundDrawablePadding(dp(10));
+        // Sounds, speech and the countdown change no limit, so they open
+        // without the screen lock, unlike Parent controls below.
+        Button alerts = button(page, "Alerts & countdown", 12, view -> showAlerts());
+        alignWithIcon(alerts);
+        alerts.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_alerts, 0, 0, 0);
+        alerts.setCompoundDrawableTintList(alerts.getTextColors());
+        parentControls = button(page, "Parent controls", 8, view -> authenticateParent());
+        alignWithIcon(parentControls);
         parentLockNotice = addText(page,
                 "Parent controls are unavailable until a parent-only device PIN or screen lock is set.",
                 15, muted, false);
@@ -306,7 +308,7 @@ public class MainActivity extends Activity {
 
     /**
      * Parent controls opens on Today: the status, everyday actions, and the
-     * other sections (Limits, Alerts &amp; countdown, Family, This device),
+     * other sections (Limits, Family, This device),
      * in the same order as the Windows control panel. Every setting dialog
      * returns to the section it was opened from. Back or Close on Today
      * closes Parent controls; Back in a section returns to Today.
@@ -396,8 +398,6 @@ public class MainActivity extends Activity {
                 ParentPanelText.limitsSummary(preferences.watchLimit(), preferences.soft(),
                         preferences.sessionBuffer(), preferences.dailyEnabled(),
                         preferences.bedtime().enabled));
-        sectionItem(form, shown, R.drawable.ic_alerts, "Alerts & countdown",
-                ParentPanelText.alertsSummary(preferences.alertSounds().label, preferences.overlay()));
         sectionItem(form, shown, R.drawable.ic_family, "Family",
                 ParentPanelText.familySummary(FamilyNetwork.Link.load(this) != null));
         sectionItem(form, shown, R.drawable.ic_device, "This device",
@@ -430,29 +430,6 @@ public class MainActivity extends Activity {
                 parentItem(form, shown, "Tracked apps", this::chooseApps);
                 parentItem(form, shown, "Bonus languages", this::showFreeLanguages);
                 break;
-            case "Alerts & countdown": {
-                parentItem(form, shown, "Alert sounds: " + preferences.alertSounds().label, this::chooseAlertSounds);
-                Switch move = parentSwitch(form, "Play a click on move", preferences.moveSound(),
-                        enabled -> preferences.setMoveSound(enabled));
-                move.setEnabled(preferences.alertSounds() != AlertSounds.OFF);
-                parentSwitch(form, "Speak reminders", preferences.spoken(), enabled -> {
-                    preferences.setSpoken(enabled);
-                    TimerService connected = TimerService.connected();
-                    if (connected != null) connected.settingsChanged();
-                });
-                parentSwitch(form, "Show countdown over tracked apps", preferences.overlay(), enabled -> {
-                    // The countdown flag is saved with the session limits, so
-                    // the current limits pass through unchanged.
-                    preferences.save(preferences.soft(), preferences.sessionBuffer(), enabled, preferences.watchLimit());
-                    UsageLog.append(this, enabled ? "Parent showed the countdown over tracked apps"
-                            : "Parent hid the countdown over tracked apps");
-                    TimerService connected = TimerService.connected();
-                    if (connected != null) connected.settingsChanged();
-                    render();
-                });
-                addNote(form, "Warnings still show and limits still apply while the countdown is hidden.");
-                break;
-            }
             case "Family": {
                 FamilyNetwork.Link link = FamilyNetwork.Link.load(this);
                 addNote(form, link != null ? "Linked as " + link.displayName() + "." : "Not linked to a family network.");
@@ -654,7 +631,7 @@ public class MainActivity extends Activity {
         return row;
     }
 
-    private Switch parentSwitch(LinearLayout form, String label, boolean on,
+    private Switch settingSwitch(LinearLayout form, String label, boolean on,
             java.util.function.Consumer<Boolean> changed) {
         Switch control = new Switch(this);
         control.setText(label);
@@ -665,21 +642,73 @@ public class MainActivity extends Activity {
         return control;
     }
 
-    private void chooseAlertSounds() {
-        AlertSounds current = preferences.alertSounds();
-        String[] labels = new String[AlertSounds.values().length];
-        for (AlertSounds setting : AlertSounds.values()) labels[setting.ordinal()] = setting.label;
-        new AlertDialog.Builder(this).setTitle("Alert sounds")
-                .setMessage("Key moments chimes at Time\u2019s up and the final ten seconds. "
-                        + "All reminders chimes at every reminder. A spoken reminder replaces the chime. "
-                        + "Chimes use the notification sound, so silent mode and Do Not Disturb still apply.")
-                .setSingleChoiceItems(labels, current.ordinal(), (dialog, which) -> {
-                    preferences.setAlertSounds(AlertSounds.values()[which]);
-                    dialog.dismiss();
-                })
-                .setNegativeButton("Cancel", null)
-                .setOnDismissListener(dismissed -> returnToParentControls())
+    /**
+     * How the timer sounds and looks, open to anyone: it asks for no screen
+     * lock and never starts a parent session, so nothing that changes time
+     * or limits belongs here. Matches the Windows Alerts &amp; countdown window.
+     */
+    private void showAlerts() {
+        LinearLayout form = parentForm();
+        sectionHeading(form, "Alert sounds");
+        RadioGroup sounds = new RadioGroup(this);
+        sounds.setContentDescription("Alert sounds");
+        for (AlertSounds setting : AlertSounds.values()) {
+            RadioButton choice = new RadioButton(this);
+            choice.setId(View.generateViewId());
+            choice.setText(setting.label);
+            choice.setTextSize(16);
+            choice.setTextColor(ink);
+            choice.setMinHeight(dp(48));
+            choice.setTag(setting);
+            sounds.addView(choice, new RadioGroup.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+            if (setting == preferences.alertSounds()) sounds.check(choice.getId());
+        }
+        add(form, sounds, 0);
+        addNote(form, "Key moments chimes at Time\u2019s up and the final ten seconds. "
+                + "All reminders chimes at every reminder. A spoken reminder replaces the chime. "
+                + "Chimes use the notification sound, so silent mode and Do Not Disturb still apply.");
+        Switch move = settingSwitch(form, "Play a click on move", preferences.moveSound(),
+                enabled -> preferences.setMoveSound(enabled));
+        move.setEnabled(preferences.alertSounds() != AlertSounds.OFF);
+        sounds.setOnCheckedChangeListener((group, id) -> {
+            AlertSounds setting = (AlertSounds) group.findViewById(id).getTag();
+            preferences.setAlertSounds(setting);
+            move.setEnabled(setting != AlertSounds.OFF);
+        });
+        settingSwitch(form, "Speak reminders", preferences.spoken(), enabled -> {
+            preferences.setSpoken(enabled);
+            TimerService connected = TimerService.connected();
+            if (connected != null) connected.speechChanged();
+        });
+        Button hide = new Button(this);
+        settingSwitch(form, "Show countdown over tracked apps", preferences.overlay(), enabled -> {
+            preferences.setOverlay(enabled);
+            UsageLog.append(this, enabled ? "Countdown over tracked apps shown"
+                    : "Countdown over tracked apps hidden permanently");
+            TimerService connected = TimerService.connected();
+            if (connected != null) connected.countdownChanged();
+            showHideButton(hide);
+        });
+        hide.setAllCaps(false);
+        hide.setMinHeight(dp(48));
+        hide.setOnClickListener(view -> {
+            TimerService connected = TimerService.connected();
+            if (connected != null) connected.toggleOverlayHidden();
+            showHideButton(hide);
+        });
+        showHideButton(hide);
+        add(form, hide, 8);
+        addNote(form, "Time limits still apply, whatever you choose here.");
+        new AlertDialog.Builder(this).setTitle("Alerts & countdown").setView(scrolled(form))
+                .setPositiveButton("Close", null)
                 .show();
+    }
+
+    private void showHideButton(Button hide) {
+        TimerService service = TimerService.connected();
+        hide.setText(service != null && service.overlayHidden() ? "Show overlay now" : "Hide overlay for 5 minutes");
+        hide.setEnabled(service != null && preferences.overlay());
     }
 
     private static String healthIssueShort(TimerHealth.Issue issue) {
@@ -1810,6 +1839,12 @@ public class MainActivity extends Activity {
         button.setOnClickListener(click);
         add(parent, button, margin);
         return button;
+    }
+
+    private void alignWithIcon(Button button) {
+        button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        button.setPaddingRelative(dp(16), 0, dp(16), 0);
+        button.setCompoundDrawablePadding(dp(10));
     }
 
     private void add(LinearLayout parent, View view, int margin) {

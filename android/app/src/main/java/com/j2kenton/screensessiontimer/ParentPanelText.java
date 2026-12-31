@@ -29,10 +29,6 @@ final class ParentPanelText {
                 + " \u00b7 Bedtime " + (bedtimeEnabled ? "on" : "off");
     }
 
-    static String alertsSummary(String alertSoundsLabel, boolean countdownShown) {
-        return "Sounds: " + alertSoundsLabel + " \u00b7 Countdown " + (countdownShown ? "shown" : "hidden");
-    }
-
     static String familySummary(boolean linked) {
         return linked ? "Linked" : "Not linked";
     }

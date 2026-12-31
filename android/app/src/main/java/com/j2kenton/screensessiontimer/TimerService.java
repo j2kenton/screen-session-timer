@@ -396,6 +396,27 @@ public final class TimerService extends AccessibilityService {
         refresh();
     }
 
+    // The next few come from the Alerts window, which anyone can open, so
+    // unlike settingsChanged() they start no limit or warning over.
+    void speechChanged() {
+        if (!preferences.spoken()) spoken.stop();
+        else if (session.isArmed()) spoken.prepare();
+        refresh();
+    }
+
+    void countdownChanged() {
+        overlay.restore();
+        refresh();
+    }
+
+    boolean overlayHidden() { return overlay.isSnoozed(SystemClock.elapsedRealtime()); }
+
+    void toggleOverlayHidden() {
+        if (overlayHidden()) overlay.restore();
+        else overlay.hideForFiveMinutes();
+        refresh();
+    }
+
     void dailySettingsChanged() {
         limitWarnings.remove(LimitNotice.Kind.DAILY);
         settingsChanged();
